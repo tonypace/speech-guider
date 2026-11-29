@@ -41,7 +41,71 @@ const DEFAULT_DIAGNOSTIC_PASSAGES = [
         target_contrasts: ['/ɪ/ vs /iː/', '/æ/ vs /ɛ/'],
         text: 'They bet a small bat can reach the big ship before the sheep cross; please sit in this seat and let the bad bed rest.',
     },
+    {
+        id: 'g2_block_a_codas',
+        title: 'R6 Drill A: Anchor Codas (/k, p, t/)',
+        target_contrasts: ['Coda /k, p, t/', 'walk /k/, work /k/, trip /p/'],
+        text: 'I walk to work as it\'s only a short trip. He took a short cab ride back.',
+    },
+    {
+        id: 'g2_block_b_dentals_sibilants',
+        title: 'R6 Drill B: Dentals, Sibilants & Blade',
+        target_contrasts: ['/θ, ð/', '/s, ʃ/'],
+        text: 'Think about this thing. She sees six thin trees.',
+    },
+    {
+        id: 'g2_block_c_labiodentals',
+        title: 'R6 Drill C: Labiodentals & Bilabials',
+        target_contrasts: ['/f, v/ vs /w/'],
+        text: 'Five very warm vests.',
+    },
+    {
+        id: 'g2_block_d_diphthongs_rhythm',
+        title: 'R6 Drill D: Diphthongs, Rhotics, Laterals & Rhythm',
+        target_contrasts: ['/r/ vs /l/', 'Diphthongs & rhythm'],
+        text: 'Wait right here until the cold rain clears.',
+    },
 ];
+
+export function isExact16kMonoPcm16Wav(arrayBuffer) {
+    if (!(arrayBuffer instanceof ArrayBuffer) || arrayBuffer.byteLength < 44) return false;
+    const view = new DataView(arrayBuffer);
+    if (
+        view.getUint32(0, false) !== 0x52494646 ||
+        view.getUint32(8, false) !== 0x57415645
+    ) {
+        return false;
+    }
+    let offset = 12;
+    let sawFmt = false;
+    let sawData = false;
+    while (offset + 8 <= arrayBuffer.byteLength) {
+        const chunkId = view.getUint32(offset, false);
+        const chunkSize = view.getUint32(offset + 4, true);
+        const bodyOffset = offset + 8;
+        if (bodyOffset + chunkSize > arrayBuffer.byteLength) return false;
+        if (chunkId === 0x666d7420) {
+            if (chunkSize < 16) return false;
+            const audioFormat = view.getUint16(bodyOffset, true);
+            const numChannels = view.getUint16(bodyOffset + 2, true);
+            const sampleRate = view.getUint32(bodyOffset + 4, true);
+            const bitsPerSample = view.getUint16(bodyOffset + 14, true);
+            if (
+                audioFormat !== 1 ||
+                numChannels !== 1 ||
+                sampleRate !== 16000 ||
+                bitsPerSample !== 16
+            ) {
+                return false;
+            }
+            sawFmt = true;
+        } else if (chunkId === 0x64617461 && chunkSize > 0) {
+            sawData = true;
+        }
+        offset = bodyOffset + chunkSize + (chunkSize % 2);
+    }
+    return sawFmt && sawData;
+}
 
 const STATUS_BADGE_META = {
     needs_focus: {
@@ -119,6 +183,7 @@ class IntercomRecorder {
         this.recorderContainer = document.getElementById('recorder');
         this.fileUploadSection = document.getElementById('file-upload-section');
         this.audioInput = document.getElementById('audio');
+        this.uploadTriggerBtn = document.getElementById('upload-audio-trigger-btn');
         this.passageSelect = document.getElementById('diagnostic-passage-select');
         this.passageBadges = document.getElementById('diagnostic-passage-badges');
         this.targetTextInput = document.getElementById('target_text');
@@ -189,7 +254,8 @@ class IntercomRecorder {
                 .then((resp) => (resp?.ok ? resp.json() : null))
                 .then((data) => {
                     if (!this.destroyed && Array.isArray(data?.passages) && data.passages.length > 0) {
-                        this.passages = data.passages;
+                        const drills = Array.isArray(data.classroom_drills) ? data.classroom_drills : [];
+                        this.passages = [...data.passages, ...drills];
                         const active = this.passages.find((p) => p.id === this.passageSelect.value);
                         if (active) renderBadges(active.target_contrasts || []);
                     }
@@ -286,6 +352,11 @@ class IntercomRecorder {
                 if (file) {
                     this.handleFileUpload(file);
                 }
+            });
+        }
+        if (this.uploadTriggerBtn && this.audioInput) {
+            listen(this, this.uploadTriggerBtn, 'click', () => {
+                this.audioInput.click();
             });
         }
     }
@@ -483,9 +554,21 @@ class IntercomRecorder {
         this.dataArray = new Uint8Array(bufferLength);
     }
 
+    _clearServerParityTrace() {
+        if (!this.lastAnalysisResult?.parity_stream_id || typeof fetch !== 'function') return;
+        void Promise.resolve(fetch('/api/parity-trace/clear', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ view: 'Analysis', side: 'student' }),
+        })).catch(() => {});
+    }
+
     startRecording() {
         if (this.destroyed || this.isStartingRecording || this.isRecording || !this.mediaRecorder) return;
 
+        this.disposeTrajectory?.();
+        this.disposeTrajectory = null;
+        this._clearServerParityTrace();
         this.isRecording = true;
         this.audioChunks = [];
         this.startTime = Date.now();
@@ -626,9 +709,13 @@ class IntercomRecorder {
         }
         this.clearAlert();
 
+        const captureParity = Boolean(getSettings().parity_trace_enabled);
         const formData = new FormData();
         formData.append('audio', wavBlob, filename);
         formData.append('target_text', targetText);
+        formData.append('capture_parity', String(captureParity));
+        formData.append('view', 'Analysis');
+        formData.append('side', 'student');
 
         const progressContainer = document.getElementById('progress-container');
         if (progressContainer) progressContainer.classList.remove('hidden');
@@ -673,9 +760,19 @@ class IntercomRecorder {
         }
 
         try {
-            const wavBlob = await this.convertToWav(file);
-            const basename = file.name.replace(/\.[^.]+$/, '') || 'upload';
-            await this.submitAudioBlob(wavBlob, `${basename}.wav`);
+            let wavBlob = null;
+            let uploadName = `${file.name.replace(/\.[^.]+$/, '') || 'upload'}.wav`;
+            if (typeof file.arrayBuffer === 'function') {
+                const rawBytes = await file.arrayBuffer();
+                if (isExact16kMonoPcm16Wav(rawBytes)) {
+                    wavBlob = file;
+                    uploadName = file.name || uploadName;
+                }
+            }
+            if (!wavBlob) {
+                wavBlob = await this.convertToWav(file);
+            }
+            await this.submitAudioBlob(wavBlob, uploadName);
         } catch (error) {
             console.error('File upload failed:', error);
             this.showAlert('Failed to process audio file: ' + error.message);
@@ -1052,8 +1149,12 @@ class IntercomRecorder {
         }
 
         const modelVersion = result.integration_meta?.model_version || 'r4';
+        const parityStreamId = result.parity_stream_id || null;
+        const parityCaptureEnabled = Boolean(getSettings().parity_trace_enabled && parityStreamId);
         this.disposeTrajectory = showAnalysisTrajectory(feedbackContainer, result.ssl_trajectory, blob, {
             modelVersion,
+            parityStreamId,
+            parityCaptureEnabled,
         });
 
         const artSection = document.getElementById('articulatory-section');
@@ -1069,6 +1170,40 @@ class IntercomRecorder {
             window.svgLeftRenderer?.stopAnimation();
             window.svgRightRenderer?.stopAnimation();
         }
+    }
+
+    getTelemetrySnapshot() {
+        const res = this.lastAnalysisResult || null;
+        const contactEnabled = getSettings().contact_enabled !== false;
+        const contactExaggeration = this.disposeTrajectory?.getContactExaggeration?.() || {
+            enabled: contactEnabled,
+            showContactHighlight: contactEnabled,
+        };
+        const playbackRate = this.disposeTrajectory?.getPlaybackRate?.() || 1.0;
+        const displayTrace = this.disposeTrajectory?.getDisplayTrace?.() || null;
+        const parityStreams = [];
+        if (res?.parity_stream_id) {
+            parityStreams.push({
+                stream_id: res.parity_stream_id,
+                view: 'Analysis',
+                side: 'student',
+                summary: res.parity_trace_summary || null,
+                displayTrace,
+                displayMeta: {
+                    playback_rate: playbackRate,
+                    contact_exaggeration: contactExaggeration,
+                    reference_source: null,
+                },
+            });
+        }
+        return {
+            prompt_id: this.passageSelect?.value || 'custom',
+            contact_exaggeration: contactExaggeration,
+            playback_rate: playbackRate,
+            audio_quality: res?.audio_quality || null,
+            parityStreams,
+            parityUnavailableReason: res?.parity_trace_unavailable_reason || null,
+        };
     }
 
     populateErrors(errors) {

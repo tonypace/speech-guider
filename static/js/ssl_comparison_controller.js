@@ -140,12 +140,15 @@ class SSLComparisonController {
    * Emit frame update for a track
    */
     emitFrameUpdate(type) {
-        const frame = this.getCurrentFrame(type);
+        const time = type === 'reference' ? this.referenceTime : this.studentTime;
+        const frameIdx = this.getFrameIndex(type, time);
+        const frames = type === 'reference' ? this.referenceFrames : this.studentFrames;
+        const frame = frames[frameIdx] || null;
         if (frame) {
             if (type === 'reference') {
-                this.onReferenceFrame(frame, this.referenceTime);
+                this.onReferenceFrame(frame, this.referenceTime, frameIdx);
             } else {
-                this.onStudentFrame(frame, this.studentTime);
+                this.onStudentFrame(frame, this.studentTime, frameIdx);
             }
         }
     }

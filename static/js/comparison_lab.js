@@ -11,8 +11,9 @@
 import { convertAudioToWav, encodePcmWav } from './audio_conversion.js';
 import { listen } from './capture_resources.js';
 import { getSettings, microphoneError, openMicrophone } from './microphone.js';
+import { createDisplayTrace } from './r5_display_trace.js';
 import { SSLComparisonController } from './ssl_comparison_controller.js';
-import { SvgArticulatoryRenderer } from './svg_articulatory_renderer.js';
+import { DEFAULT_STATE, SvgArticulatoryRenderer } from './svg_articulatory_renderer.js';
 
 class ComparisonLab {
     constructor() {
@@ -37,6 +38,10 @@ class ComparisonLab {
         this.currentRequestId = 0; // Incremental ID to detect stale requests
         this.studentRequestId = 0;
         this.permissionRequestId = 0;
+        this.refDisplayTrace = null;
+        this.studentDisplayTrace = null;
+        this.lastReferenceMeta = null;
+        this.lastStudentMeta = null;
 
         // Bind methods
         this.handleTextInput = this.handleTextInput.bind(this);
@@ -72,8 +77,23 @@ class ComparisonLab {
     initRenderers() {
         const reference = document.getElementById('comparison-ref-animation');
         const student = document.getElementById('comparison-student-animation');
-        if (reference) this.refRenderer = new SvgArticulatoryRenderer(reference, { prefix: 'comparison-reference' });
-        if (student) this.studentRenderer = new SvgArticulatoryRenderer(student, { prefix: 'comparison-student' });
+        const contactEnabled = getSettings().contact_enabled !== false;
+        const contactExaggeration = {
+            enabled: contactEnabled,
+            showContactHighlight: contactEnabled,
+        };
+        if (reference) {
+            this.refRenderer = new SvgArticulatoryRenderer(reference, {
+                prefix: 'comparison-reference',
+                contactExaggeration,
+            });
+        }
+        if (student) {
+            this.studentRenderer = new SvgArticulatoryRenderer(student, {
+                prefix: 'comparison-student',
+                contactExaggeration,
+            });
+        }
     }
 
     /**
@@ -131,6 +151,10 @@ class ComparisonLab {
     setupEventListeners() {
         listen(this, window, 'beforeunload', () => this.destroy());
         listen(this, window, 'speechguider:settingschange', ({ detail: { previous, next } }) => {
+            const nextContact = next.contact_enabled !== false;
+            const exConfig = { enabled: nextContact, showContactHighlight: nextContact };
+            this.refRenderer?.setContactExaggeration(exConfig);
+            this.studentRenderer?.setContactExaggeration(exConfig);
             const hinterKeys = [
                 'contact_enabled',
                 'lip_enabled',
@@ -305,10 +329,15 @@ class ComparisonLab {
         this.updateUIState();
 
         try {
+            const captureParity = Boolean(getSettings().parity_trace_enabled);
             const response = await fetch('/api/reference-animation', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ target_text: text, tts_provider: 'omnivoice' }),
+                body: JSON.stringify({
+                    target_text: text,
+                    tts_provider: 'omnivoice',
+                    capture_parity: captureParity,
+                }),
                 signal: requestController.signal,
             });
 
@@ -339,6 +368,25 @@ class ComparisonLab {
                 this.showReferenceStatus('preparing');
                 return;
             }
+
+            this.refDisplayTrace?.stop();
+            this.refDisplayTrace = captureParity && data.parity_stream_id
+                ? createDisplayTrace({
+                    streamId: data.parity_stream_id,
+                    view: 'Comparison',
+                    side: 'reference',
+                    maxFrames: 1200,
+                })
+                : null;
+            this.lastReferenceMeta = {
+                target_text: text,
+                cached: Boolean(data.cached),
+                reference_source: data.reference_source || (data.cached ? 'cached_tts' : 'tts_omnivoice'),
+                center_samples: Array.isArray(data.center_samples) ? data.center_samples : null,
+                parity_stream_id: data.parity_stream_id || null,
+                parity_trace_summary: data.parity_trace_summary || null,
+                parity_trace_unavailable_reason: data.parity_trace_unavailable_reason || null,
+            };
 
             // Load into controller
             const loaded = await this.controller.loadReference(data.frames, data.audio_base64, () => requestId === this.currentRequestId);
@@ -561,19 +609,49 @@ class ComparisonLab {
         this.controller.setLinkedPlayheads(event.target.checked);
     }
 
+    _resolveCenterSample(meta, frameIdx) {
+        const centers = meta?.center_samples;
+        if (Array.isArray(centers) && Number.isSafeInteger(centers[frameIdx])) {
+            return centers[frameIdx];
+        }
+        return Math.max(0, Math.trunc(frameIdx)) * 320 + 160;
+    }
+
     /**
    * Callback when reference frame updates
    */
-    onReferenceFrame(frame, time) {
+    onReferenceFrame(frame, time, frameIdx = 0) {
         this.refRenderer?.setState(frame);
+        if (this.refDisplayTrace && frame) {
+            const center = this._resolveCenterSample(this.lastReferenceMeta, frameIdx);
+            const playbackRate = Number(this.controller?.playbackSpeed) || 1;
+            this.refDisplayTrace.record({
+                renderer: this.refRenderer,
+                input: { ...DEFAULT_STATE, ...frame },
+                audioTimeS: Math.max(0, Number(time) || 0),
+                playbackRate,
+                selection: { left_center_sample: center, right_center_sample: center, alpha: 0 },
+            });
+        }
         this.updateReferenceScrub(time);
     }
 
     /**
    * Callback when student frame updates
    */
-    onStudentFrame(frame, time) {
+    onStudentFrame(frame, time, frameIdx = 0) {
         this.studentRenderer?.setState(frame);
+        if (this.studentDisplayTrace && frame) {
+            const center = this._resolveCenterSample(this.lastStudentMeta, frameIdx);
+            const playbackRate = (Number(this.controller?.playbackSpeed) || 1) * (Number(this.controller?.getTimingRate?.('student')) || 1);
+            this.studentDisplayTrace.record({
+                renderer: this.studentRenderer,
+                input: { ...DEFAULT_STATE, ...frame },
+                audioTimeS: Math.max(0, Number(time) || 0),
+                playbackRate,
+                selection: { left_center_sample: center, right_center_sample: center, alpha: 0 },
+            });
+        }
         this.updateStudentScrub(time);
     }
 
@@ -616,6 +694,7 @@ class ComparisonLab {
             this.isStartingRecording = false;
             this.controller?.pause('reference');
             this.controller?.pause('student');
+            this.clearParityTraces('student');
             this.stream = stream;
             this.mediaRecorder = new MediaRecorder(stream);
             this.recordedChunks = [];
@@ -683,9 +762,13 @@ class ComparisonLab {
             const wav = await convertAudioToWav(blob, 16000, (audio, length) => encodePcmWav(audio, length, true));
             if (!isCurrent()) return;
             this.lastStudentAudioBlob = wav;
+            const captureParity = Boolean(getSettings().parity_trace_enabled);
             const formData = new FormData();
             formData.append('audio', wav, 'recording.wav');
             formData.append('target_text', targetText);
+            formData.append('capture_parity', String(captureParity));
+            formData.append('view', 'Comparison');
+            formData.append('side', 'student');
 
             const response = await fetch('/api/analyze', {
                 method: 'POST',
@@ -701,6 +784,26 @@ class ComparisonLab {
             if (!data?.ssl_trajectory?.frames?.length) {
                 throw new Error(data?.ssl_warning || data?.error || 'No mouth movement was returned. Try recording again.');
             }
+            this.studentDisplayTrace?.stop();
+            this.studentDisplayTrace = captureParity && data.parity_stream_id
+                ? createDisplayTrace({
+                    streamId: data.parity_stream_id,
+                    view: 'Comparison',
+                    side: 'student',
+                    maxFrames: 1200,
+                })
+                : null;
+            this.lastStudentMeta = {
+                integration_meta: data.integration_meta || null,
+                audio_quality: data.audio_quality || null,
+                telemetry: data.telemetry || null,
+                center_samples: Array.isArray(data.ssl_trajectory?.center_samples)
+                    ? data.ssl_trajectory.center_samples
+                    : null,
+                parity_stream_id: data.parity_stream_id || null,
+                parity_trace_summary: data.parity_trace_summary || null,
+                parity_trace_unavailable_reason: data.parity_trace_unavailable_reason || null,
+            };
             const loaded = await this.controller.loadStudent(data.ssl_trajectory.frames, wav, isCurrent);
             if (!loaded || !isCurrent()) return;
             this.studentLoaded = true;
@@ -868,11 +971,90 @@ class ComparisonLab {
         this.exitFullscreen();
     }
 
+    clearParityTraces(side = null) {
+        const hadStream = Boolean(
+            ((!side || side === 'reference') && this.lastReferenceMeta?.parity_stream_id) ||
+            ((!side || side === 'student') && this.lastStudentMeta?.parity_stream_id),
+        );
+        if (!side || side === 'reference') {
+            this.refDisplayTrace?.stop();
+            this.refDisplayTrace = null;
+            this.lastReferenceMeta = null;
+        }
+        if (!side || side === 'student') {
+            this.studentDisplayTrace?.stop();
+            this.studentDisplayTrace = null;
+            this.lastStudentMeta = null;
+        }
+        if (hadStream && typeof fetch === 'function') {
+            void Promise.resolve(fetch('/api/parity-trace/clear', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ view: 'Comparison', side }),
+            })).catch(() => {});
+        }
+    }
+
+    getTelemetrySnapshot() {
+        const refEx = this.refRenderer?.contactExaggeration ? { ...this.refRenderer.contactExaggeration } : null;
+        const studentEx = this.studentRenderer?.contactExaggeration ? { ...this.studentRenderer.contactExaggeration } : null;
+        const playbackRate = Number(this.controller?.playbackSpeed) || 1;
+        const parityStreams = [];
+        const unavailableReasons = [];
+        if (this.lastReferenceMeta?.parity_stream_id) {
+            parityStreams.push({
+                stream_id: this.lastReferenceMeta.parity_stream_id,
+                view: 'Comparison',
+                side: 'reference',
+                summary: this.lastReferenceMeta.parity_trace_summary,
+                displayTrace: this.refDisplayTrace,
+                displayMeta: {
+                    playback_rate: playbackRate,
+                    contact_exaggeration: refEx,
+                    reference_source: this.lastReferenceMeta.reference_source,
+                },
+            });
+        } else if (this.lastReferenceMeta?.parity_trace_unavailable_reason) {
+            unavailableReasons.push(`Reference: ${this.lastReferenceMeta.parity_trace_unavailable_reason}`);
+        }
+        if (this.lastStudentMeta?.parity_stream_id) {
+            parityStreams.push({
+                stream_id: this.lastStudentMeta.parity_stream_id,
+                view: 'Comparison',
+                side: 'student',
+                summary: this.lastStudentMeta.parity_trace_summary,
+                displayTrace: this.studentDisplayTrace,
+                displayMeta: {
+                    playback_rate: playbackRate,
+                    contact_exaggeration: studentEx,
+                    reference_source: this.lastReferenceMeta?.reference_source || null,
+                },
+            });
+        } else if (this.lastStudentMeta?.parity_trace_unavailable_reason) {
+            unavailableReasons.push(`Student: ${this.lastStudentMeta.parity_trace_unavailable_reason}`);
+        }
+        return {
+            contact_exaggeration: studentEx || refEx,
+            reference_contact_exaggeration: refEx,
+            student_contact_exaggeration: studentEx,
+            playback_rate: playbackRate,
+            linked_playheads: Boolean(this.controller?.linkedPlayheads),
+            duration_matching: Boolean(this.controller?.durationMatching),
+            reference_source: this.lastReferenceMeta?.reference_source || null,
+            reference_cached: this.lastReferenceMeta ? Boolean(this.lastReferenceMeta.cached) : null,
+            audio_quality: this.lastStudentMeta?.audio_quality || null,
+            integration_meta: this.lastStudentMeta?.integration_meta || null,
+            parityStreams,
+            parityUnavailableReason: unavailableReasons.join(' ') || null,
+        };
+    }
+
     clear() {
         this.currentRequestId++;
         this.studentRequestId++;
         this.pendingRequestController?.abort();
         this.pendingRequestController = null;
+        this.clearParityTraces();
         this.controller?.clear();
         for (const [renderer, text] of [[this.refRenderer, 'No reference loaded'], [this.studentRenderer, 'Record to compare']]) {
             if (renderer) {

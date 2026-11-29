@@ -105,10 +105,45 @@ DIAGNOSTIC_PASSAGES: tuple[DiagnosticPassage, ...] = (
 )
 
 
-def list_diagnostic_passages() -> list[dict[str, Any]]:
-    """Return JSON-serializable list of curated diagnostic passages."""
+CLASSROOM_DRILL_PASSAGES: tuple[DiagnosticPassage, ...] = (
+    DiagnosticPassage(
+        id="g2_block_a_codas",
+        title="R6 Drill A: Anchor Codas (/k, p, t/)",
+        subtitle="G2 classroom drill for final coda stops and unreleased holds",
+        focus_categories=("final_clusters",),
+        target_contrasts=("Coda /k, p, t/", "walk /k/, work /k/, trip /p/"),
+        text="I walk to work as it's only a short trip. He took a short cab ride back.",
+    ),
+    DiagnosticPassage(
+        id="g2_block_b_dentals_sibilants",
+        title="R6 Drill B: Dentals, Sibilants & Blade",
+        subtitle="G2 classroom drill for /θ, ð/ vs. /s, ʃ, t/",
+        focus_categories=("voiceless_dental", "voiced_dental"),
+        target_contrasts=("/θ, ð/", "/s, ʃ/"),
+        text="Think about this thing. She sees six thin trees.",
+    ),
+    DiagnosticPassage(
+        id="g2_block_c_labiodentals",
+        title="R6 Drill C: Labiodentals & Bilabials",
+        subtitle="G2 classroom drill for /f, v/ vs. /w/",
+        focus_categories=("labiodental_glide",),
+        target_contrasts=("/f, v/ vs /w/",),
+        text="Five very warm vests.",
+    ),
+    DiagnosticPassage(
+        id="g2_block_d_diphthongs_rhythm",
+        title="R6 Drill D: Diphthongs, Rhotics, Laterals & Rhythm",
+        subtitle="G2 classroom drill for diphthongs, /r/-/l/, and connected rhythm",
+        focus_categories=("liquid_contrast", "vowel_pairs"),
+        target_contrasts=("/r/ vs /l/", "Diphthongs & rhythm"),
+        text="Wait right here until the cold rain clears.",
+    ),
+)
+
+
+def _serialize_passages(items_src: tuple[DiagnosticPassage, ...]) -> list[dict[str, Any]]:
     items: list[dict[str, Any]] = []
-    for passage in DIAGNOSTIC_PASSAGES:
+    for passage in items_src:
         data = asdict(passage)
         data["focus_categories"] = list(passage.focus_categories)
         data["target_contrasts"] = list(passage.target_contrasts)
@@ -116,8 +151,18 @@ def list_diagnostic_passages() -> list[dict[str, Any]]:
     return items
 
 
+def list_diagnostic_passages() -> list[dict[str, Any]]:
+    """Return JSON-serializable list of curated diagnostic passages."""
+    return _serialize_passages(DIAGNOSTIC_PASSAGES)
+
+
+def list_classroom_drills() -> list[dict[str, Any]]:
+    """Return JSON-serializable list of G2 classroom R6 drill blocks."""
+    return _serialize_passages(CLASSROOM_DRILL_PASSAGES)
+
+
 def get_diagnostic_passage(passage_id: str) -> DiagnosticPassage | None:
-    for passage in DIAGNOSTIC_PASSAGES:
+    for passage in (*DIAGNOSTIC_PASSAGES, *CLASSROOM_DRILL_PASSAGES):
         if passage.id == passage_id:
             return passage
     return None

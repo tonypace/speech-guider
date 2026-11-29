@@ -20,6 +20,7 @@ from app.api import (
     settings,
     sse,
 )
+from app.services.parity_trace import get_app_commit, get_app_version, get_renderer_sha256
 from src.services.comparison_cache import reset_comparison_cache
 from src.services.desktop_assets import desktop_asset_dir, desktop_assets_missing
 
@@ -88,6 +89,11 @@ async def root(request: Request) -> HTMLResponse:
                 if is_desktop
                 else None
             ),
+            "telemetry_meta": {
+                "app_version": get_app_version(),
+                "app_commit": get_app_commit(),
+                "renderer_sha256": get_renderer_sha256(),
+            },
         },
     )
 

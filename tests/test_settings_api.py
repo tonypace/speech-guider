@@ -58,6 +58,7 @@ def test_root_renders_default_settings_and_contact_availability(
                 "speed_up": "",
                 "speed_down": "",
             },
+            "parity_trace_enabled": False,
             "contact_available": False,
             "lip_available": False,
             "calibrate_available": False,
@@ -102,6 +103,7 @@ def test_put_settings_persists_to_disk_and_renders_on_get(
             "speed_up": "AudioVolumeUp",
             "speed_down": "AudioVolumeDown",
         },
+        "parity_trace_enabled": True,
     }
     expected_availability = {
         "contact_available": True,

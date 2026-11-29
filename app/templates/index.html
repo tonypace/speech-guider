@@ -90,12 +90,20 @@
                         <label for="diagnostic-passage-select" class="text-xs font-semibold text-slate-700 flex items-center gap-2">
                             Diagnostic Passage:
                             <select id="diagnostic-passage-select" class="text-xs font-normal border border-gray-300 rounded px-2.5 py-1.5 bg-white text-gray-800 focus:ring-2 focus:ring-blue-500">
-                                <option value="full_diagnostic" selected>1. Full 6-Category Diagnostic (5 sentences)</option>
-                                <option value="dental_fricatives">2. Dental Fricatives (/θ/ &amp; /ð/)</option>
-                                <option value="labiodental_glide">3. Labiodental vs. Glide (/v/ &amp; /w/)</option>
-                                <option value="liquid_contrast">4. Liquid Contrast (/r/ &amp; /l/)</option>
-                                <option value="final_clusters">5. Final Consonants &amp; Clusters</option>
-                                <option value="vowel_pairs">6. Tense/Lax &amp; Front Vowel Pairs</option>
+                                <optgroup label="Diagnostic Passages">
+                                    <option value="full_diagnostic" selected>1. Full 6-Category Diagnostic (5 sentences)</option>
+                                    <option value="dental_fricatives">2. Dental Fricatives (/θ/ &amp; /ð/)</option>
+                                    <option value="labiodental_glide">3. Labiodental vs. Glide (/v/ &amp; /w/)</option>
+                                    <option value="liquid_contrast">4. Liquid Contrast (/r/ &amp; /l/)</option>
+                                    <option value="final_clusters">5. Final Consonants &amp; Clusters</option>
+                                    <option value="vowel_pairs">6. Tense/Lax &amp; Front Vowel Pairs</option>
+                                </optgroup>
+                                <optgroup label="R6 Classroom Drills (G2)">
+                                    <option value="g2_block_a_codas">Drill A: Anchor Codas (/k, p, t/)</option>
+                                    <option value="g2_block_b_dentals_sibilants">Drill B: Dentals, Sibilants &amp; Blade</option>
+                                    <option value="g2_block_c_labiodentals">Drill C: Labiodentals &amp; Bilabials</option>
+                                    <option value="g2_block_d_diphthongs_rhythm">Drill D: Diphthongs, Rhotics &amp; Rhythm</option>
+                                </optgroup>
                                 <option value="custom">Custom text…</option>
                             </select>
                         </label>
@@ -141,6 +149,11 @@
                     
                     <div class="mt-3 text-sm text-gray-500">
                         or press <kbd class="bg-gray-100 px-2 py-1 rounded border border-gray-300 font-mono">F5</kbd> to start / stop
+                    </div>
+                    <div class="mt-2">
+                        <button type="button" id="upload-audio-trigger-btn" class="text-xs text-blue-700 hover:underline font-medium">
+                            Upload WAV / Audio…
+                        </button>
                     </div>
                 </div>
 
@@ -697,6 +710,14 @@
                         </div>
                     </div>
                 </fieldset>
+                <fieldset class="space-y-2 border-t border-gray-200 pt-5">
+                    <legend class="text-lg font-semibold mb-1">Diagnostics &amp; R6 Telemetry</legend>
+                    <label class="flex items-center gap-2 text-sm font-medium">
+                        <input id="settings-parity-trace" type="checkbox">
+                        Enable R5 parity trace capture (advanced)
+                    </label>
+                    <p class="text-xs text-gray-600">Captures active R5 input windows, raw 11-channel decoder outputs, and SVG display frames in memory for opt-in inclusion in &ldquo;Send to Developer&rdquo; reports.</p>
+                </fieldset>
                 <div class="flex flex-wrap items-center gap-3">
                     <button id="settings-save" type="submit" class="rounded bg-blue-600 text-white px-4 py-2 font-medium disabled:opacity-50">Save settings</button>
                     <p id="settings-save-status" class="text-sm text-gray-600" role="status"></p>
@@ -706,8 +727,8 @@
     </div>
 
     <!-- Send to Developer Modal -->
-    <div id="dev-feedback-modal" class="hidden fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4" role="dialog" aria-modal="true" aria-labelledby="dev-feedback-title">
-        <div class="w-full max-w-lg rounded-lg bg-white p-6 shadow-xl space-y-4">
+    <div id="dev-feedback-modal" class="hidden fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4 overflow-y-auto" role="dialog" aria-modal="true" aria-labelledby="dev-feedback-title">
+        <div class="w-full max-w-lg rounded-lg bg-white p-6 shadow-xl space-y-4 my-auto">
             <div class="flex items-center justify-between">
                 <h3 id="dev-feedback-title" class="text-lg font-semibold text-gray-800">
                     Send to Developer (<span id="dev-feedback-tab-label">analysis</span>)
@@ -723,6 +744,85 @@
                     <label for="dev-feedback-note" class="block text-xs font-medium text-gray-700 mb-1">Notes / Subjective Judgment</label>
                     <textarea id="dev-feedback-note" rows="3" class="w-full rounded-md border border-gray-300 px-3 py-2 text-sm focus:ring-2 focus:ring-blue-500" placeholder="Describe what happened (e.g., dysfluent speech, missed /t/ end, timing drift, bad animation)..."></textarea>
                 </div>
+                <div class="rounded-md border border-gray-200 bg-gray-50 p-3 space-y-2">
+                    <label class="flex items-center gap-2 text-xs font-medium text-gray-800">
+                        <input id="dev-feedback-include-parity" type="checkbox">
+                        Include R5 parity trace
+                    </label>
+                    <div id="dev-feedback-attachments-preview" class="text-[11px] text-gray-600 space-y-0.5"></div>
+                </div>
+                <details id="dev-feedback-intake-section" class="rounded-md border border-gray-200 bg-gray-50 p-3 text-xs">
+                    <summary class="cursor-pointer font-medium text-gray-800">Also save to R6 Intake (<code>r6_data_intake_v1</code>)</summary>
+                    <div class="mt-2 space-y-2">
+                        <label class="flex items-center gap-2 font-medium text-gray-800">
+                            <input id="dev-feedback-intake-enabled" type="checkbox">
+                            Log this recording in R6 intake manifest
+                        </label>
+                        <div class="grid grid-cols-2 gap-2">
+                            <label class="block text-gray-700">Speaker ID (pseudonymous)
+                                <input id="dev-feedback-intake-speaker" type="text" placeholder="e.g. spk_01" class="mt-0.5 w-full rounded border border-gray-300 bg-white px-2 py-1 text-xs">
+                            </label>
+                            <label class="block text-gray-700">L1 Background
+                                <input id="dev-feedback-intake-l1" type="text" value="Mandarin" class="mt-0.5 w-full rounded border border-gray-300 bg-white px-2 py-1 text-xs">
+                            </label>
+                        </div>
+                        <div class="grid grid-cols-2 gap-2">
+                            <label class="block text-gray-700">Mic Profile
+                                <select id="dev-feedback-intake-mic" class="mt-0.5 w-full rounded border border-gray-300 bg-white px-2 py-1 text-xs">
+                                    <option value="device_builtin">device_builtin</option>
+                                    <option value="wireless_nr">wireless_nr</option>
+                                    <option value="wired_raw">wired_raw</option>
+                                </select>
+                            </label>
+                            <label class="block text-gray-700">Listener Judgment
+                                <select id="dev-feedback-intake-judgment" class="mt-0.5 w-full rounded border border-gray-300 bg-white px-2 py-1 text-xs">
+                                    <option value="">(optional)</option>
+                                    <option value="acceptable_as_spoken">acceptable_as_spoken</option>
+                                    <option value="worth_cueing">worth_cueing</option>
+                                    <option value="uncertain">uncertain</option>
+                                </select>
+                            </label>
+                        </div>
+                        <div class="grid grid-cols-2 gap-2">
+                            <label class="block text-gray-700">Heard Realization
+                                <select id="dev-feedback-intake-realization" class="mt-0.5 w-full rounded border border-gray-300 bg-white px-2 py-1 text-xs">
+                                    <option value="">(optional)</option>
+                                    <option value="released_stop">released_stop</option>
+                                    <option value="unreleased_stop">unreleased_stop</option>
+                                    <option value="deleted">deleted</option>
+                                    <option value="glottal_only">glottal_only</option>
+                                    <option value="th_to_s_z">th_to_s_z</option>
+                                    <option value="th_to_t_d">th_to_t_d</option>
+                                    <option value="sh_to_alveolopalatal">sh_to_alveolopalatal</option>
+                                    <option value="v_to_w">v_to_w</option>
+                                    <option value="monophthongized">monophthongized</option>
+                                    <option value="other">other</option>
+                                </select>
+                            </label>
+                            <label class="block text-gray-700">Animation Flag
+                                <select id="dev-feedback-intake-animflag" class="mt-0.5 w-full rounded border border-gray-300 bg-white px-2 py-1 text-xs">
+                                    <option value="">(optional)</option>
+                                    <option value="accurate">accurate</option>
+                                    <option value="over_normalized_to_native">over_normalized_to_native</option>
+                                    <option value="false_contact">false_contact</option>
+                                    <option value="missed_closure">missed_closure</option>
+                                    <option value="silence_flutter">silence_flutter</option>
+                                    <option value="jaw_snap">jaw_snap</option>
+                                </select>
+                            </label>
+                        </div>
+                        <div class="flex flex-wrap gap-4 pt-1">
+                            <label class="flex items-center gap-1.5 text-gray-700">
+                                <input id="dev-feedback-intake-perm-review" type="checkbox" checked>
+                                Permit review
+                            </label>
+                            <label class="flex items-center gap-1.5 text-gray-700">
+                                <input id="dev-feedback-intake-perm-training" type="checkbox">
+                                Permit training
+                            </label>
+                        </div>
+                    </div>
+                </details>
                 <p id="dev-feedback-status" class="text-xs text-gray-600" role="status"></p>
                 <div class="flex items-center justify-end gap-2 pt-2">
                     <button type="button" id="dev-feedback-cancel" class="rounded border border-gray-300 px-4 py-2 text-sm text-gray-700 hover:bg-gray-50">Cancel</button>
@@ -736,6 +836,7 @@
         window.__SPEECH_GUIDER_DESKTOP__ = {{ is_desktop | tojson }};
         window.__DESKTOP_HISTORY__ = {{ desktop_history | tojson }};
         window.__SPEECH_GUIDER_SETTINGS__ = {{ settings | tojson }};
+        window.__SPEECH_GUIDER_TELEMETRY__ = {{ telemetry_meta | default({}) | tojson }};
     </script>
     <script type="module" src="/static/js/remote_controller.js"></script>
     <script type="module" src="/static/js/app.js"></script>

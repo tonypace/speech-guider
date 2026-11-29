@@ -6,6 +6,7 @@ import hashlib
 import json
 import logging
 import os
+import platform
 from pathlib import Path
 from threading import RLock
 from typing import Any, Literal, cast
@@ -13,6 +14,7 @@ from typing import Any, Literal, cast
 import numpy as np
 import torch
 
+from app.services.parity_trace import artifact_manifest, build_packet_index
 from src.models.r5_badges import R5_CHANNELS_11, R5Stage5Badges
 from src.models.ssl_common import clear_torch_device_cache
 
@@ -82,6 +84,10 @@ class R5AAIPredictor:
         self._coreml_wavlm: Any = None
         self._ts_decoder: Any = None
         self._ts_e2e: Any = None
+        self._encoder_path: Path | None = None
+        self._decoder_path: Path | None = None
+        self._fallback_reason: str | None = None
+        self._coreml_version: str | None = None
         self._badges: R5Stage5Badges | None = None
         self._loaded = False
         self._lock = RLock()
@@ -174,6 +180,10 @@ class R5AAIPredictor:
             coreml_wavlm = None
             ts_decoder = None
             ts_e2e = None
+            encoder_path: Path | None = None
+            decoder_path: Path | None = None
+            coreml_version: str | None = None
+            fallback_reason: str | None = None
             active_backend: str
 
             if use_coreml:
@@ -188,13 +198,20 @@ class R5AAIPredictor:
                 cu = self._resolve_coreml_compute_units(ct)
                 coreml_wavlm = ct.models.MLModel(str(pkg), compute_units=cu)
                 ts_decoder = torch.jit.load(str(dec_path), map_location="cpu").eval()
+                encoder_path = pkg
+                decoder_path = dec_path
+                coreml_version = str(getattr(ct, "__version__", "")) or None
                 active_backend = "coreml_split"
                 device_label = f"coreml:{self.compute_units_name}"
             else:
                 e2e_rel = "torchscript/r5_end_to_end.ts.pt"
                 to_verify.append(e2e_rel)
                 self._verify_bundle_checksums(tuple(to_verify))
-                ts_e2e = torch.jit.load(str(self.bundle_path / e2e_rel), map_location="cpu").eval()
+                e2e_path = self.bundle_path / e2e_rel
+                ts_e2e = torch.jit.load(str(e2e_path), map_location="cpu").eval()
+                decoder_path = e2e_path
+                if self.requested_backend == "auto":
+                    fallback_reason = "coreml_unavailable_used_torchscript"
                 active_backend = "torchscript"
                 device_label = "cpu"
 
@@ -209,6 +226,10 @@ class R5AAIPredictor:
             self._coreml_wavlm = coreml_wavlm
             self._ts_decoder = ts_decoder
             self._ts_e2e = ts_e2e
+            self._encoder_path = encoder_path
+            self._decoder_path = decoder_path
+            self._coreml_version = coreml_version
+            self._fallback_reason = fallback_reason
             self._badges = badges
             self.active_backend = active_backend
             self.device = device_label
@@ -218,6 +239,47 @@ class R5AAIPredictor:
     @property
     def badges(self) -> R5Stage5Badges | None:
         return self._badges
+
+    def runtime_build_info(self) -> dict[str, Any]:
+        """Return runtime and artifact metadata matching R5 parity build.json."""
+        sys_name = platform.system()
+        machine = platform.machine()
+        os_ver = platform.mac_ver()[0] if sys_name == "Darwin" else platform.platform()
+        if not os_ver:
+            os_ver = platform.platform()
+
+        if self.active_backend == "coreml_split":
+            kind = (
+                "apple_silicon_coreml"
+                if sys_name == "Darwin" and machine == "arm64"
+                else "coreml_split"
+            )
+            info: dict[str, Any] = {
+                "kind": kind,
+                "machine": machine,
+                "os": os_ver,
+                "compute_units": self.compute_units_name,
+                "encoder_precision": "fp32",
+                "encoder": artifact_manifest(self._encoder_path),
+                "decoder_kind": "torchscript_cpu",
+                "decoder": artifact_manifest(self._decoder_path),
+                "fallback": self._fallback_reason,
+            }
+            if self._coreml_version:
+                info["coremltools"] = self._coreml_version
+            return info
+
+        return {
+            "kind": "torchscript_cpu",
+            "machine": machine,
+            "os": os_ver,
+            "compute_units": "CPU_ONLY",
+            "encoder_precision": "fp32",
+            "encoder": artifact_manifest(self._encoder_path),
+            "decoder_kind": "torchscript_e2e_cpu",
+            "decoder": artifact_manifest(self._decoder_path),
+            "fallback": self._fallback_reason,
+        }
 
     def _build_windows(self, samples: np.ndarray) -> tuple[np.ndarray, int]:
         """Slice raw unnormalized audio into R5's 1.2s/100ms rolling windows."""
@@ -237,14 +299,16 @@ class R5AAIPredictor:
             return np.zeros((0, self.WINDOW_SAMPLES), dtype=np.float32), 0
         return np.stack(windows, axis=0), frame_count
 
-    def _run_windows(self, windows: np.ndarray) -> tuple[torch.Tensor, torch.Tensor]:
+    def _run_windows(self, windows: np.ndarray) -> tuple[torch.Tensor, torch.Tensor, np.ndarray]:
         if len(windows) == 0:
             return (
                 torch.zeros((0, self.NUM_R5_CHANNELS), dtype=torch.float32),
                 torch.zeros((0, self.BYPASS_DIM), dtype=torch.float32),
+                np.zeros((0, 5, self.NUM_R5_CHANNELS), dtype=np.float32),
             )
         preds_11: list[torch.Tensor] = []
         preds_byp: list[torch.Tensor] = []
+        preds_11_hops: list[np.ndarray] = []
         if self.active_backend == "coreml_split":
             assert self._coreml_wavlm is not None and self._ts_decoder is not None
             for i in range(len(windows)):
@@ -253,16 +317,24 @@ class R5AAIPredictor:
                     np.float32
                 )
                 o11, obyp = self._ts_decoder(torch.from_numpy(x_np), torch.from_numpy(ssl))
-                preds_11.append(o11[0].detach().to("cpu", dtype=torch.float32))
+                hop_11 = o11[0].detach().to("cpu", dtype=torch.float32)
+                preds_11.append(hop_11)
+                preds_11_hops.append(hop_11.numpy().astype(np.float32, copy=True))
                 preds_byp.append(obyp[0].detach().to("cpu", dtype=torch.float32))
         else:
             assert self._ts_e2e is not None
             for i in range(len(windows)):
                 x_t = torch.from_numpy(windows[i : i + 1])
                 o11, obyp = self._ts_e2e(x_t)
-                preds_11.append(o11[0].detach().to("cpu", dtype=torch.float32))
+                hop_11 = o11[0].detach().to("cpu", dtype=torch.float32)
+                preds_11.append(hop_11)
+                preds_11_hops.append(hop_11.numpy().astype(np.float32, copy=True))
                 preds_byp.append(obyp[0].detach().to("cpu", dtype=torch.float32))
-        return torch.cat(preds_11, dim=0), torch.cat(preds_byp, dim=0)
+        return (
+            torch.cat(preds_11, dim=0),
+            torch.cat(preds_byp, dim=0),
+            np.stack(preds_11_hops, axis=0).astype(np.float32, copy=False),
+        )
 
     def predict_with_metadata(
         self,
@@ -270,6 +342,7 @@ class R5AAIPredictor:
         sample_rate: int = 16000,
         *,
         contact_enabled: bool = False,
+        capture_parity: bool = False,
         **_: Any,
     ) -> dict[str, Any]:
         """Return 9-ch display/raw trajectories, 11-ch R5 channels, and 43-d bypass."""
@@ -289,7 +362,7 @@ class R5AAIPredictor:
 
             samples = audio.numpy()
             windows, frame_count = self._build_windows(samples)
-            raw_11, bypass_43 = self._run_windows(windows)
+            raw_11, bypass_43, hops_11 = self._run_windows(windows)
             raw_11 = raw_11[:frame_count]
             bypass_43 = bypass_43[:frame_count]
 
@@ -300,7 +373,7 @@ class R5AAIPredictor:
 
             raw_9 = raw_11[:, : self.NUM_TVS]
             outside = (raw_9 < 0.0) | (raw_9 > 1.0)
-            return {
+            result: dict[str, Any] = {
                 "tvs": raw_9.clamp(0.0, 1.0),
                 "tvs_raw": raw_9,
                 "tvs_11ch": raw_11,
@@ -326,6 +399,16 @@ class R5AAIPredictor:
                     "source_trunk_sha256": self._manifest.get("source_trunk_sha256"),
                 },
             }
+            if capture_parity:
+                result["parity_capture"] = {
+                    "input_pcm": samples.astype(np.float32, copy=True),
+                    "raw_windows": windows.astype(np.float32, copy=True),
+                    "committed_11ch": hops_11,
+                    "packets": build_packet_index(len(windows), len(samples)),
+                    "trunk_sha256": self._manifest.get("source_trunk_sha256"),
+                    "runtime": self.runtime_build_info(),
+                }
+            return result
 
     def predict(
         self, audio_tensor: torch.Tensor, sample_rate: int = 16000, *, contact_enabled: bool = False
@@ -342,6 +425,10 @@ class R5AAIPredictor:
             self._coreml_wavlm = None
             self._ts_decoder = None
             self._ts_e2e = None
+            self._encoder_path = None
+            self._decoder_path = None
+            self._coreml_version = None
+            self._fallback_reason = None
             self._badges = None
             self._contract = {}
             self._manifest = {}
