@@ -3,18 +3,31 @@
 import asyncio
 import logging
 import math
+from pathlib import Path
 from typing import Any
 
 import numpy as np
 import parselmouth
+import soundfile as sf
 import torch
 from fastapi import APIRouter, File, Form, HTTPException, UploadFile
 from fastapi.responses import JSONResponse
+from pydantic import BaseModel
 
 from app.api.settings import load_settings
 from app.api.sse import create_job_id, send_progress_update
 from app.services.concurrency import run_blocking, run_with_semaphore
 from app.services.jobs import claim_job, finish_job
+from app.services.parity_trace import (
+    ParityCaptureRecord,
+    allocate_stream_id,
+    compute_audio_quality_telemetry,
+    get_app_commit,
+    get_app_version,
+    get_renderer_sha256,
+    parity_trace_store,
+    sha256_file,
+)
 from app.utils.audio import (
     AudioConversionError,
     cleanup_temp_file,
@@ -30,7 +43,7 @@ from src.models.aai_adapter import (
     r4_trajectory_to_canonical_frames,
     representative_aai_pose,
 )
-from src.models.diagnostic_passages import list_diagnostic_passages
+from src.models.diagnostic_passages import list_classroom_drills, list_diagnostic_passages
 from src.models.pronunciation_diagnostics import evaluate_pronunciation_diagnostics
 from src.models.r5_predictor import R5AAIPredictor
 from src.models.ssl_common import (
@@ -57,6 +70,7 @@ def _ssl_aai_to_animation_state(
     contact_enabled: bool = False,
     hinter_options: dict[str, Any] | None = None,
     extras_out: dict[str, Any] | None = None,
+    capture_parity: bool = False,
 ) -> dict[str, float] | tuple[dict[str, float], list[dict[str, float]], dict[str, Any]]:
     """Convert audio to animation state via SSL AAI predictor.
 
@@ -79,12 +93,21 @@ def _ssl_aai_to_animation_state(
 
     metadata = SPEAKER_Z_METADATA
     try:
-        prediction = predictor.predict_with_metadata(
-            audio_tensor,
-            sample_rate,
-            contact_enabled=contact_enabled,
-            **(hinter_options or {}),
-        )
+        if isinstance(predictor, R5AAIPredictor):
+            prediction = predictor.predict_with_metadata(
+                audio_tensor,
+                sample_rate,
+                contact_enabled=contact_enabled,
+                capture_parity=capture_parity,
+                **(hinter_options or {}),
+            )
+        else:
+            prediction = predictor.predict_with_metadata(
+                audio_tensor,
+                sample_rate,
+                contact_enabled=contact_enabled,
+                **(hinter_options or {}),
+            )
         tvs_array = prediction["tvs"].numpy()
         ssl_meta: dict[str, Any] = prediction["metadata"]
         if extras_out is not None:
@@ -92,6 +115,8 @@ def _ssl_aai_to_animation_state(
             tvs_11 = prediction.get("tvs_11ch")
             bypass_43 = prediction.get("bypass_43d")
             lab_ret = prediction.get("labiodental_retraction")
+            center_samples = prediction.get("center_samples")
+            parity_capture = prediction.get("parity_capture")
             if tvs_raw is not None:
                 extras_out["tvs_raw"] = tvs_raw.numpy()
             if tvs_11 is not None:
@@ -100,6 +125,10 @@ def _ssl_aai_to_animation_state(
                 extras_out["bypass_43d"] = bypass_43.numpy()
             if lab_ret is not None:
                 extras_out["labiodental_retraction"] = lab_ret.numpy()
+            if center_samples is not None:
+                extras_out["center_samples"] = [int(x) for x in center_samples.tolist()]
+            if parity_capture is not None:
+                extras_out["parity_capture"] = parity_capture
             if isinstance(predictor, R5AAIPredictor) and predictor.badges is not None:
                 extras_out["r5_badges"] = predictor.badges
 
@@ -140,6 +169,7 @@ def try_primary_ssl_analysis(
     contact_enabled: bool = False,
     hinter_options: dict[str, Any] | None = None,
     extras_out: dict[str, Any] | None = None,
+    capture_parity: bool = False,
 ) -> tuple[dict[str, float], list[dict[str, float]] | None, dict[str, Any]]:
     """Run the SSL AAI analysis path.
 
@@ -159,6 +189,7 @@ def try_primary_ssl_analysis(
             contact_enabled=contact_enabled,
             hinter_options=hinter_options,
             extras_out=extras_out,
+            capture_parity=capture_parity,
         )
     except SSLAnalysisError as e:
         logger.warning(f"[try_primary_ssl_analysis] SSL AAI path failed: {e}")
@@ -211,12 +242,43 @@ def _extract_acoustic_vowel_intervals(
     return intervals if len(intervals) >= 2 else []
 
 
+def _inspect_audio_file_meta(audio_path: str, fallback_sr: int) -> tuple[str, dict[str, Any]]:
+    """Compute SHA-256 and preprocessing metadata from the staged WAV file."""
+    path = Path(audio_path)
+    if not path.is_file():
+        return "unavailable", {
+            "source_rate_hz": int(fallback_sr),
+            "resampled_rate_hz": 16000,
+            "downmix": "mono_direct",
+            "per_window_normalization": False,
+            "trim_offset_samples": 0,
+        }
+    audio_sha256 = sha256_file(path)
+    try:
+        info = sf.info(str(path))
+        source_sr = int(info.samplerate)
+        channels = int(info.channels)
+    except (OSError, RuntimeError, ValueError):
+        source_sr = int(fallback_sr)
+        channels = 1
+    return audio_sha256, {
+        "source_rate_hz": source_sr,
+        "resampled_rate_hz": 16000,
+        "downmix": "mean_channels" if channels > 1 else "mono_direct",
+        "per_window_normalization": False,
+        "trim_offset_samples": 0,
+    }
+
+
 async def _run_analysis_pipeline(
     audio_path: str,
     target_text: str,
     job_id: str,
     contact_enabled: bool = False,
     hinter_options: dict[str, Any] | None = None,
+    capture_parity: bool = False,
+    view: str = "Analysis",
+    side: str = "student",
 ) -> dict[str, Any]:
     """Run the full analysis pipeline.
 
@@ -242,6 +304,10 @@ async def _run_analysis_pipeline(
 
     # Extract downsampled mono SSL tensor from the already-loaded AudioContext
     audio_tensor, sample_rate = await run_blocking(_load_and_preprocess_audio, audio_context)
+    audio_sha256, preprocessing = await run_blocking(
+        _inspect_audio_file_meta, audio_path, getattr(audio_context, "sample_rate", sample_rate)
+    )
+    audio_quality = compute_audio_quality_telemetry(audio_tensor.numpy(), sample_rate)
 
     ssl_animation_state: dict[str, float] | None = None
     ssl_trajectory: list[dict[str, float]] | None = None
@@ -259,6 +325,7 @@ async def _run_analysis_pipeline(
             contact_enabled,
             hinter_options,
             ssl_extras,
+            capture_parity,
         )
         logger.debug(
             "[analyze] SSL AAI analysis succeeded, animation state and trajectory generated"
@@ -384,11 +451,74 @@ async def _run_analysis_pipeline(
     # Serialize trajectory if available
     serialized_trajectory: dict[str, Any] | None = None
     if ssl_trajectory:
+        center_samples = ssl_extras.get("center_samples") or [
+            idx * 320 + 160 for idx in range(len(ssl_trajectory))
+        ]
         serialized_trajectory = {
             "frame_rate": DEFAULT_SSL_FEATURE_CONFIG.frame_rate,
             "frame_count": len(ssl_trajectory),
+            "center_samples": center_samples,
             "frames": ssl_trajectory,
         }
+
+    telemetry_meta: dict[str, Any] = {
+        "app_version": get_app_version(),
+        "app_commit": get_app_commit(),
+        "renderer_sha256": get_renderer_sha256(),
+        "audio_sha256": audio_sha256,
+        "preprocessing": preprocessing,
+    }
+
+    parity_stream_id: str | None = None
+    parity_trace_summary: dict[str, Any] | None = None
+    parity_unavailable_reason: str | None = None
+    if capture_parity:
+        parity_capture = ssl_extras.get("parity_capture")
+        if isinstance(parity_capture, dict):
+            parity_stream_id = allocate_stream_id(view, side)
+            packets = parity_capture["packets"]
+            build_meta: dict[str, Any] = {
+                "app_version": telemetry_meta["app_version"],
+                "app_commit": telemetry_meta["app_commit"],
+                "renderer_sha256": telemetry_meta["renderer_sha256"],
+                "view": view,
+                "side": side,
+                "audio_sha256": audio_sha256,
+                "trunk_sha256": parity_capture.get("trunk_sha256"),
+                "runtime": parity_capture["runtime"],
+                "preprocessing": preprocessing,
+                "display": {
+                    "hint_model": None,
+                    "playback_rate": 1.0,
+                    "reference_source": None,
+                },
+            }
+            parity_trace_store.put(
+                ParityCaptureRecord(
+                    stream_id=parity_stream_id,
+                    view=view,
+                    side=side,
+                    build=build_meta,
+                    input_pcm=parity_capture["input_pcm"],
+                    raw_windows=parity_capture["raw_windows"],
+                    committed_11ch=parity_capture["committed_11ch"],
+                    packets=packets,
+                )
+            )
+            parity_trace_summary = {
+                "stream_id": parity_stream_id,
+                "view": view,
+                "side": side,
+                "hops": len(packets),
+                "valid_frames": sum(sum(1 for v in p["valid"] if v) for p in packets),
+            }
+        else:
+            model_ver = ssl_meta.get("model_version", "unknown")
+            parity_unavailable_reason = (
+                f"Active articulatory model is {model_ver}, not R5."
+                if ssl_animation_state is not None
+                else (ssl_error or "Articulatory inference did not complete.")
+            )
 
     result: dict[str, Any] = {
         "feedback": feedback,
@@ -400,6 +530,11 @@ async def _run_analysis_pipeline(
         "alignment_meta": alignment_meta,
         "errors": enriched_errors,
         "pronunciation_diagnostics": diagnostics_payload,
+        "audio_quality": audio_quality,
+        "telemetry": telemetry_meta,
+        "parity_stream_id": parity_stream_id,
+        "parity_trace_summary": parity_trace_summary,
+        "parity_trace_unavailable_reason": parity_unavailable_reason,
         "success": ssl_animation_state is not None,
         "status": "complete" if ssl_animation_state is not None else "partial",
         "message": "Analysis complete"
@@ -640,10 +775,31 @@ def _generate_comprehensive_feedback(
     return result
 
 
+class ParityClearRequest(BaseModel):
+    """Optional view/side filter when clearing active parity captures."""
+
+    view: str | None = None
+    side: str | None = None
+
+
 @router.get("/api/diagnostic-passages")
 async def get_diagnostic_passages() -> JSONResponse:
-    """Return curated diagnostic reading passages for the Analysis tab."""
-    return JSONResponse(content={"passages": list_diagnostic_passages()})
+    """Return curated diagnostic reading passages and G2 classroom drills."""
+    return JSONResponse(
+        content={
+            "passages": list_diagnostic_passages(),
+            "classroom_drills": list_classroom_drills(),
+        }
+    )
+
+
+@router.post("/api/parity-trace/clear")
+async def clear_parity_trace(request: ParityClearRequest | None = None) -> JSONResponse:
+    """Clear ephemeral server-side R5 parity captures for a view/side or all slots."""
+    view = request.view if request is not None else None
+    side = request.side if request is not None else None
+    cleared = parity_trace_store.clear(view=view, side=side)
+    return JSONResponse(content={"cleared": True, "removed": cleared})
 
 
 @router.post("/api/analyze")
@@ -651,6 +807,9 @@ async def analyze_audio(
     audio: UploadFile = File(..., description="Audio file to analyze"),
     target_text: str = Form(..., description="Target sentence to practice"),
     job_id: str | None = Form(default=None, description="Optional reserved analysis job ID"),
+    capture_parity: bool | None = Form(default=None, description="Opt-in R5 parity trace capture"),
+    view: str = Form(default="Analysis", description="UI view requesting analysis"),
+    side: str = Form(default="student", description="Renderer side requesting analysis"),
 ) -> JSONResponse:
     """
     Main analysis endpoint - performs articulatory and prosody analysis.
@@ -661,7 +820,6 @@ async def analyze_audio(
 
     Returns:
         Analysis results with articulatory feedback, prosody metrics, and feedback.
-        Uses local ContentVec-L7 + frozen R4 for articulatory inference.
     """
     if not target_text.strip():
         raise HTTPException(status_code=400, detail="Please enter the target sentence.")
@@ -681,6 +839,11 @@ async def analyze_audio(
             "dental_enabled": settings.dental_enabled,
             "silence_mode": settings.silence_mode,
         }
+        resolved_capture = (
+            capture_parity if isinstance(capture_parity, bool) else settings.parity_trace_enabled
+        )
+        resolved_view = view if isinstance(view, str) and view.strip() else "Analysis"
+        resolved_side = side if isinstance(side, str) and side.strip() else "student"
         result = await run_with_semaphore(
             _run_analysis_pipeline(
                 temp_path,
@@ -688,6 +851,9 @@ async def analyze_audio(
                 job.job_id,
                 settings.contact_enabled,
                 hinter_options,
+                resolved_capture,
+                resolved_view,
+                resolved_side,
             )
         )
         result["job_id"] = job.job_id

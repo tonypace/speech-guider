@@ -1,4 +1,4 @@
-"""Developer feedback packet export endpoint (audio, interaction JSON, and notes)."""
+"""Developer feedback packet export & R6 data intake endpoints."""
 
 from __future__ import annotations
 
@@ -16,6 +16,16 @@ from fastapi.responses import JSONResponse
 
 from app.services import state
 from app.services.concurrency import run_blocking
+from app.services.parity_trace import (
+    decoder_attachments,
+    get_app_commit,
+    get_app_version,
+    get_renderer_sha256,
+    parity_trace_store,
+    sha256_bytes,
+    validate_display_trace_text,
+)
+from app.services.r6_intake import write_intake_capture
 
 router = APIRouter()
 logger = logging.getLogger(__name__)
@@ -35,6 +45,80 @@ def resolve_feedback_export_dir() -> Path:
     return state.DATA_DIR / "feedback_exports"
 
 
+def _attach_parity_streams(
+    packet_dir: Path,
+    parity_streams: list[dict[str, Any]],
+    audio_sha256: str | None,
+) -> dict[str, Any]:
+    parity_status: dict[str, Any] = {
+        "requested": True,
+        "attached_streams": [],
+        "attached_files": [],
+        "missing_reasons": [],
+    }
+    if not parity_streams:
+        parity_status["missing_reasons"].append(
+            "No active R5 parity capture for this recording (enable R5 parity trace in Settings and re-analyze)."
+        )
+        return parity_status
+
+    for entry in parity_streams:
+        if not isinstance(entry, dict):
+            continue
+        stream_id = str(entry.get("stream_id") or "").strip()
+        if not stream_id:
+            reason = str(entry.get("unavailable_reason") or "Missing R5 parity stream ID.")
+            parity_status["missing_reasons"].append(reason)
+            continue
+
+        record = parity_trace_store.get(stream_id)
+        if record is None:
+            parity_status["missing_reasons"].append(
+                f"Parity stream '{stream_id}' is no longer in memory (re-analyze with parity capture enabled)."
+            )
+            continue
+
+        display_meta = entry.get("display_meta")
+        merged_display = dict(record.build.get("display") or {})
+        if isinstance(display_meta, dict):
+            merged_display.update(display_meta)
+        build = {**record.build, "display": merged_display}
+        if audio_sha256 and build.get("audio_sha256") in ("", "unavailable", None):
+            build["audio_sha256"] = audio_sha256
+
+        files = decoder_attachments(
+            stream_id=record.stream_id,
+            build=build,
+            input_pcm=record.input_pcm,
+            raw_windows=record.raw_windows,
+            committed_11ch=record.committed_11ch,
+            packets=record.packets,
+        )
+        for rel_path, data in files.items():
+            dest = packet_dir / rel_path
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            dest.write_bytes(data)
+            parity_status["attached_files"].append(rel_path)
+
+        raw_display = entry.get("display_trace_json")
+        if isinstance(raw_display, str) and raw_display.strip():
+            try:
+                display_bytes = validate_display_trace_text(raw_display, record.stream_id)
+                rel_display = f"r5_parity/{record.stream_id}/display_frames.json"
+                dest_display = packet_dir / rel_display
+                dest_display.parent.mkdir(parents=True, exist_ok=True)
+                dest_display.write_bytes(display_bytes)
+                parity_status["attached_files"].append(rel_display)
+            except (ValueError, json.JSONDecodeError) as exc:
+                parity_status["missing_reasons"].append(
+                    f"Display trace skipped for '{record.stream_id}': {exc}"
+                )
+
+        parity_status["attached_streams"].append(record.stream_id)
+
+    return parity_status
+
+
 def _write_feedback_packet(
     *,
     tab: str,
@@ -44,11 +128,57 @@ def _write_feedback_packet(
     payload: dict[str, Any],
     audio_bytes: bytes | None,
     audio_filename: str | None,
-) -> Path:
+    include_parity_trace: bool = False,
+    parity_streams: list[dict[str, Any]] | None = None,
+    intake_config: dict[str, Any] | None = None,
+) -> tuple[Path, dict[str, Any], dict[str, Any] | None]:
+    intake_result: dict[str, Any] | None = None
+    safe_tab = _SAFE_SEGMENT_RE.sub("-", tab.lower()).strip("-") or "app"
+    audio_sha256 = sha256_bytes(audio_bytes) if audio_bytes else None
+
+    if isinstance(intake_config, dict) and intake_config.get("enabled"):
+        if not audio_bytes:
+            raise ValueError("Recorded audio is required when saving to R6 intake.")
+        committed_11ch = None
+        for entry in parity_streams or []:
+            sid = str(entry.get("stream_id") or "").strip() if isinstance(entry, dict) else ""
+            rec = parity_trace_store.get(sid) if sid else None
+            if rec is not None and rec.side.lower() == "student":
+                committed_11ch = rec.committed_11ch
+                break
+        if committed_11ch is None:
+            latest_rec = parity_trace_store.latest(safe_tab, "student")
+            if latest_rec is not None:
+                committed_11ch = latest_rec.committed_11ch
+
+        intake_result = write_intake_capture(
+            task_id=str(intake_config.get("task_id") or "G2"),
+            speaker_id=str(intake_config.get("speaker_id") or ""),
+            l1_background=str(intake_config.get("l1_background") or "unspecified"),
+            mic_profile=str(intake_config.get("mic_profile") or "device_builtin"),
+            prompt_id=str(intake_config.get("prompt_id") or "custom"),
+            prompt_text=target_text,
+            permission_review=bool(intake_config.get("permission_review", False)),
+            permission_training=bool(intake_config.get("permission_training", False)),
+            audio_bytes=audio_bytes,
+            committed_11ch=committed_11ch,
+            listener_judgment=intake_config.get("listener_judgment") or None,
+            heard_realization=intake_config.get("heard_realization") or None,
+            animation_flag=intake_config.get("animation_flag") or None,
+            listener_note=note,
+            mic_device_label=str(payload.get("mic_label") or "") or None,
+            audio_quality=payload.get("audio_quality")
+            if isinstance(payload.get("audio_quality"), dict)
+            else None,
+            contact_exaggeration=payload.get("contact_exaggeration")
+            if isinstance(payload.get("contact_exaggeration"), dict)
+            else None,
+            renderer_sha256=get_renderer_sha256(),
+        )
+
     root = resolve_feedback_export_dir()
     root.mkdir(parents=True, exist_ok=True)
     ts = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S")
-    safe_tab = _SAFE_SEGMENT_RE.sub("-", tab.lower()).strip("-") or "app"
     packet_dir = root / f"{ts}_{safe_tab}_{uuid.uuid4().hex[:6]}"
     packet_dir.mkdir(parents=True, exist_ok=True)
 
@@ -58,14 +188,38 @@ def _write_feedback_packet(
             ext = ".wav"
         (packet_dir / f"audio{ext}").write_bytes(audio_bytes)
 
-    interaction_doc = {
+    if include_parity_trace:
+        parity_status = _attach_parity_streams(packet_dir, parity_streams or [], audio_sha256)
+    else:
+        parity_status = {
+            "requested": False,
+            "attached_streams": [],
+            "attached_files": [],
+            "missing_reasons": [],
+        }
+
+    telemetry_doc: dict[str, Any] = {
+        "app_version": get_app_version(),
+        "app_commit": get_app_commit(),
+        "renderer_sha256": get_renderer_sha256(),
+        "audio_sha256": audio_sha256,
+        "contact_exaggeration": payload.get("contact_exaggeration"),
+        "playback_rate": payload.get("playback_rate"),
+        "parity_trace": parity_status,
+    }
+
+    interaction_doc: dict[str, Any] = {
         "exported_at_utc": datetime.now(timezone.utc).isoformat(),
         "tab": safe_tab,
         "categories": categories,
         "note": note,
         "target_text": target_text,
+        "telemetry": telemetry_doc,
         "payload": payload,
     }
+    if intake_result is not None:
+        interaction_doc["r6_intake"] = intake_result
+
     (packet_dir / "interaction.json").write_text(
         json.dumps(interaction_doc, indent=2, ensure_ascii=False), encoding="utf-8"
     )
@@ -78,8 +232,17 @@ def _write_feedback_packet(
         "Note:",
         note.strip() or "(none)",
     ]
+    if include_parity_trace:
+        note_lines.extend(["", "R5 Parity Trace:"])
+        if parity_status["attached_files"]:
+            note_lines.append("Attached: " + ", ".join(parity_status["attached_files"]))
+        if parity_status["missing_reasons"]:
+            note_lines.append("Unavailable: " + "; ".join(parity_status["missing_reasons"]))
+    if intake_result is not None:
+        note_lines.extend(["", f"R6 Intake Recording ID: {intake_result['recording_id']}"])
+
     (packet_dir / "note.txt").write_text("\n".join(note_lines) + "\n", encoding="utf-8")
-    return packet_dir
+    return packet_dir, parity_status, intake_result
 
 
 @router.post("/api/export-feedback")
@@ -90,8 +253,11 @@ async def export_developer_feedback(
     target_text: str = Form(default=""),
     payload_json: str = Form(default="{}"),
     audio: UploadFile | None = File(default=None),
+    include_parity_trace: bool = Form(default=False),
+    parity_streams_json: str = Form(default="[]"),
+    intake_json: str = Form(default=""),
 ) -> JSONResponse:
-    """Save an interaction packet (audio + JSON + note) to the developer Builds folder."""
+    """Save an interaction packet (audio + JSON + note + optional parity/intake) to Builds."""
     try:
         parsed_categories = json.loads(categories)
         if not isinstance(parsed_categories, list):
@@ -107,6 +273,22 @@ async def export_developer_feedback(
     except json.JSONDecodeError:
         parsed_payload = {}
 
+    try:
+        parsed_streams = json.loads(parity_streams_json)
+        if not isinstance(parsed_streams, list):
+            parsed_streams = []
+    except json.JSONDecodeError:
+        parsed_streams = []
+
+    parsed_intake: dict[str, Any] | None = None
+    if intake_json.strip():
+        try:
+            raw_intake = json.loads(intake_json)
+            if isinstance(raw_intake, dict):
+                parsed_intake = raw_intake
+        except json.JSONDecodeError as exc:
+            raise HTTPException(status_code=400, detail=f"Invalid intake_json: {exc}") from exc
+
     audio_bytes: bytes | None = None
     audio_filename: str | None = None
     if audio is not None and audio.filename:
@@ -114,7 +296,7 @@ async def export_developer_feedback(
         audio_filename = audio.filename
 
     try:
-        packet_dir = await run_blocking(
+        packet_dir, parity_status, intake_result = await run_blocking(
             _write_feedback_packet,
             tab=tab,
             categories=cat_list,
@@ -123,7 +305,12 @@ async def export_developer_feedback(
             payload=parsed_payload,
             audio_bytes=audio_bytes,
             audio_filename=audio_filename,
+            include_parity_trace=include_parity_trace,
+            parity_streams=parsed_streams,
+            intake_config=parsed_intake,
         )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
     except OSError as exc:
         logger.exception("Failed to export developer feedback packet")
         raise HTTPException(
@@ -135,5 +322,65 @@ async def export_developer_feedback(
             "success": True,
             "packet_dir": str(packet_dir),
             "folder_name": packet_dir.name,
+            "parity_trace": parity_status,
+            "r6_intake": intake_result,
         }
     )
+
+
+@router.post("/api/r6-intake")
+async def export_r6_intake(
+    audio: UploadFile = File(...),
+    task_id: str = Form(default="G2"),
+    speaker_id: str = Form(...),
+    l1_background: str = Form(default="unspecified"),
+    mic_profile: str = Form(default="device_builtin"),
+    prompt_id: str = Form(default="custom"),
+    prompt_text: str = Form(default=""),
+    permission_review: bool = Form(default=True),
+    permission_training: bool = Form(default=False),
+    listener_judgment: str = Form(default=""),
+    heard_realization: str = Form(default=""),
+    animation_flag: str = Form(default=""),
+    listener_note: str = Form(default=""),
+    stream_id: str = Form(default=""),
+) -> JSONResponse:
+    """Save one standardized R6 intake sample and append to `manifest.jsonl`."""
+    audio_bytes = await audio.read()
+    if not audio_bytes:
+        raise HTTPException(status_code=400, detail="Uploaded audio is empty.")
+
+    committed_11ch = None
+    if stream_id.strip():
+        rec = parity_trace_store.get(stream_id.strip())
+        if rec is not None:
+            committed_11ch = rec.committed_11ch
+
+    try:
+        result = await run_blocking(
+            write_intake_capture,
+            task_id=task_id,
+            speaker_id=speaker_id,
+            l1_background=l1_background,
+            mic_profile=mic_profile,
+            prompt_id=prompt_id,
+            prompt_text=prompt_text,
+            permission_review=permission_review,
+            permission_training=permission_training,
+            audio_bytes=audio_bytes,
+            committed_11ch=committed_11ch,
+            listener_judgment=listener_judgment or None,
+            heard_realization=heard_realization or None,
+            animation_flag=animation_flag or None,
+            listener_note=listener_note,
+            renderer_sha256=get_renderer_sha256(),
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except OSError as exc:
+        logger.exception("Failed to write R6 intake capture")
+        raise HTTPException(
+            status_code=500, detail=f"Could not save R6 intake capture: {exc}"
+        ) from exc
+
+    return JSONResponse(content={"success": True, **result})

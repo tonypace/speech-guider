@@ -37,6 +37,7 @@ class AppSettings(BaseModel):
     remote_enabled: bool = True
     remote_record_mode: Literal["toggle", "hold"] = "toggle"
     remote_bindings: RemoteBindings = Field(default_factory=RemoteBindings)
+    parity_trace_enabled: bool = False
 
 
 def _settings_path() -> Path:

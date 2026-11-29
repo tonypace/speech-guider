@@ -32,6 +32,7 @@ function initializeSettings() {
     const remotePermissionStatus = document.getElementById('settings-remote-permission-status');
     const remotePermissionBtn = document.getElementById('settings-remote-permission-btn');
     const remotePermissionRefresh = document.getElementById('settings-remote-permission-refresh');
+    const parityTrace = document.getElementById('settings-parity-trace');
     const assignButtons = Array.from(form.querySelectorAll('[data-remote-assign]'));
     const clearButtons = Array.from(form.querySelectorAll('[data-remote-clear]'));
     const capture = {};
@@ -125,6 +126,7 @@ function initializeSettings() {
                 remote_enabled: next.remote_enabled !== false,
                 remote_record_mode: next.remote_record_mode === 'hold' ? 'hold' : 'toggle',
                 remote_bindings: { ...remoteBindings },
+                parity_trace_enabled: Boolean(next.parity_trace_enabled),
             };
             const response = await fetch('/api/settings', {
                 method: 'PUT',
@@ -263,6 +265,7 @@ function initializeSettings() {
             ? (remoteRecordMode.value === 'hold' ? 'hold' : 'toggle')
             : (getSettings().remote_record_mode === 'hold' ? 'hold' : 'toggle'),
         remote_bindings: { ...remoteBindings },
+        parity_trace_enabled: parityTrace ? parityTrace.checked : Boolean(getSettings().parity_trace_enabled),
     });
 
     const stopTest = () => {
@@ -449,6 +452,13 @@ function initializeSettings() {
             const next = await response.json();
             window.__SPEECH_GUIDER_SETTINGS__ = next;
             window.dispatchEvent(new CustomEvent('speechguider:settingschange', { detail: { previous, next } }));
+            if (previous?.parity_trace_enabled && !next?.parity_trace_enabled && typeof fetch === 'function') {
+                void Promise.resolve(fetch('/api/parity-trace/clear', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({}),
+                })).catch(() => {});
+            }
             saveStatus.textContent = 'Settings saved.';
         } catch (error) {
             saveStatus.textContent = error.message;
@@ -481,6 +491,7 @@ function initializeSettings() {
     enabled.checked = settings.microphone_enabled !== false;
     if (remoteEnabled) remoteEnabled.checked = settings.remote_enabled !== false;
     if (remoteRecordMode) remoteRecordMode.value = settings.remote_record_mode === 'hold' ? 'hold' : 'toggle';
+    if (parityTrace) parityTrace.checked = Boolean(settings.parity_trace_enabled);
     for (const action of REMOTE_ACTIONS) {
         remoteBindings[action] = normalizeRemoteKey(settings.remote_bindings?.[action] || '');
     }
