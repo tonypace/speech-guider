@@ -21,7 +21,8 @@ npm run desktop:build
 
 `desktop:build` checks the committed frontend assets, freezes and smoke-tests the
 Python backend, then produces the model-bundled, signed app at
-`src-tauri/target/release/bundle/macos/Speech Guider.app`. It creates no installer.
+`src-tauri/target/release/bundle/macos/Speech Guider.app`, then installs that verified
+copy at `/Applications/Speech Guider.app`. It creates no `.pkg` installer.
 The build requires the local R4 bundle at `external/R4 final with hinting models/`
 and the OmniVoice executable, libraries, and models under `omnivoice-tts/`.
 It also includes R5 from `external/R5_CoreML_Export_v1/` and mHuBERT alignment from
@@ -32,10 +33,24 @@ The frozen files are staged under `build/desktop-backend/`. Neither directory is
 source to commit. Use `npm run desktop:bundle` to rebuild the shell and include
 models with a verified frozen backend, without running the freezer again.
 Use `npm run desktop:assets` to refresh model assets and re-sign an existing app;
-this also creates no installer and supports an already bundled app.
+this also installs the refreshed app in `/Applications`, creates no `.pkg`, and
+supports an already bundled app.
 The explicit `desktop:build:runtime` and `desktop:bundle:runtime` commands produce
-the intermediate app without models, for packaging development. Bare `tauri build`
+the intermediate app without models, for packaging development; they do not
+install that incomplete app. Bare `tauri build`
 has bundling disabled so it cannot produce an app without the backend.
+
+`desktop:installer` also saves and installs the final model-bundled app after
+creating its `.pkg`. To install an already built app without rebuilding or changing
+its version, run `npm run desktop:install`.
+
+Installation verifies bundle identity, version, required model directories, and
+strict deep code signing. It copies into a temporary sibling in `/Applications`,
+verifies that copy, then swaps app directories. Failed replacement restores the
+previous app; a failed rollback retains its recovery copy. A permission or install
+failure fails the command rather than silently leaving a stale installed build.
+Running copies are not forcibly quit. Quit/reopen Speech Guider to activate the
+installed version. These local installs are authorized after every successful build.
 
 Packaging requires the R4 bundle at `external/R4 final with hinting models/`, R5 at
 `external/R5_CoreML_Export_v1/`, alignment assets at `external/mhubert-147/`, and

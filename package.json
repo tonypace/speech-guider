@@ -28,10 +28,11 @@
     "desktop:build:runtime": "npm run version:patch && npm run assets:check && speech-guider/bin/python scripts/build_desktop_backend.py && speech-guider/bin/python scripts/smoke_desktop_backend.py && npm run desktop:bundle:runtime",
     "desktop:bundle": "npm run version:patch && npm run desktop:bundle:runtime && npm run desktop:assets",
     "desktop:bundle:runtime": "npm run version:check && tauri build --config src-tauri/tauri.release.conf.json",
-    "desktop:assets": "speech-guider/bin/python scripts/build_desktop_installer.py --skip-pkg --staged-app-out \"src-tauri/target/release/bundle/macos/Speech Guider.app\"",
-    "desktop:installer": "npm run desktop:build:runtime && speech-guider/bin/python scripts/build_desktop_installer.py",
+    "desktop:assets": "speech-guider/bin/python scripts/build_desktop_installer.py --skip-pkg --staged-app-out \"src-tauri/target/release/bundle/macos/Speech Guider.app\" && npm run desktop:install",
+    "desktop:installer": "npm run desktop:build:runtime && speech-guider/bin/python scripts/build_desktop_installer.py --staged-app-out \"src-tauri/target/release/bundle/macos/Speech Guider.app\" && npm run desktop:install",
     "version:check": "node scripts/bump_version.cjs --check",
-    "version:patch": "node scripts/bump_version.cjs --patch"
+    "version:patch": "node scripts/bump_version.cjs --patch",
+    "desktop:install": "speech-guider/bin/python scripts/install_desktop_app.py"
   },
   "devDependencies": {
     "@eslint/js": "^10.0.1",
