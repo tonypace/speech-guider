@@ -2,7 +2,7 @@
 
 This release targets Apple Silicon with macOS 26 or later. The current build uses
 Homebrew Python and native libraries whose binary deployment target is macOS 26.
-The app contains its own Python runtime, web assets, and backend libraries.
+The app contains its own Python runtime, web assets, backend libraries, and models.
 Node.js, Python, Homebrew, and ffmpeg are not needed to launch the built app or
 analyze WAV recordings from the UI.
 
@@ -20,11 +20,27 @@ npm run desktop:build
 ```
 
 `desktop:build` checks the committed frontend assets, freezes and smoke-tests the
-Python backend, then bundles it in `src-tauri/target/release/bundle/macos/Speech Guider.app`.
+Python backend, then produces the model-bundled, signed app at
+`src-tauri/target/release/bundle/macos/Speech Guider.app`. It creates no installer.
+The build requires the local R4 bundle at `external/R4 final with hinting models/`
+and the OmniVoice executable, libraries, and models under `omnivoice-tts/`.
+It also includes R5 from `external/R5_CoreML_Export_v1/` and mHuBERT alignment from
+`external/mhubert-147/` when those source bundles are present. R5 takes precedence
+when available; R4 remains the fallback. Missing required assets fail the build.
+
 The frozen files are staged under `build/desktop-backend/`. Neither directory is
-source to commit. Use `npm run desktop:bundle` to rebundle a verified frozen backend
-without running the freezer again. Bare `tauri build` has bundling disabled so it
-cannot produce an app without the backend.
+source to commit. Use `npm run desktop:bundle` to rebuild the shell and include
+models with a verified frozen backend, without running the freezer again.
+Use `npm run desktop:assets` to refresh model assets and re-sign an existing app;
+this also creates no installer and supports an already bundled app.
+The explicit `desktop:build:runtime` and `desktop:bundle:runtime` commands produce
+the intermediate app without models, for packaging development. Bare `tauri build`
+has bundling disabled so it cannot produce an app without the backend.
+
+Packaging requires the R4 bundle at `external/R4 final with hinting models/`, R5 at
+`external/R5_CoreML_Export_v1/`, alignment assets at `external/mhubert-147/`, and
+OmniVoice executable, libraries, and models under `omnivoice-tts/`. Missing required
+assets fail packaging instead of producing an app with unavailable analysis.
 
 This is a local app with an [ad hoc signature](https://v2.tauri.app/distribute/sign/macos/#ad-hoc-signing).
 Distribution to other machines still requires Developer ID signing, notarization,
@@ -32,7 +48,7 @@ and verification on a clean Mac.
 
 ## Build the all-in-one installer
 
-For a local noncommercial install that includes both models, build with:
+To create a local noncommercial installer containing the same model assets, use:
 
 ```sh
 npm run desktop:installer
@@ -66,12 +82,22 @@ its logs go under `logs/`. Existing development presets are not copied automatic
 copy a prior `presets.json` only if you want it and the destination has no saved file.
 Browser-only `localStorage` presets and history stay in that browser.
 
-Models are separate local assets. The app shows the install directory when an asset
-is missing, and Prosody Lab and Animation Lab still open. Put assets under the app
-state directory as follows:
+Normal app builds use models bundled under `Contents/Resources/assets/` and need
+no separate model installation. Explicit model path overrides take precedence.
+For an intermediate runtime-only build, the app shows the install directory when
+assets are missing, and Prosody Lab still opens. Put separately installed assets
+under the app state directory as follows:
 
 ```text
 assets/
+  r5/                              # R5_CoreML_Export_v1 runtime bundle (preferred)
+    configs/r5_streaming_contract.json
+    SHA256SUMS
+    coreml_fp32/r5_wavlm_l8.mlpackage/
+    torchscript/r5_bypass_decoder.ts.pt
+    torchscript/r5_end_to_end.ts.pt
+    weights/realization_badges_v1.json
+  mhubert-147/                      # Encoder and ctc_v1 IPA alignment assets
   r4/                              # Entire supplied bundle; retain its terms
     configs/nine_channel_v12_100ms.yaml
     configs/output_calibration.json
@@ -97,7 +123,8 @@ assets/
 Use a relocatable OmniVoice build or point `OMNIVOICE_TTS_PATH` at the installed
 executable in its original build directory so its libraries remain discoverable.
 Keep supplied licenses with assets. Restart after installing or replacing a model.
-The shell also accepts `SPEECH_GUIDER_ASSET_DIR`, `SSL_AAI_BUNDLE_PATH`,
+The shell also accepts `SPEECH_GUIDER_ASSET_DIR`, `R5_BUNDLE_PATH`,
+`MHUBERT_BUNDLE_PATH`, `SSL_AAI_BUNDLE_PATH`,
 `SSL_AAI_CHECKPOINT_PATH`, `OMNIVOICE_TTS_PATH`, `OMNIVOICE_MODEL_PATH`,
 `OMNIVOICE_CODEC_PATH`, and `SPEECH_GUIDER_FFMPEG_PATH` when started from a shell.
 See [R4 integration](r4-model-integration.md) for bundle details.

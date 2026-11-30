@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import re
 import subprocess
 import uuid
@@ -16,6 +17,9 @@ from threading import RLock
 from typing import Any
 
 import numpy as np
+
+from app.version import APP_VERSION
+from src.services.commands import run_command
 
 PARITY_SCHEMA = "speech_guider_r5_parity_report_v1"
 R5_CHANNELS = ("LP", "LA", "TTCL", "TTCD", "TBCL", "TBCD", "VEL", "GLO", "LAT", "BLCL", "BLCD")
@@ -88,23 +92,18 @@ def get_renderer_sha256() -> str:
 
 def get_app_version() -> str:
     """Return packaged Speech Guider application version."""
-    return "1.0.0"
+    return os.getenv("SPEECH_GUIDER_VERSION", "").strip() or APP_VERSION
 
 
 @lru_cache(maxsize=1)
 def get_app_commit() -> str:
     """Return short git commit or SPEECH_GUIDER_COMMIT override."""
-    import os
-
     configured = os.getenv("SPEECH_GUIDER_COMMIT", "").strip()
     if configured:
         return configured
     try:
-        proc = subprocess.run(
-            ["git", "rev-parse", "--short", "HEAD"],
-            cwd=PROJECT_ROOT,
-            capture_output=True,
-            text=True,
+        proc = run_command(
+            ["git", "-C", str(PROJECT_ROOT), "rev-parse", "--short", "HEAD"],
             timeout=2,
             check=False,
         )

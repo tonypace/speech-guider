@@ -115,8 +115,11 @@ def smoke(
             if not _request(base, "/static/js/app.js"):
                 raise RuntimeError("Frozen backend did not serve the app module")
             passages_data: dict[str, Any] = json.loads(_request(base, "/api/diagnostic-passages"))
-            if len(passages_data.get("passages", [])) != 6:
-                raise RuntimeError("Frozen backend did not serve all 6 diagnostic passages")
+            passages = passages_data.get("passages", [])
+            if len(passages) != 7 or passages[0].get("id") != "quick_diagnostic":
+                raise RuntimeError(
+                    "Frozen backend did not serve the quick check and six longer passages"
+                )
             data: dict[str, Any] = json.loads(
                 _request(base, "/api/prosody-lab/analyze", _wav_upload())
             )

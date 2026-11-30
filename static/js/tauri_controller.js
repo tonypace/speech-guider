@@ -124,7 +124,7 @@ class TauriController {
         if (event.metaKey || event.ctrlKey || event.altKey || event.shiftKey) {
             return true;
         }
-        return Boolean(event.target?.closest?.('input, textarea, select, [contenteditable="true"]'));
+        return event.key !== 'Tab' && Boolean(event.target?.closest?.('input, textarea, select, [contenteditable="true"]'));
     }
 
     /**
@@ -132,7 +132,7 @@ class TauriController {
    */
     setupClickerInput() {
         document.addEventListener('keydown', (event) => {
-            if (!this.currentMode || window.currentTab === 'comparison') return;
+            if (event.defaultPrevented || !this.currentMode || window.currentTab === 'comparison' || window.currentTab === 'settings') return;
             if (this.shouldIgnoreKeyEvent(event)) return;
 
             switch (event.key) {
@@ -154,14 +154,30 @@ class TauriController {
                     }
                     event.preventDefault();
                     if (event.repeat) break;
-                    if (this.isRecording) {
+                    if (remoteSettings?.remote_record_mode === 'hold') {
+                        this.tabDownTime = Date.now();
+                        this.handleRecordPress();
+                        break;
+                    }
+                    const recorder = this.currentMode === 'pronunciation' ? window.recorder : window.prosodyLabRecorder;
+                    const recording = typeof recorder?.isRecording === 'boolean' ? recorder.isRecording : this.isRecording;
+                    if (recording) {
+                        this.isRecording = true;
+                        this.recordingMode = this.currentMode;
                         this.handleRecordRelease();
                     } else {
+                        this.isRecording = false;
                         this.handleRecordPress();
                     }
                     break;
                 }
             }
+        });
+        document.addEventListener('keyup', (event) => {
+            if (event.key !== 'Tab' || this.tabDownTime === null) return;
+            event.preventDefault();
+            this.tabDownTime = null;
+            this.handleRecordRelease();
         });
     }
 

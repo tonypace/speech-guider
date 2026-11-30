@@ -521,6 +521,7 @@ async def _run_analysis_pipeline(
             )
 
     result: dict[str, Any] = {
+        "target_text": target_text,
         "feedback": feedback,
         "prosody": serialize_prosody(prosody_metrics) if prosody_metrics else None,
         "ssl_animation_state": ssl_animation_state,

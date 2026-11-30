@@ -15,10 +15,13 @@
     <link rel="icon" type="image/png" href="/static/favicon.png">
 </head>
 <body class="bg-gray-50 min-h-screen">
-    <div class="container mx-auto px-4 py-8 max-w-6xl">
+    <div class="app-shell container mx-auto px-4 py-8 max-w-6xl">
         <!-- Header -->
-        <header class="mb-8">
-            <h1 class="text-4xl font-bold text-gray-900 mb-2">Pronunciation & Prosody Evaluator</h1>
+        <header class="app-header mb-8">
+            <div class="flex flex-wrap items-baseline justify-between gap-3 mb-2">
+                <h1 class="text-4xl font-bold text-gray-900">Pronunciation & Prosody Evaluator</h1>
+                <p id="app-version" class="app-version">Version {{ telemetry_meta.app_version }}</p>
+            </div>
             <p class="text-gray-600">Record yourself reading the target sentence and receive instant feedback on pronunciation and intonation.</p>
         </header>
 
@@ -74,6 +77,9 @@
         <div id="tab-panel-analysis" class="tab-panel" role="tabpanel" aria-labelledby="tab-btn-analysis">
         
         <!-- Main Analysis Section -->
+        <button type="button" id="analysis-record-new" class="hidden mb-3 rounded bg-red-600 px-4 py-2 text-white">Record new take</button>
+        <details id="analysis-input-panel" open>
+        <summary class="mb-3 text-lg font-medium text-gray-800">Target sentence &amp; recording controls</summary>
         <section class="bg-white rounded-lg shadow-md p-6 mb-8">
             <div class="flex flex-wrap items-center justify-between gap-2 mb-4">
                 <h2 class="text-2xl font-semibold text-gray-800">Analysis</h2>
@@ -88,21 +94,17 @@
                 <div class="mb-3 flex flex-wrap items-center justify-between gap-2 bg-slate-50 border border-slate-200 rounded-md px-3 py-2">
                     <div class="flex flex-wrap items-center gap-2">
                         <label for="diagnostic-passage-select" class="text-xs font-semibold text-slate-700 flex items-center gap-2">
-                            Diagnostic Passage:
+                            Practice text:
                             <select id="diagnostic-passage-select" class="text-xs font-normal border border-gray-300 rounded px-2.5 py-1.5 bg-white text-gray-800 focus:ring-2 focus:ring-blue-500">
-                                <optgroup label="Diagnostic Passages">
-                                    <option value="full_diagnostic" selected>1. Full 6-Category Diagnostic (5 sentences)</option>
-                                    <option value="dental_fricatives">2. Dental Fricatives (/θ/ &amp; /ð/)</option>
-                                    <option value="labiodental_glide">3. Labiodental vs. Glide (/v/ &amp; /w/)</option>
-                                    <option value="liquid_contrast">4. Liquid Contrast (/r/ &amp; /l/)</option>
-                                    <option value="final_clusters">5. Final Consonants &amp; Clusters</option>
-                                    <option value="vowel_pairs">6. Tense/Lax &amp; Front Vowel Pairs</option>
+                                <optgroup label="Sound checks">
+                                    {% for passage in diagnostic_passages %}
+                                    <option value="{{ passage.id }}"{% if loop.first %} selected{% endif %}>{{ passage.title }}</option>
+                                    {% endfor %}
                                 </optgroup>
-                                <optgroup label="R6 Classroom Drills (G2)">
-                                    <option value="g2_block_a_codas">Drill A: Anchor Codas (/k, p, t/)</option>
-                                    <option value="g2_block_b_dentals_sibilants">Drill B: Dentals, Sibilants &amp; Blade</option>
-                                    <option value="g2_block_c_labiodentals">Drill C: Labiodentals &amp; Bilabials</option>
-                                    <option value="g2_block_d_diphthongs_rhythm">Drill D: Diphthongs, Rhotics &amp; Rhythm</option>
+                                <optgroup label="Classroom practice">
+                                    {% for passage in classroom_drills %}
+                                    <option value="{{ passage.id }}">{{ passage.title }}</option>
+                                    {% endfor %}
                                 </optgroup>
                                 <option value="custom">Custom text…</option>
                             </select>
@@ -113,12 +115,9 @@
                         <audio id="analysis-reference-audio" class="hidden" preload="none"></audio>
                     </div>
                     <div id="diagnostic-passage-badges" class="flex flex-wrap items-center gap-1.5 text-[11px]">
-                        <span class="rounded-full bg-blue-50 border border-blue-200 px-2 py-0.5 text-blue-700 font-medium">/θ/</span>
-                        <span class="rounded-full bg-blue-50 border border-blue-200 px-2 py-0.5 text-blue-700 font-medium">/ð/</span>
-                        <span class="rounded-full bg-blue-50 border border-blue-200 px-2 py-0.5 text-blue-700 font-medium">/v/ vs /w/</span>
-                        <span class="rounded-full bg-blue-50 border border-blue-200 px-2 py-0.5 text-blue-700 font-medium">/r/ vs /l/</span>
-                        <span class="rounded-full bg-blue-50 border border-blue-200 px-2 py-0.5 text-blue-700 font-medium">Final clusters</span>
-                        <span class="rounded-full bg-blue-50 border border-blue-200 px-2 py-0.5 text-blue-700 font-medium">/ɪ/ vs /iː/, /æ/ vs /ɛ/</span>
+                        {% for contrast in diagnostic_passages[0].target_contrasts %}
+                        <span class="rounded-full bg-blue-50 border border-blue-200 px-2 py-0.5 text-blue-700 font-medium">{{ contrast }}</span>
+                        {% endfor %}
                     </div>
                 </div>
 
@@ -129,7 +128,7 @@
                               name="target_text"
                               rows="1"
                               class="target-text-input w-full px-4 py-2 border border-gray-300 rounded-md focus:ring-2 focus:ring-blue-500 focus:border-blue-500"
-                              placeholder="Enter the sentence to practice...">Every Thursday morning, Ruth and Phil drive their silver van past the busy harbor. Phil loves fresh fruit, so he grabs six sweet peaches and three red apples at the market. A thick fog rolls over the water, making the paths wet and slick. Ruth checks her watch, smiles, and says, "They'll ship those crates before noon if we hurry." Then they bet a small bat can reach the big ship before the sheep cross.</textarea>
+                              placeholder="Enter the sentence to practice...">{{ diagnostic_passages[0].text }}</textarea>
                 </div>
 
                 <!-- Intercom Recorder -->
@@ -144,7 +143,7 @@
                             class="record-button w-32 h-32 rounded-full bg-red-600 text-white font-semibold text-lg shadow-lg hover:bg-red-700 focus:outline-none focus:ring-4 focus:ring-red-300 transition-all transform hover:scale-105 active:scale-95"
                             style="display: inline-flex; flex-direction: column; align-items: center; justify-content: center;">
                         <span class="text-3xl mb-1">🎤</span>
-                        <span class="text-sm btn-text">Press to Record</span>
+                        <span class="text-sm btn-text">{% if settings.remote_record_mode == 'hold' %}Hold to Record{% else %}Press to Record{% endif %}</span>
                     </button>
                     
                     <div class="mt-3 text-sm text-gray-500">
@@ -177,6 +176,7 @@
                 </div>
             </form>
         </section>
+        </details>
 
         <!-- Feedback Section -->
         <section id="feedback-container" class="mb-8">
@@ -206,7 +206,7 @@
                                 <div class="text-sm font-medium text-gray-700 mb-1">What you're doing</div>
                                 <div id="left-phoneme" class="text-lg font-bold text-red-600">-</div>
                             </div>
-                            <div id="svg-articulatory-left" class="bg-white rounded shadow w-full"></div>
+                            <button type="button" id="svg-articulatory-left" aria-label="Play or pause your sound illustration" class="block p-0 bg-white rounded shadow w-full"></button>
                             <div id="left-description" class="mt-2 text-sm text-gray-600">
                                 No error selected
                             </div>
@@ -221,7 +221,7 @@
                                 <div class="text-sm font-medium text-gray-700 mb-1">What you should do</div>
                                 <div id="right-phoneme" class="text-lg font-bold text-green-600">-</div>
                             </div>
-                            <div id="svg-articulatory-right" class="bg-white rounded shadow w-full"></div>
+                            <button type="button" id="svg-articulatory-right" aria-label="Play or pause reference sound illustration" class="block p-0 bg-white rounded shadow w-full"></button>
                             <div id="right-description" class="mt-2 text-sm text-gray-600">
                                 No error selected
                             </div>
@@ -240,7 +240,7 @@
             <ol class="list-decimal list-inside space-y-1 text-gray-600">
                 <li>Choose a curated diagnostic passage (or listen via Play Reference) or enter your own target sentence</li>
                 <li>Press the microphone button, Space/Enter while focused, or F5 to start recording, then press again to stop and analyze (or upload a WAV/audio file when the recorder is unavailable)</li>
-                <li>Review the syllable diff, weakness summary, and aligned word transcript; click any red or yellow syllable to compare your exact audio slice side-by-side in Comparison Lab</li>
+                <li>Click a marked word or syllable in Speech Diff to compare your recording and the reference here. Both mouths share your timing; choose which voice to hear.</li>
                 <li>Scrub or play your articulatory trajectory at 0.5x slow motion, or click a weakness to load focused training sentences</li>
             </ol>
 
@@ -442,9 +442,9 @@
                             <div id="comparison-ref-time" class="text-sm font-mono text-gray-600">0:00.00</div>
                         </div>
                         
-                        <div id="comparison-ref-animation" class="comparison-mouth bg-white rounded shadow w-full h-64 mb-3 flex items-center justify-center text-gray-500">
+                        <button type="button" id="comparison-ref-animation" aria-label="Play or pause reference animation" disabled class="comparison-mouth bg-white rounded shadow w-full h-64 mb-3 flex items-center justify-center text-gray-500">
                             <span>No reference loaded</span>
-                        </div>
+                        </button>
 
                         <!-- Reference Controls -->
                         <div class="flex items-center gap-3">
@@ -470,9 +470,9 @@
                             <div id="comparison-student-time" class="text-sm font-mono text-gray-600">0:00.00</div>
                         </div>
                         
-                        <div id="comparison-student-animation" class="comparison-mouth bg-white rounded shadow w-full h-64 mb-3 flex items-center justify-center text-gray-500">
+                        <button type="button" id="comparison-student-animation" aria-label="Play or pause your recording animation" disabled class="comparison-mouth bg-white rounded shadow w-full h-64 mb-3 flex items-center justify-center text-gray-500">
                             <span>Record to compare</span>
-                        </div>
+                        </button>
 
                         <!-- Student Controls -->
                         <div class="flex items-center gap-3">
@@ -655,6 +655,7 @@
                             <option value="hold">Hold to record / release to stop (Hold)</option>
                         </select>
                     </div>
+                    <p class="text-sm text-gray-600">Most presenters send a short key pulse. Use Toggle: press once to start, then press again to stop. Hold needs a keyboard or remote that keeps the key down. If Tab moves between controls, assign Page Down instead.</p>
                     <div class="space-y-2" id="settings-remote-bindings">
                         <div class="flex flex-wrap items-center justify-between gap-2 rounded border border-gray-200 bg-gray-50 px-3 py-2">
                             <div>

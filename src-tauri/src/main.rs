@@ -273,6 +273,7 @@ fn main() {
         .expect("error while building Speech Guider")
         .run(|app, event| {
             if matches!(event, RunEvent::Exit) {
+                media_keys::shutdown();
                 app.state::<BackendState>().stop();
             }
         });

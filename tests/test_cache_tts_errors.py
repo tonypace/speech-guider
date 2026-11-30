@@ -163,7 +163,9 @@ class TestOmniVoiceTTSErrorPaths:
 
         from subprocess import TimeoutExpired
 
-        with patch("subprocess.run", side_effect=TimeoutExpired("omnivoice-tts", 120)):
+        with patch(
+            "src.audio.reference_tts.run_command", side_effect=TimeoutExpired("omnivoice-tts", 120)
+        ):
             with pytest.raises(RuntimeError, match="timed out"):
                 provider.synthesize("hello")
 
@@ -182,7 +184,7 @@ class TestOmniVoiceTTSErrorPaths:
             codec_path=str(tmp_path / "codec.gguf"),
         )
 
-        with patch("subprocess.run") as mock_run:
+        with patch("src.audio.reference_tts.run_command") as mock_run:
             mock_run.return_value = MagicMock(returncode=1, stderr="Synthesis failed")
 
             with pytest.raises(RuntimeError, match="omnivoice-tts failed"):
@@ -238,7 +240,7 @@ class TestOmniVoiceTTSErrorPaths:
             sf.write(str(wav_path), waveform, sample_rate)
             return MagicMock(returncode=0, stderr="")
 
-        with patch("subprocess.run", side_effect=mock_subprocess_run):
+        with patch("src.audio.reference_tts.run_command", side_effect=mock_subprocess_run):
             with patch("tempfile.NamedTemporaryFile") as mock_tmp:
                 mock_tmp.return_value.__enter__.return_value.name = str(wav_path)
                 result = provider.synthesize("hello")

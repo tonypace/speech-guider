@@ -1,6 +1,6 @@
 {
   "name": "speech-guider",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "description": "Pronunciation & Prosody Evaluator",
   "scripts": {
     "test": "vitest",
@@ -21,12 +21,17 @@
     "format:py": "ruff format .",
     "assets:build": "node scripts/build_frontend_assets.cjs",
     "assets:check": "node scripts/build_frontend_assets.cjs --check",
-    "check": "npm run assets:check && npm run lint && npm run typecheck && npm run test:run && npm run test:py",
+    "check": "npm run version:check && npm run assets:check && npm run lint && npm run typecheck && npm run test:run && npm run test:py",
     "tauri": "tauri",
     "dev": "./scripts/dev.sh",
-    "desktop:build": "npm run assets:check && speech-guider/bin/python scripts/build_desktop_backend.py && speech-guider/bin/python scripts/smoke_desktop_backend.py && npm run desktop:bundle",
-    "desktop:bundle": "tauri build --config src-tauri/tauri.release.conf.json",
-    "desktop:installer": "npm run desktop:build && speech-guider/bin/python scripts/build_desktop_installer.py"
+    "desktop:build": "npm run desktop:build:runtime && npm run desktop:assets",
+    "desktop:build:runtime": "npm run version:patch && npm run assets:check && speech-guider/bin/python scripts/build_desktop_backend.py && speech-guider/bin/python scripts/smoke_desktop_backend.py && npm run desktop:bundle:runtime",
+    "desktop:bundle": "npm run version:patch && npm run desktop:bundle:runtime && npm run desktop:assets",
+    "desktop:bundle:runtime": "npm run version:check && tauri build --config src-tauri/tauri.release.conf.json",
+    "desktop:assets": "speech-guider/bin/python scripts/build_desktop_installer.py --skip-pkg --staged-app-out \"src-tauri/target/release/bundle/macos/Speech Guider.app\"",
+    "desktop:installer": "npm run desktop:build:runtime && speech-guider/bin/python scripts/build_desktop_installer.py",
+    "version:check": "node scripts/bump_version.cjs --check",
+    "version:patch": "node scripts/bump_version.cjs --patch"
   },
   "devDependencies": {
     "@eslint/js": "^10.0.1",

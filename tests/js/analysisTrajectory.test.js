@@ -2,6 +2,33 @@ import { describe, expect, it, vi } from 'vitest';
 import { showAnalysisTrajectory } from '../../static/js/analysis_trajectory.js';
 
 describe('analysis trajectory', () => {
+    it('plays and pauses audio when the mouth surface is clicked', async () => {
+        const create = URL.createObjectURL;
+        const revoke = URL.revokeObjectURL;
+        URL.createObjectURL = vi.fn(() => 'blob:surface-test');
+        URL.revokeObjectURL = vi.fn();
+        let dispose;
+        try {
+            const container = document.createElement('div');
+            dispose = showAnalysisTrajectory(container, { frame_rate: 50, frames: [{ lip_aperture: 0.2 }] }, new Blob(['wav']));
+            const audio = container.querySelector('audio');
+            let paused = true;
+            Object.defineProperty(audio, 'paused', { get: () => paused });
+            const play = vi.spyOn(audio, 'play').mockImplementation(async () => { paused = false; });
+            const pause = vi.spyOn(audio, 'pause').mockImplementation(() => { paused = true; });
+            const surface = container.querySelector('[data-tract]');
+            expect(surface.tagName).toBe('BUTTON');
+            surface.click();
+            expect(play).toHaveBeenCalledOnce();
+            surface.click();
+            expect(pause).toHaveBeenCalledOnce();
+        } finally {
+            dispose?.();
+            URL.createObjectURL = create;
+            URL.revokeObjectURL = revoke;
+        }
+    });
+
     it('pauses hidden analysis playback and removes its tab listener on disposal', () => {
         const container = document.createElement('div');
         const dispose = showAnalysisTrajectory(container, { frame_rate: 50, frames: [{ lip_aperture: 0.1 }] });

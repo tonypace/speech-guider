@@ -133,14 +133,15 @@ describe('Diagnostic Analysis Tab UI', () => {
         expect(window.selectError).toHaveBeenCalledWith(0);
         expect(document.querySelector('[data-focus-badge]').textContent).toContain('Thursday');
 
+        const compare = vi.spyOn(recorder.disposeTrajectory, 'playContext').mockResolvedValue();
         const compareBtn = Array.from(document.querySelectorAll('#pronunciation-diagnostics-grid button'))
             .find((b) => b.textContent.includes('Compare'));
         compareBtn.click();
-        expect(document.getElementById('comparison-target-text').value).toBe('Thursday');
-        expect(window.switchTab).toHaveBeenCalledWith('comparison');
+        expect(compare).toHaveBeenCalledWith(0.2, 0.4, 'Thursday', expect.objectContaining({ target_phoneme: 'θ' }));
+        expect(window.switchTab).not.toHaveBeenCalled();
     });
 
-    it('renders syllable diff with red/yellow/not_reached styling, weakness drill links, and slices student WAV to comparison lab', async () => {
+    it('reviews marked syllables beside two mouths without leaving Analysis', async () => {
         window.switchTab = vi.fn();
         const loadSliceSpy = vi.fn().mockResolvedValue();
         window.comparisonLab = { loadStudentSliceAndReference: loadSliceSpy };
@@ -213,6 +214,7 @@ describe('Diagnostic Analysis Tab UI', () => {
         };
 
         recorder.displayResults(mockResult, wavBlob);
+        const compare = vi.spyOn(recorder.disposeTrajectory, 'playContext').mockResolvedValue();
 
         const diffCard = document.getElementById('syllable-diff-card');
         expect(diffCard).not.toBeNull();
@@ -223,17 +225,14 @@ describe('Diagnostic Analysis Tab UI', () => {
         expect(redBtn.className).toContain('bg-rose-100');
         redBtn.click();
 
-        await vi.waitFor(() => expect(loadSliceSpy).toHaveBeenCalledOnce());
-        const [promptArg, framesArg, wavSliceArg] = loadSliceSpy.mock.calls[0];
-        expect(promptArg).toBe('Thursday');
-        expect(framesArg.length).toBeGreaterThan(0);
-        expect(wavSliceArg).toBeInstanceOf(Blob);
-        expect(wavSliceArg.size).toBeGreaterThan(44);
-        expect(window.switchTab).toHaveBeenCalledWith('comparison');
+        expect(compare).toHaveBeenCalledWith(0.2, 0.4, 'Thursday', undefined);
+        expect(document.querySelectorAll('#analysis-review .analysis-mouths svg')).toHaveLength(2);
+        expect(loadSliceSpy).not.toHaveBeenCalled();
+        expect(window.switchTab).not.toHaveBeenCalled();
 
         const summaryCard = document.getElementById('weakness-summary-card');
         expect(summaryCard).not.toBeNull();
-        const drillBtn = Array.from(summaryCard.querySelectorAll('button')).find((b) => b.textContent.includes('Practice focused drill'));
+        const drillBtn = Array.from(summaryCard.querySelectorAll('button')).find((b) => b.textContent.includes('Try a practice sentence'));
         drillBtn.click();
         expect(document.getElementById('target_text').value).toContain('sheep');
     });

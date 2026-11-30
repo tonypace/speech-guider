@@ -20,8 +20,33 @@ class DiagnosticPassage:
 
 DIAGNOSTIC_PASSAGES: tuple[DiagnosticPassage, ...] = (
     DiagnosticPassage(
+        id="quick_diagnostic",
+        title="Quick sound check (about 10 seconds)",
+        subtitle="Read these two short sentences. Then listen and choose a sound to practise.",
+        focus_categories=(
+            "voiceless_dental",
+            "voiced_dental",
+            "labiodental_glide",
+            "liquid_contrast",
+            "final_clusters",
+            "vowel_pairs",
+        ),
+        target_contrasts=(
+            "/θ/",
+            "/ð/",
+            "/v/ vs /w/",
+            "/r/ vs /l/",
+            "Word endings",
+            "ship / sheep, black / bed",
+        ),
+        text=(
+            "This Thursday, Ruth will drive the red van past six wet desks. "
+            "The sheep left the ship near a black bed."
+        ),
+    ),
+    DiagnosticPassage(
         id="full_diagnostic",
-        title="Full 6-Category Diagnostic",
+        title="Long sound check",
         subtitle="Balanced 5-sentence screening across dentals, /v/-/w/, /r/-/l/, final clusters, and front vowel pairs",
         focus_categories=(
             "voiceless_dental",
@@ -49,7 +74,7 @@ DIAGNOSTIC_PASSAGES: tuple[DiagnosticPassage, ...] = (
     ),
     DiagnosticPassage(
         id="dental_fricatives",
-        title="Dental Fricatives (/θ/ & /ð/)",
+        title="TH sounds: think / this",
         subtitle="Targets tongue-tip placement between or behind upper teeth without /s, f, t, d, z/ substitution",
         focus_categories=("voiceless_dental", "voiced_dental"),
         target_contrasts=("/θ/ vs /s, f, t/", "/ð/ vs /d, z/"),
@@ -60,7 +85,7 @@ DIAGNOSTIC_PASSAGES: tuple[DiagnosticPassage, ...] = (
     ),
     DiagnosticPassage(
         id="labiodental_glide",
-        title="Labiodental vs. Glide (/v/ & /w/)",
+        title="V and W: vest / west",
         subtitle="Contrasts upper-teeth lower-lip contact (/v/) against rounded bilabial glide (/w/)",
         focus_categories=("labiodental_glide",),
         target_contrasts=("/v/ vs /w/",),
@@ -71,7 +96,7 @@ DIAGNOSTIC_PASSAGES: tuple[DiagnosticPassage, ...] = (
     ),
     DiagnosticPassage(
         id="liquid_contrast",
-        title="Liquid Contrast (/r/ & /l/)",
+        title="R and L: right / light",
         subtitle="Contrasts retroflex/bunched /r/ against lateral /l/ in onsets, clusters, and codas",
         focus_categories=("liquid_contrast",),
         target_contrasts=("/r, ɹ̩/ vs /l, l̩/",),
@@ -82,7 +107,7 @@ DIAGNOSTIC_PASSAGES: tuple[DiagnosticPassage, ...] = (
     ),
     DiagnosticPassage(
         id="final_clusters",
-        title="Final Consonants & Clusters",
+        title="Word endings: back / backs",
         subtitle="Checks word-final stops and obstruent clusters against deletion or vowel epenthesis",
         focus_categories=("final_clusters",),
         target_contrasts=("Coda stops", "Final -ks / -ts / -st / -θs"),
@@ -93,7 +118,7 @@ DIAGNOSTIC_PASSAGES: tuple[DiagnosticPassage, ...] = (
     ),
     DiagnosticPassage(
         id="vowel_pairs",
-        title="Tense/Lax & Front Vowel Pairs",
+        title="Vowels: ship / sheep and bat / bet",
         subtitle="Minimal pairs testing /ɪ/ vs /iː/ (ship/sheep) and /æ/ vs /ɛ/ (bat/bet)",
         focus_categories=("vowel_pairs",),
         target_contrasts=("/ɪ/ vs /iː/", "/æ/ vs /ɛ/"),
@@ -108,7 +133,7 @@ DIAGNOSTIC_PASSAGES: tuple[DiagnosticPassage, ...] = (
 CLASSROOM_DRILL_PASSAGES: tuple[DiagnosticPassage, ...] = (
     DiagnosticPassage(
         id="g2_block_a_codas",
-        title="R6 Drill A: Anchor Codas (/k, p, t/)",
+        title="Practice A: word endings /k, p, t/",
         subtitle="G2 classroom drill for final coda stops and unreleased holds",
         focus_categories=("final_clusters",),
         target_contrasts=("Coda /k, p, t/", "walk /k/, work /k/, trip /p/"),
@@ -116,7 +141,7 @@ CLASSROOM_DRILL_PASSAGES: tuple[DiagnosticPassage, ...] = (
     ),
     DiagnosticPassage(
         id="g2_block_b_dentals_sibilants",
-        title="R6 Drill B: Dentals, Sibilants & Blade",
+        title="Practice B: TH, S and SH",
         subtitle="G2 classroom drill for /θ, ð/ vs. /s, ʃ, t/",
         focus_categories=("voiceless_dental", "voiced_dental"),
         target_contrasts=("/θ, ð/", "/s, ʃ/"),
@@ -124,7 +149,7 @@ CLASSROOM_DRILL_PASSAGES: tuple[DiagnosticPassage, ...] = (
     ),
     DiagnosticPassage(
         id="g2_block_c_labiodentals",
-        title="R6 Drill C: Labiodentals & Bilabials",
+        title="Practice C: F, V and W",
         subtitle="G2 classroom drill for /f, v/ vs. /w/",
         focus_categories=("labiodental_glide",),
         target_contrasts=("/f, v/ vs /w/",),
@@ -132,7 +157,7 @@ CLASSROOM_DRILL_PASSAGES: tuple[DiagnosticPassage, ...] = (
     ),
     DiagnosticPassage(
         id="g2_block_d_diphthongs_rhythm",
-        title="R6 Drill D: Diphthongs, Rhotics, Laterals & Rhythm",
+        title="Practice D: vowels, R, L and rhythm",
         subtitle="G2 classroom drill for diphthongs, /r/-/l/, and connected rhythm",
         focus_categories=("liquid_contrast", "vowel_pairs"),
         target_contrasts=("/r/ vs /l/", "Diphthongs & rhythm"),

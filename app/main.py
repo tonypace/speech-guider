@@ -21,6 +21,7 @@ from app.api import (
     sse,
 )
 from app.services.parity_trace import get_app_commit, get_app_version, get_renderer_sha256
+from src.models.diagnostic_passages import list_classroom_drills, list_diagnostic_passages
 from src.services.comparison_cache import reset_comparison_cache
 from src.services.desktop_assets import desktop_asset_dir, desktop_assets_missing
 
@@ -38,7 +39,7 @@ async def lifespan(application: FastAPI) -> AsyncIterator[None]:
 app = FastAPI(
     title="Pronunciation & Prosody Evaluator",
     description="Real-time pronunciation feedback with vocal tract visualization",
-    version="1.0.0",
+    version=get_app_version(),
     lifespan=lifespan,
 )
 
@@ -81,6 +82,8 @@ async def root(request: Request) -> HTMLResponse:
             "request": request,
             "settings": settings.settings_payload(settings.load_settings()),
             "reference_text_limit": comparison.REFERENCE_TEXT_LIMIT,
+            "diagnostic_passages": list_diagnostic_passages(),
+            "classroom_drills": list_classroom_drills(),
             "is_desktop": is_desktop,
             "desktop_asset_dir": desktop_asset_dir() if is_desktop else None,
             "desktop_assets_missing": desktop_assets_missing() if is_desktop else [],

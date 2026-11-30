@@ -28,6 +28,32 @@ describe('SvgArticulatoryRenderer', () => {
         expect(container.querySelector('#test-tongue').getAttribute('d')).toContain('C');
     });
 
+    it('shows independent upper-surface contact glows and fades them after release', () => {
+        renderer.mount();
+        renderer.setState({ tongue_tip_constriction_degree: 0, tongue_body_constriction_degree: 0, lip_aperture: 0 });
+        expect(renderer.contactExaggeration.enabled).toBe(false);
+        for (const id of ['tip-contact-glow', 'body-contact-glow', 'upper-lip-contact-glow']) {
+            expect(renderer.$(id).getAttribute('opacity')).toBe('1');
+            expect(Number.isFinite(Number(renderer.$(id).getAttribute('cx')))).toBe(true);
+        }
+        renderer.setState({ tongue_tip_constriction_degree: .15, tongue_body_constriction_degree: .8, lip_aperture: .25 });
+        expect(renderer.$('tip-contact-glow').getAttribute('opacity')).toBe('0');
+        expect(renderer.$('tip-contact-glow').style.transition).toContain('240ms');
+        expect(renderer.$('constriction-airflow').getAttribute('opacity')).toBe('0.9');
+        renderer.setState({ tongue_tip_constriction_degree: 0 });
+        expect(renderer.$('constriction-airflow').getAttribute('opacity')).toBe('0');
+        renderer.setState({ tongue_tip_constriction_degree: .15, lateral_tongue_drop: .8 });
+        expect(renderer.$('constriction-airflow').getAttribute('opacity')).toBe('0');
+    });
+
+    it('does not report raw contact when exaggeration pulls a near constriction closed', () => {
+        renderer.mount();
+        renderer.setContactExaggeration({ enabled: true });
+        renderer.setState({ tongue_tip_constriction_degree: .2 });
+        expect(renderer._effectiveDegrees().ttcd).toBe(0);
+        expect(renderer.$('tip-contact-glow').getAttribute('opacity')).toBe('0');
+    });
+
     it('starts and stops animation loops', () => {
         renderer.mount();
         renderer.startAnimation();

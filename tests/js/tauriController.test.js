@@ -31,6 +31,7 @@ describe('TauriController', () => {
         });
         delete window.__SPEECH_GUIDER_TAURI__;
         delete window.__TAURI__;
+        delete window.__SPEECH_GUIDER_SETTINGS__;
         delete window.currentTab;
         delete window.currentErrors;
         delete window.switchTab;
@@ -55,7 +56,7 @@ describe('TauriController', () => {
             const controller = new TauriController();
             expect(controller.isTauri).toBe(true);
             expect(controller.detectTauri()).toBe(true);
-            expect(addedDocumentListeners.map(([type]) => type)).toEqual(['keydown']);
+            expect(addedDocumentListeners.map(([type]) => type)).toEqual(['keydown', 'keyup']);
         });
 
         it('detects legacy __TAURI__ object', () => {
@@ -208,7 +209,7 @@ describe('TauriController', () => {
             expect(window.selectError).not.toHaveBeenCalled();
         });
 
-        it('ignores clicker and Tab shortcuts when an input/textarea/select is focused or modifier keys are pressed', () => {
+        it('allows fallback Tab in text fields while ignoring text navigation and modified shortcuts', () => {
             window.__SPEECH_GUIDER_TAURI__ = true;
             window.currentTab = 'analysis';
             window.selectError = vi.fn();
@@ -239,8 +240,8 @@ describe('TauriController', () => {
                 cancelable: true,
             });
             input.dispatchEvent(tabInInput);
-            expect(tabInInput.defaultPrevented).toBe(false);
-            expect(window.recorder.startRecording).not.toHaveBeenCalled();
+            expect(tabInInput.defaultPrevented).toBe(true);
+            expect(window.recorder.startRecording).toHaveBeenCalledOnce();
 
             const shiftTab = new KeyboardEvent('keydown', {
                 key: 'Tab',
@@ -250,13 +251,35 @@ describe('TauriController', () => {
             });
             document.dispatchEvent(shiftTab);
             expect(shiftTab.defaultPrevented).toBe(false);
-            expect(window.recorder.startRecording).not.toHaveBeenCalled();
+            expect(window.recorder.startRecording).toHaveBeenCalledOnce();
 
             input.remove();
         });
     });
 
     describe('Tab toggle recording', () => {
+        it('honors Hold for fallback Tab and stops on keyup', () => {
+            window.__SPEECH_GUIDER_TAURI__ = true;
+            window.__SPEECH_GUIDER_SETTINGS__ = { remote_record_mode: 'hold' };
+            window.currentTab = 'analysis';
+            window.recorder = { startRecording: vi.fn(), stopRecording: vi.fn() };
+            new TauriController();
+            document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab' }));
+            expect(window.recorder.startRecording).toHaveBeenCalledOnce();
+            document.dispatchEvent(new KeyboardEvent('keyup', { key: 'Tab' }));
+            expect(window.recorder.stopRecording).toHaveBeenCalledOnce();
+        });
+
+        it('stops a recording started by the onscreen button with fallback Tab', () => {
+            window.__SPEECH_GUIDER_TAURI__ = true;
+            window.currentTab = 'analysis';
+            window.recorder = { isRecording: true, startRecording: vi.fn(), stopRecording: vi.fn() };
+            new TauriController();
+            document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab' }));
+            expect(window.recorder.stopRecording).toHaveBeenCalledOnce();
+            expect(window.recorder.startRecording).not.toHaveBeenCalled();
+        });
+
         it.each(['blur', 'comparison', 'prosody'])('releases the owning recorder on %s and accepts the next toggle', (interruption) => {
             window.__SPEECH_GUIDER_TAURI__ = true;
             window.currentTab = 'analysis';

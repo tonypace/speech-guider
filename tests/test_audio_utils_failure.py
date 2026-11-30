@@ -17,7 +17,7 @@ class TestAudioConversionFailureModes:
         input_path = str(tmp_path / "test.mp3")
         Path(input_path).write_bytes(b"FAKE_MP3_DATA")
 
-        with patch("subprocess.run") as mock_run:
+        with patch("app.utils.audio.run_command") as mock_run:
             mock_run.return_value = MagicMock(returncode=0, stderr="")
             wav_path = str(tmp_path / "test.wav")
 
@@ -33,7 +33,7 @@ class TestAudioConversionFailureModes:
         input_path = str(tmp_path / "test.mp3")
         Path(input_path).write_bytes(b"FAKE_MP3_DATA")
 
-        with patch("subprocess.run") as mock_run:
+        with patch("app.utils.audio.run_command") as mock_run:
             from subprocess import TimeoutExpired
 
             mock_run.side_effect = TimeoutExpired("ffmpeg", 30)
@@ -50,7 +50,7 @@ class TestAudioConversionFailureModes:
         input_path = str(tmp_path / "test.mp3")
         Path(input_path).write_bytes(b"FAKE_MP3_DATA")
 
-        with patch("subprocess.run") as mock_run:
+        with patch("app.utils.audio.run_command") as mock_run:
             mock_run.side_effect = FileNotFoundError("ffmpeg not found")
 
             with pytest.raises(AudioConversionError) as exc_info:
@@ -65,7 +65,7 @@ class TestAudioConversionFailureModes:
         input_path = str(tmp_path / "test.mp3")
         Path(input_path).write_bytes(b"FAKE_MP3_DATA")
 
-        with patch("subprocess.run") as mock_run:
+        with patch("app.utils.audio.run_command") as mock_run:
             mock_run.return_value = MagicMock(returncode=1, stderr="Invalid data")
 
             with pytest.raises(AudioConversionError) as exc_info:

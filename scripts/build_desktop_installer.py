@@ -1,4 +1,4 @@
-"""Build an offline, local noncommercial macOS installer from verified assets."""
+"""Build an offline model-bundled macOS app and optional local noncommercial installer."""
 
 import argparse
 import hashlib
@@ -92,9 +92,7 @@ def _stage_r5(source: Path, target: Path) -> None:
         "torchscript/r5_end_to_end.ts.pt",
         "weights/realization_badges_v1.json",
     ):
-        src = source / rel
-        if src.is_file():
-            _copy(src, target / rel, hashes.get(rel))
+        _copy(source / rel, target / rel, hashes.get(rel))
     coreml_pkg = source / "coreml_fp32" / "r5_wavlm_l8.mlpackage"
     if coreml_pkg.is_dir():
         dst_pkg = target / "coreml_fp32" / "r5_wavlm_l8.mlpackage"
@@ -104,6 +102,20 @@ def _stage_r5(source: Path, target: Path) -> None:
 
 
 def _stage_mhubert(source: Path, target: Path) -> None:
+    for rel in (
+        "encoder/config.json",
+        "encoder/preprocessor_config.json",
+        "ctc_v1/config.json",
+        "ctc_v1/pytorch_model.bin",
+        "ipa_map.json",
+        "cmudict_ipa.json",
+    ):
+        if not (source / rel).is_file():
+            raise FileNotFoundError(f"Required mHuBERT asset missing: {source / rel}")
+    if not any(
+        (source / "encoder" / name).is_file() for name in ("model.safetensors", "pytorch_model.bin")
+    ):
+        raise FileNotFoundError(f"mHuBERT encoder weights missing: {source / 'encoder'}")
     hashes: dict[str, str] = {}
     sums_path = source / "SHA256SUMS"
     if sums_path.is_file():
@@ -294,12 +306,13 @@ def main() -> None:
         staged = payload / "Speech Guider.app"
         _run("ditto", app, staged)
         assets = staged / "Contents/Resources/assets"
+        # Restaging must not retain obsolete assets from a previous bundled build.
+        if assets.exists():
+            shutil.rmtree(assets)
         assets.mkdir()
         _stage_r4(args.r4.resolve(strict=True), assets / "r4")
-        if args.r5.exists():
-            _stage_r5(args.r5.resolve(strict=True), assets / "r5")
-        if args.mhubert.exists():
-            _stage_mhubert(args.mhubert.resolve(strict=True), assets / "mhubert-147")
+        _stage_r5(args.r5.resolve(strict=True), assets / "r5")
+        _stage_mhubert(args.mhubert.resolve(strict=True), assets / "mhubert-147")
         _stage_omnivoice(args.omnivoice.resolve(strict=True), assets / "omnivoice")
         installer_credits = (ROOT / "docs/installer-assets.md").read_text(encoding="utf-8")
         r4_credits = (ROOT / "docs/attribution-for-r4.md").read_text(encoding="utf-8")

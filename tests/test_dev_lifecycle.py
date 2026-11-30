@@ -8,6 +8,8 @@ from pathlib import Path
 
 import pytest
 
+from src.services.commands import run_command
+
 
 @pytest.fixture
 def dev_project(tmp_path: Path) -> Path:
@@ -74,12 +76,18 @@ while True: time.sleep(0.1)
     # Accelerate readiness polling, preserving enough time for fake processes to start.
     executable(project / "bin" / "sleep", "import time\ntime.sleep(0.05)\n")
     env = dict(os.environ, PATH=f"{project / 'bin'}:{os.environ['PATH']}", DEV_TEST_MODE=mode)
-    return subprocess.run(
-        ["bash", str(project / "scripts" / "dev.sh")],
-        cwd=project,
+    # Change directory only after spawn, in the fresh shell, never in Python's
+    # forked child. Positional arguments keep paths out of shell source code.
+    return run_command(
+        [
+            "/bin/bash",
+            "-c",
+            'cd -- "$1" && exec /bin/bash "$2"',
+            "speech-guider-dev-test",
+            str(project),
+            str(project / "scripts" / "dev.sh"),
+        ],
         env=env,
-        capture_output=True,
-        text=True,
         timeout=15,
     )
 

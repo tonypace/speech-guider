@@ -8,6 +8,80 @@
     resize: vertical;
 }
 
+#target_text {
+    font-size: 36pt;
+}
+
+.app-version {
+    font-size: 18pt;
+    font-weight: 600;
+    color: #1f2937;
+    white-space: nowrap;
+}
+
+body:has(#tab-panel-analysis:not(.hidden)) .app-shell,
+body:has(#tab-panel-comparison:not(.hidden)) .app-shell {
+    max-width: none;
+}
+
+body:has(.analysis-review) .app-header { margin-bottom: 1rem; }
+body:has(.analysis-review) .app-header h1 { font-size: 1.5rem; }
+body:has(.analysis-review) .app-header > p { display: none; }
+.app-shell > [role='tablist'] { flex-wrap: wrap; }
+.analysis-review {
+    display: grid;
+    grid-template-columns: minmax(0, 38fr) minmax(0, 62fr);
+    gap: .6rem 1.5rem;
+    padding: clamp(1rem, 2vw, 2rem);
+    border-radius: .75rem;
+    background: #fff;
+    margin-bottom: 1.5rem;
+    min-width: 0;
+}
+.analysis-speech-diff { grid-column: 1; grid-row: 1; min-width: 0; }
+.analysis-review .analysis-estimate-panel,
+.analysis-review .analysis-frame-area { display: contents; }
+.analysis-review .analysis-estimate-title { display: none; }
+.analysis-mouths { grid-column: 2; grid-row: 1; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 1rem; align-content: start; min-width: 0; }
+.analysis-mouths figure { margin: 0; min-width: 0; }
+.analysis-mouths h3 { font-size: clamp(1.25rem, 2vw, 2rem); font-weight: 600; margin-bottom: .5rem; }
+.analysis-mouths button[data-tract],
+.analysis-mouths button[data-reference-tract] { display: block; width: 100%; max-width: none; aspect-ratio: 1; border: 2px solid #cbd5e1; border-radius: .5rem; padding: 0; background: #fff; overflow: hidden; }
+.analysis-mouths svg { display: block; width: 100%; height: 100%; }
+.analysis-mouths figcaption { font-size: clamp(1rem, 1.5vw, 1.5rem); margin-top: .5rem; }
+.analysis-mouths [data-review-cue],
+.analysis-mouths [data-review-moment] { grid-column: 1 / -1; font-size: clamp(1rem, 1.6vw, 1.5rem); }
+.analysis-mouths [data-review-moment] { background: #f1f5f9; padding: .5rem .75rem; border-radius: .3rem; }
+.analysis-animation-legend { grid-column: 1 / -1; font-size: 1rem; color: #475569; }
+.analysis-review:has(.review-error-moment) .analysis-mouths button { outline: 4px solid #b45309; outline-offset: 2px; }
+.analysis-review:has(.review-error-moment) [data-review-moment] { background: #fef3c7; color: #78350f; }
+.analysis-diff-word-group { display: inline-flex; flex-direction: column; align-items: flex-start; max-width: 100%; margin-bottom: .5rem; }
+.analysis-diff-word { font-size: clamp(2rem, 3.3vw, 3.5rem); line-height: 1.25; color: #1f2937; padding: 0 .15rem; border-bottom: 3px solid transparent; overflow-wrap: anywhere; text-align: left; }
+.analysis-diff-word[data-severity='red'] { background: #ffe4e6; color: #881337; }
+.analysis-diff-word[data-severity='yellow'] { background: #fef3c7; color: #78350f; }
+.analysis-diff-syllables { display: flex; flex-wrap: wrap; gap: .15rem; }
+.analysis-diff-syllables button { font-size: clamp(.95rem, 1.5vw, 1.35rem); }
+.analysis-now { text-decoration: underline; text-decoration-thickness: 3px; text-underline-offset: .2em; }
+.analysis-review [data-playback] { grid-column: 1 / -1; grid-row: 2; border-top: 1px solid #cbd5e1; padding-top: 1rem; }
+.analysis-review [data-playback] > button { border: 1px solid #94a3b8; border-radius: .35rem; padding: .4rem .75rem; font-size: 1rem; }
+.analysis-review [data-review-voice][aria-pressed='true'],
+.analysis-review [data-review-play] { background: #1e40af; color: #fff; }
+.analysis-review [data-playback] button:disabled { opacity: .45; }
+.analysis-frame-slider,
+.analysis-frame-output,
+.analysis-context-text,
+.analysis-reference-status { grid-column: 1 / -1; min-width: 0; }
+.analysis-context-text { font-size: 1.1rem; }
+.analysis-reference-status { color: #334155; font-size: 1rem; }
+.analysis-reference-status.review-error { color: #b91c1c; }
+@media (max-width: 850px) {
+    .analysis-review { grid-template-columns: minmax(0, 1fr); }
+    .analysis-speech-diff { grid-column: 1; grid-row: 1; }
+    .analysis-mouths { grid-column: 1; grid-row: 2; }
+    .analysis-review [data-playback] { grid-row: 3; }
+    .analysis-diff-word { font-size: 2rem; }
+}
+
 /* Tab Navigation Styles */
 .tab-btn {
     transition: color 0.2s ease, border-color 0.2s ease;

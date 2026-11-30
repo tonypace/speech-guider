@@ -10,6 +10,7 @@ describe('IntercomRecorder', () => {
     let recorder;
 
     beforeEach(async () => {
+        window.__SPEECH_GUIDER_SETTINGS__ = { remote_record_mode: 'toggle' };
         // Setup DOM elements
         document.body.innerHTML = `
       <div id="recorder">
@@ -53,6 +54,7 @@ describe('IntercomRecorder', () => {
         window.recorder?.destroy?.();
         delete window.recorder;
         delete window.currentTab;
+        delete window.__SPEECH_GUIDER_SETTINGS__;
         vi.useRealTimers();
     });
 
@@ -162,6 +164,54 @@ describe('IntercomRecorder', () => {
     });
 
     describe('Event Handlers', () => {
+        it('honors Hold for the Analysis button and stops on pointer release outside it', () => {
+            window.__SPEECH_GUIDER_SETTINGS__.remote_record_mode = 'hold';
+            const stream = new MockMediaStream();
+            recorder.setupRecorder(stream);
+            recorder.setupVisualizer(stream);
+            vi.spyOn(recorder, 'sendForAnalysis').mockResolvedValue();
+            recorder.recordBtn.dispatchEvent(new MouseEvent('pointerdown', { button: 0, cancelable: true }));
+            expect(recorder.isRecording).toBe(true);
+            window.dispatchEvent(new MouseEvent('pointerup'));
+            expect(recorder.isRecording).toBe(false);
+            // A pointer release also emits click; it must not start a second take.
+            recorder.recordBtn.click();
+            expect(recorder.isRecording).toBe(false);
+        });
+
+        it('honors Hold for focused keyboard recording and releases on blur', () => {
+            window.__SPEECH_GUIDER_SETTINGS__.remote_record_mode = 'hold';
+            const stream = new MockMediaStream();
+            recorder.setupRecorder(stream);
+            recorder.setupVisualizer(stream);
+            vi.spyOn(recorder, 'sendForAnalysis').mockResolvedValue();
+            recorder.recordBtn.dispatchEvent(new KeyboardEvent('keydown', { key: ' ', cancelable: true }));
+            expect(recorder.isRecording).toBe(true);
+            window.dispatchEvent(new KeyboardEvent('keyup', { key: ' ' }));
+            expect(recorder.isRecording).toBe(false);
+            recorder.recordBtn.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', cancelable: true }));
+            expect(recorder.isRecording).toBe(true);
+            window.dispatchEvent(new Event('blur'));
+            expect(recorder.isRecording).toBe(false);
+        });
+
+        it('keeps the previous report visible and pauses playback when recording starts', () => {
+            const stream = new MockMediaStream();
+            recorder.setupRecorder(stream);
+            recorder.setupVisualizer(stream);
+            vi.spyOn(recorder, 'sendForAnalysis').mockResolvedValue();
+            const dispose = Object.assign(vi.fn(), { pause: vi.fn() });
+            recorder.disposeTrajectory = dispose;
+            const report = document.createElement('section');
+            report.textContent = 'Previous report';
+            document.getElementById('feedback-container').appendChild(report);
+            recorder.startRecording();
+            expect(report.isConnected).toBe(true);
+            expect(dispose).not.toHaveBeenCalled();
+            expect(dispose.pause).toHaveBeenCalledOnce();
+            recorder.stopRecording();
+        });
+
         it('should start recording on F5 keydown when on analysis tab', () => {
             window.currentTab = 'analysis';
             const mockStream = new MockMediaStream();
@@ -425,6 +475,41 @@ describe('IntercomRecorder', () => {
 
             fetchSpy.mockRestore();
             recorder.displayResults.mockRestore();
+        });
+
+        it('keeps the previous report until a replacement finishes loading', async () => {
+            const previous = { success: true, feedback: '<p>Previous report</p>', errors: [] };
+            recorder.displayResults(previous);
+            const previousCard = document.getElementById('feedback-container').firstElementChild;
+            let finish;
+            const response = new Promise(resolve => { finish = resolve; });
+            const fetchSpy = vi.spyOn(global, 'fetch').mockImplementation((url) => (
+                url === '/api/analyze' ? response : Promise.resolve({ ok: false })
+            ));
+            try {
+                const loading = recorder.submitAudioBlob(new Blob(['wav']), 'next.wav');
+                await vi.waitFor(() => expect(fetchSpy).toHaveBeenCalledWith('/api/analyze', expect.anything()));
+                expect(previousCard.isConnected).toBe(true);
+                expect(recorder.lastAnalysisResult).toBe(previous);
+                finish({ ok: true, json: async () => ({ success: true, feedback: '<p>New report</p>', errors: [] }) });
+                await loading;
+                expect(previousCard.isConnected).toBe(false);
+                expect(document.getElementById('feedback-container').textContent).toContain('New report');
+            } finally {
+                fetchSpy.mockRestore();
+            }
+        });
+
+        it('retains previous report and audio when a new analysis fails', () => {
+            const previous = { success: true, feedback: '<p>Previous report</p>', errors: [] };
+            const audio = new Blob(['previous']);
+            recorder.displayResults(previous, audio);
+            const previousCard = document.getElementById('feedback-container').firstElementChild;
+            recorder.displayResults({ success: false, error: 'Model unavailable' });
+            expect(previousCard.isConnected).toBe(true);
+            expect(recorder.lastAnalysisResult).toBe(previous);
+            expect(recorder.lastAudioBlob).toBe(audio);
+            expect(document.getElementById('analysis-alert').textContent).toBe('Model unavailable');
         });
     });
 });

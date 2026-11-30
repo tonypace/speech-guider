@@ -12,6 +12,24 @@ function deferred() {
 describe('comparison request lifecycle', () => {
     afterEach(() => { vi.useRealTimers(); vi.unstubAllGlobals(); });
 
+    it('toggles the selected track from either mouth surface and removes handlers on disposal', () => {
+        document.body.innerHTML = '<button id="comparison-ref-animation"></button><button id="comparison-student-animation"></button>';
+        const lab = new ComparisonLab();
+        lab.init();
+        const toggle = vi.spyOn(lab.controller, 'togglePlay').mockImplementation(() => {});
+        lab.referenceLoaded = true;
+        lab.studentLoaded = true;
+        lab.updateUIState();
+        document.getElementById('comparison-ref-animation').click();
+        expect(toggle).toHaveBeenLastCalledWith('reference');
+        document.getElementById('comparison-student-animation').click();
+        expect(toggle).toHaveBeenLastCalledWith('student');
+        lab.destroy();
+        toggle.mockClear();
+        document.getElementById('comparison-ref-animation').click();
+        expect(toggle).not.toHaveBeenCalled();
+    });
+
     it('ignores reference decode completion after text changes', async () => {
         document.body.innerHTML = '<input id="comparison-target-text"><div id="comparison-ref-status"></div>';
         const lab = new ComparisonLab();
@@ -56,6 +74,61 @@ describe('comparison request lifecycle', () => {
         request.resolve({ ok: true, json: async () => ({ frames: [{}] }) });
         await vi.waitFor(() => expect(lab.referenceLoaded).toBe(true));
         lab.destroy();
+    });
+
+    it('automatically generates the Speech Diff reference using the selected text', async () => {
+        document.body.innerHTML = '<input id="comparison-target-text"><div id="comparison-ref-status"></div>';
+        const lab = new ComparisonLab();
+        lab.init();
+        vi.spyOn(lab.controller, 'loadStudent').mockResolvedValue(true);
+        vi.spyOn(lab.controller, 'loadReference').mockResolvedValue(true);
+        const fetchMock = vi.fn().mockResolvedValue({
+            ok: true, json: async () => ({ frames: [{}], audio_base64: 'AA==' }),
+        });
+        vi.stubGlobal('fetch', fetchMock);
+        try {
+            await lab.loadStudentSliceAndReference('weather', [{}], new Blob(['wav']));
+            const request = fetchMock.mock.calls.find(([url]) => url === '/api/reference-animation');
+            expect(JSON.parse(request[1].body).target_text).toBe('weather');
+            expect(lab.studentLoaded).toBe(true);
+            expect(lab.referenceLoaded).toBe(true);
+            expect(document.getElementById('comparison-ref-status').textContent).toBe('Reference ready');
+        } finally {
+            lab.destroy();
+        }
+    });
+
+    it('ignores an older Speech Diff slice when another selection replaces it during decode', async () => {
+        document.body.innerHTML = '<input id="comparison-target-text">';
+        const lab = new ComparisonLab();
+        lab.init();
+        const firstDecode = deferred();
+        let firstIsCurrent;
+        vi.spyOn(lab.controller, 'loadStudent')
+            .mockImplementationOnce(async (_frames, _audio, isCurrent) => {
+                firstIsCurrent = isCurrent;
+                await firstDecode.promise;
+                return isCurrent();
+            })
+            .mockResolvedValueOnce(true);
+        vi.spyOn(lab.controller, 'loadReference').mockResolvedValue(true);
+        const fetchMock = vi.fn().mockResolvedValue({
+            ok: true, json: async () => ({ frames: [{}], audio_base64: 'AA==' }),
+        });
+        vi.stubGlobal('fetch', fetchMock);
+        try {
+            const first = lab.loadStudentSliceAndReference('first', [{}], new Blob(['first']));
+            await lab.loadStudentSliceAndReference('second', [{}], new Blob(['second']));
+            expect(firstIsCurrent()).toBe(false);
+            firstDecode.resolve();
+            await first;
+            expect(lab.currentTargetText).toBe('second');
+            expect(lab.studentLoaded).toBe(true);
+            expect(lab.referenceLoaded).toBe(true);
+            expect(fetchMock.mock.calls.filter(([url]) => url === '/api/reference-animation')).toHaveLength(2);
+        } finally {
+            lab.destroy();
+        }
     });
 
     it('aborts old fetch and keeps newer response as the committed reference', async () => {

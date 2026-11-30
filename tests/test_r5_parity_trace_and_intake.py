@@ -206,7 +206,7 @@ def test_diagnostic_passages_include_g2_classroom_drills_and_export_handles_miss
     passages_resp = client.get("/api/diagnostic-passages")
     assert passages_resp.status_code == 200
     body = passages_resp.json()
-    assert len(body["passages"]) == 6
+    assert len(body["passages"]) == 7
     assert len(body["classroom_drills"]) == 4
     assert body["classroom_drills"][0]["id"] == "g2_block_a_codas"
 
@@ -240,6 +240,76 @@ def test_diagnostic_passages_include_g2_classroom_drills_and_export_handles_miss
     interaction = json.loads((packet_dir / "interaction.json").read_text(encoding="utf-8"))
     assert interaction["telemetry"]["contact_exaggeration"]["enabled"] is False
     assert interaction["telemetry"]["renderer_sha256"]
+
+
+def test_large_parity_file_exports_without_multipart_text_limit(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("SPEECH_GUIDER_FEEDBACK_DIR", str(tmp_path))
+    parity_trace_store.clear_all()
+    stream_id = allocate_stream_id("Analysis", "student")
+    parity_trace_store.put(
+        ParityCaptureRecord(
+            stream_id=stream_id,
+            view="Analysis",
+            side="student",
+            build={},
+            input_pcm=np.zeros(1600, dtype=np.float32),
+            raw_windows=np.zeros((1, 19200), dtype=np.float32),
+            committed_11ch=np.zeros((1, 5, 11), dtype=np.float32),
+            packets=build_packet_index(1, 1600),
+        )
+    )
+    frame = {
+        "selection": {"left_center_sample": 160, "right_center_sample": 160, "alpha": 0},
+        "svg_input_9ch": [0.5] * 9,
+        "geometry": {"tongue_path": "M 12.345 67.890 " * 100},
+    }
+    display = {"schema": PARITY_SCHEMA, "stream_id": stream_id, "frames": [frame] * 1200}
+    streams = json.dumps([{"stream_id": stream_id, "display_trace_json": json.dumps(display)}])
+    assert len(streams.encode()) > 1024 * 1024
+    client = TestClient(app)
+    try:
+        response = client.post(
+            "/api/export-feedback",
+            data={"include_parity_trace": "true"},
+            files={"parity_streams_file": ("parity_streams.json", streams, "application/json")},
+        )
+        assert response.status_code == 200, response.text
+        result = response.json()
+        assert result["parity_trace"]["missing_reasons"] == []
+        packet = Path(result["packet_dir"])
+        saved = json.loads((packet / "r5_parity" / stream_id / "display_frames.json").read_text())
+        assert saved == display
+        assert (packet / "r5_parity" / stream_id / "committed_11ch.npy").is_file()
+    finally:
+        parity_trace_store.clear_all()
+
+
+@pytest.mark.parametrize("content", [b"not json", b"\xff"])
+def test_parity_file_rejects_invalid_json(
+    content: bytes, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("SPEECH_GUIDER_FEEDBACK_DIR", str(tmp_path))
+    response = TestClient(app).post(
+        "/api/export-feedback",
+        files={"parity_streams_file": ("parity_streams.json", content, "application/json")},
+    )
+    assert response.status_code == 400
+    assert not list(tmp_path.iterdir())
+
+
+def test_parity_file_rejects_oversize_upload(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("SPEECH_GUIDER_FEEDBACK_DIR", str(tmp_path))
+    monkeypatch.setattr("app.api.feedback_export.MAX_PARITY_UPLOAD_BYTES", 16)
+    response = TestClient(app).post(
+        "/api/export-feedback",
+        files={"parity_streams_file": ("parity_streams.json", b" " * 17, "application/json")},
+    )
+    assert response.status_code == 413
+    assert not list(tmp_path.iterdir())
 
 
 @pytest.mark.skipif(

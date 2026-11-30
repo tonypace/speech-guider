@@ -16,8 +16,7 @@ const FEEDBACK_CATEGORIES = [
 ];
 
 function fallbackExaggeration() {
-    const enabled = getSettings().contact_enabled !== false;
-    return { enabled, showContactHighlight: enabled };
+    return { enabled: false, showContactHighlight: false };
 }
 
 export function collectTabContext(tabName) {
@@ -276,7 +275,10 @@ export function initFeedbackExport() {
             if (streamsPayload.length === 0 && ctx.parityUnavailableReason) {
                 streamsPayload.push({ unavailable_reason: ctx.parityUnavailableReason });
             }
-            formData.append('parity_streams_json', JSON.stringify(streamsPayload));
+            // Display geometry can exceed the multipart parser's 1 MB text-field limit.
+            formData.append('parity_streams_file', new Blob(
+                [JSON.stringify(streamsPayload)], { type: 'application/json' },
+            ), 'parity_streams.json');
         }
 
         if (intakeEnabled) {

@@ -77,7 +77,7 @@ class ComparisonLab {
     initRenderers() {
         const reference = document.getElementById('comparison-ref-animation');
         const student = document.getElementById('comparison-student-animation');
-        const contactEnabled = getSettings().contact_enabled !== false;
+        const contactEnabled = false;
         const contactExaggeration = {
             enabled: contactEnabled,
             showContactHighlight: contactEnabled,
@@ -151,10 +151,6 @@ class ComparisonLab {
     setupEventListeners() {
         listen(this, window, 'beforeunload', () => this.destroy());
         listen(this, window, 'speechguider:settingschange', ({ detail: { previous, next } }) => {
-            const nextContact = next.contact_enabled !== false;
-            const exConfig = { enabled: nextContact, showContactHighlight: nextContact };
-            this.refRenderer?.setContactExaggeration(exConfig);
-            this.studentRenderer?.setContactExaggeration(exConfig);
             const hinterKeys = [
                 'contact_enabled',
                 'lip_enabled',
@@ -217,6 +213,10 @@ class ComparisonLab {
         }
         if (studentPlayBtn) {
             listen(this, studentPlayBtn, 'click', () => this.handlePlayPause('student'));
+        }
+        for (const [id, track] of [['comparison-ref-animation', 'reference'], ['comparison-student-animation', 'student']]) {
+            const surface = document.getElementById(id);
+            if (surface) listen(this, surface, 'click', () => this.handlePlayPause(track));
         }
 
         // Speed selector
@@ -479,21 +479,24 @@ class ComparisonLab {
         if (textInput) {
             textInput.value = text;
         }
+        this.clear();
         this.currentTargetText = text;
-        this.studentLoaded = false;
-        this.referenceLoaded = false;
+        const generation = this.currentRequestId;
+        const isCurrent = () => !this.destroyed && generation === this.currentRequestId;
         this.lastStudentAudioBlob = slicedWavBlob || null;
+        const referenceRequest = this.generateReference(text, generation);
 
         if (Array.isArray(slicedFrames) && slicedFrames.length > 0 && slicedWavBlob && this.controller) {
-            const loaded = await this.controller.loadStudent(slicedFrames, slicedWavBlob, () => !this.destroyed);
-            if (loaded) {
+            const loaded = await this.controller.loadStudent(slicedFrames, slicedWavBlob, isCurrent);
+            if (loaded && isCurrent()) {
                 this.studentLoaded = true;
                 this.showStudentStatus('ready', `Loaded student slice for "${text}"`);
                 this.updateStudentScrub(0);
+                if (this.referenceLoaded) this.syncPlayheads();
             }
         }
-        this.updateUIState();
-        await this.generateReference();
+        if (isCurrent()) this.updateUIState();
+        await referenceRequest;
     }
 
     /**
@@ -915,6 +918,10 @@ class ComparisonLab {
             }
         });
         this.updateLoopDisplay();
+        for (const [id, loaded] of [['comparison-ref-animation', hasRef], ['comparison-student-animation', hasStudent]]) {
+            const surface = document.getElementById(id);
+            if (surface) surface.disabled = !loaded || lockInput;
+        }
 
         // Record button needs reference
         const recordBtn = document.getElementById('comparison-record-btn');

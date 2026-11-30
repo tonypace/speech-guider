@@ -23,6 +23,7 @@ import numpy as np
 import soundfile as sf
 
 from src.audio.processor import resample_audio, to_mono_float32
+from src.services.commands import run_command
 from src.services.desktop_assets import asset_override
 
 
@@ -134,7 +135,7 @@ class OmniVoiceTTSProvider(TTSProvider):
             wav_path = wav.name
 
         try:
-            result = subprocess.run(
+            result = run_command(
                 [
                     self.tts_path,
                     "--model",
@@ -147,8 +148,6 @@ class OmniVoiceTTSProvider(TTSProvider):
                     wav_path,
                 ],
                 input=text,
-                capture_output=True,
-                text=True,
                 timeout=120,
             )
             if result.returncode != 0:

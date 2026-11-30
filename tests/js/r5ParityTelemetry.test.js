@@ -117,9 +117,12 @@ describe('R5 parity telemetry & R6 intake frontend', () => {
 
         expect(container.querySelector('input').type).toBe('range');
         const toggleBtn = container.querySelector('[data-exaggeration-toggle]');
+        expect(toggleBtn.getAttribute('aria-checked')).toBe('false');
+        expect(dispose.getContactExaggeration().enabled).toBe(false);
+
+        toggleBtn.click();
         expect(toggleBtn.getAttribute('aria-checked')).toBe('true');
         expect(dispose.getContactExaggeration().enabled).toBe(true);
-
         toggleBtn.click();
         expect(toggleBtn.getAttribute('aria-checked')).toBe('false');
         expect(dispose.getContactExaggeration().enabled).toBe(false);
@@ -242,7 +245,16 @@ describe('R5 parity telemetry & R6 intake frontend', () => {
         });
         const [, opts] = fetchSpy.mock.calls[0];
         expect(opts.body.get('include_parity_trace')).toBe('true');
-        const streams = JSON.parse(opts.body.get('parity_streams_json'));
+        expect(opts.body.has('parity_streams_json')).toBe(false);
+        const attachment = opts.body.get('parity_streams_file');
+        expect(attachment.name).toBe('parity_streams.json');
+        const text = await new Promise((resolve, reject) => {
+            const reader = new FileReader();
+            reader.onload = () => resolve(reader.result);
+            reader.onerror = reject;
+            reader.readAsText(attachment);
+        });
+        const streams = JSON.parse(text);
         expect(streams[0].stream_id).toBe('analysis-student-xyz');
         expect(JSON.parse(streams[0].display_trace_json).frames).toHaveLength(1);
         const intake = JSON.parse(opts.body.get('intake_json'));

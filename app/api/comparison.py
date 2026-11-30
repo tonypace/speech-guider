@@ -4,6 +4,7 @@ import base64
 import io
 import json
 import logging
+from functools import lru_cache
 from typing import Any
 
 import torch
@@ -27,7 +28,7 @@ from src.models.aai_adapter import r4_trajectory_to_canonical_frames
 from src.models.r5_predictor import R5AAIPredictor
 from src.models.ssl_common import DEFAULT_SSL_FEATURE_CONFIG, clear_torch_device_cache
 from src.services.comparison_cache import ComparisonCache, ReferenceAsset, get_comparison_cache
-from src.services.model_cache import get_ssl_cache_identity, get_ssl_predictor
+from src.services.model_cache import get_forced_aligner, get_ssl_cache_identity, get_ssl_predictor
 from src.services.prebaked_references import get_prebaked_reference
 
 router = APIRouter()
@@ -42,6 +43,7 @@ class ReferenceAnimationRequest(BaseModel):
         ..., min_length=1, max_length=REFERENCE_TEXT_LIMIT, description="Text to synthesize"
     )
     tts_provider: str = Field(default="omnivoice", description="TTS provider to use")
+    include_alignment: bool = False
     capture_parity: bool | None = Field(
         default=None, description="Opt-in R5 parity trace capture for reference synthesis"
     )
@@ -87,6 +89,45 @@ class ReferenceAnimationResponse(BaseModel):
     parity_trace_unavailable_reason: str | None = Field(
         default=None, description="Reason R5 parity capture was unavailable when requested"
     )
+    alignment: dict[str, Any] | None = None
+    alignment_warning: str | None = None
+
+
+@lru_cache(maxsize=16)
+def _align_reference(text: str, audio_bytes: bytes) -> dict[str, Any]:
+    """Cache timings for the exact reference waveform, including prebaked speech."""
+    tensor, sample_rate = load_audio_tensor(io.BytesIO(audio_bytes), 16000)
+    try:
+        with torch.no_grad():
+            result = get_forced_aligner().align_with_posteriors(
+                tensor, text, sample_rate, allow_partial=False
+            )
+        return {
+            "total_duration": result.alignment.total_duration,
+            "words": [
+                {
+                    "word": word.word,
+                    "start_time": word.start_time,
+                    "end_time": word.end_time,
+                    "not_reached": bool(getattr(word, "not_reached", False)),
+                    "syllables": [
+                        {"start_time": syllable.start_time, "end_time": syllable.end_time}
+                        for syllable in word.syllables
+                    ],
+                    "phonemes": [
+                        {
+                            "phoneme": phone.phoneme,
+                            "start_time": phone.start_time,
+                            "end_time": phone.end_time,
+                        }
+                        for phone in word.phonemes
+                    ],
+                }
+                for word in result.alignment.words
+            ],
+        }
+    finally:
+        del tensor
 
 
 def _prepare_reference_audio_tensor(
@@ -202,6 +243,24 @@ async def generate_reference_animation(
 
     Results are cached by text content.
     """
+    if request.include_alignment:
+        response = await generate_reference_animation(
+            request.model_copy(update={"include_alignment": False})
+        )
+        try:
+            alignment = await run_inference(
+                _align_reference, request.target_text, base64.b64decode(response.audio_base64)
+            )
+            return response.model_copy(update={"alignment": alignment})
+        except HTTPException:
+            raise
+        except (OSError, RuntimeError, ValueError) as exc:
+            logger.warning("Reference timing unavailable: %s", exc)
+            return response.model_copy(
+                update={
+                    "alignment_warning": "Reference timing is unavailable. Try again after checking the local alignment models."
+                }
+            )
     if not request.target_text.strip():
         raise HTTPException(status_code=400, detail="Please enter reference text.")
     settings = load_settings()

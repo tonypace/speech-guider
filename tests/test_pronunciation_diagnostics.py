@@ -171,7 +171,12 @@ def test_six_category_diagnostics_flags_each_weakness_neutrally() -> None:
     # Ensure vowel acoustics (duration + F1/F2) and neutral wording are present
     vowel_item = by_id["vowel_pairs"]["flagged_words"][0]
     assert vowel_item["acoustics"]["duration_ms"] > 0
-    assert "clinical" in diag["disclaimer"].lower()
+    assert "not a grade" in diag["disclaimer"].lower()
+    assert "mistake" in diag["disclaimer"].lower()
+    assert "'think' and 'sink'" in by_id["voiceless_dental"]["description"]
+    assert "'vest' and 'west'" in by_id["labiodental_glide"]["description"]
+    assert "Listen again" in vowel_item["student_feedback"]
+    assert vowel_item["evidence_summary"]
     assert all("animation_left" in err for err in errs)
 
 
@@ -180,9 +185,15 @@ def test_diagnostic_passages_endpoint() -> None:
     resp = client.get("/api/diagnostic-passages")
     assert resp.status_code == 200
     passages = resp.json()["passages"]
-    assert len(passages) == 6
-    assert passages[0]["id"] == "full_diagnostic"
+    assert len(passages) == 7
+    assert passages[0]["id"] == "quick_diagnostic"
     assert "Thursday" in passages[0]["text"]
+    assert 20 <= len(passages[0]["text"].split()) <= 25
+    assert len(passages[0]["focus_categories"]) == 6
+    assert any(p["id"] == "full_diagnostic" for p in passages)
+    page = client.get("/").text
+    assert 'value="quick_diagnostic" selected' in page
+    assert passages[0]["text"] in page
 
 
 def test_analyze_endpoint_wires_aligned_prosody_and_graceful_fallback(

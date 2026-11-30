@@ -17,8 +17,8 @@ logger = logging.getLogger(__name__)
 
 FRAME_RATE_HZ = 50
 DISCLAIMER_TEXT = (
-    "Acoustic and articulatory cues are uncalibrated aids for guided practice, "
-    "not clinical pass/fail scores. Click any word to listen and inspect."
+    "These are practice suggestions, not a grade. The app can miss a sound or mark it by mistake. "
+    "Click a word to listen again. Ask your teacher if you are unsure."
 )
 
 
@@ -33,39 +33,39 @@ class CategorySpec:
 CATEGORIES: tuple[CategorySpec, ...] = (
     CategorySpec(
         id="voiceless_dental",
-        title="Voiceless Dental Fricative",
+        title="TH as in think",
         contrast="/θ/ vs /s, f, t/",
-        description="Checks whether /θ/ holds dental friction rather than shifting to /s/, /f/, or /t/.",
+        description="Compare 'think' and 'sink'. For 'th', put your tongue lightly between your front teeth and blow air.",
     ),
     CategorySpec(
         id="voiced_dental",
-        title="Voiced Dental Fricative",
+        title="TH as in this",
         contrast="/ð/ vs /d, z/",
-        description="Checks whether /ð/ holds voiced dental friction rather than stopping to /d/ or /z/.",
+        description="Compare 'then' and 'den'. For 'th', put your tongue lightly between your front teeth and use your voice.",
     ),
     CategorySpec(
         id="labiodental_glide",
-        title="Labiodental vs. Bilabial Glide",
+        title="V and W",
         contrast="/v/ vs /w/",
-        description="Separates lower-lip/teeth /v/ from rounded bilabial glide /w/.",
+        description="Compare 'vest' and 'west'. For /v/, touch your top teeth to your lower lip. For /w/, round your lips.",
     ),
     CategorySpec(
         id="liquid_contrast",
-        title="Liquid Contrast",
+        title="R and L",
         contrast="/r, ɹ̩/ vs /l, l̩/",
-        description="Separates /r/ and syllabic /ɹ̩/ from lateral /l/ and syllabic /l̩/.",
+        description="Compare 'right' and 'light'. For /l/, your tongue tip touches behind your top teeth. For /r/, keep the tip away.",
     ),
     CategorySpec(
         id="final_clusters",
-        title="Final Consonants & Clusters",
-        contrast="Coda stops & clusters",
-        description="Checks word-final obstruents and clusters for deletion or weak oral closure.",
+        title="Word endings",
+        contrast="back / backs, wet / west",
+        description="Say 'back' and 'backs'. Keep the last sound or sounds. A final /k/, /p/, or /t/ can end quietly.",
     ),
     CategorySpec(
         id="vowel_pairs",
-        title="Tense/Lax & Front Vowel Pairs",
+        title="Vowels: ship / sheep and bat / bet",
         contrast="/ɪ/ vs /iː/, /æ/ vs /ɛ/",
-        description="Combines CTC vowel margins with Praat F1/F2 formants and vowel duration.",
+        description="Compare 'ship' and 'sheep', then 'bat' and 'bet'. Listen to the vowel in each word. Say each pair slowly.",
     ),
 )
 
@@ -259,7 +259,6 @@ def evaluate_pronunciation_diagnostics(
 
     cat_tested: dict[str, int] = {spec.id: 0 for spec in CATEGORIES}
     cat_flagged: dict[str, list[dict[str, Any]]] = {spec.id: [] for spec in CATEGORIES}
-    cat_notes: dict[str, list[str]] = {spec.id: [] for spec in CATEGORIES}
     enriched_errors: list[dict[str, Any]] = []
 
     def _record_item(
@@ -300,6 +299,7 @@ def evaluate_pronunciation_diagnostics(
             "end_time": pa.end_time,
             "score": round(margin, 3),
             "evidence_summary": full_evidence,
+            "student_feedback": f"Listen again to '{word_obj.word}', especially /{pa.phoneme}/. {spec.description}",
             "comparison_prompt": _comparison_prompt_for(spec.id, word_obj.word, pa.phoneme),
         }
         if acoustics:
@@ -316,11 +316,11 @@ def evaluate_pronunciation_diagnostics(
                 "end_time": pa.end_time,
                 "error_index": err_index,
                 "evidence_summary": full_evidence,
+                "student_feedback": item["student_feedback"],
                 "comparison_prompt": item["comparison_prompt"],
                 "acoustics": acoustics,
             }
         )
-        cat_notes[spec.id].append(full_evidence)
 
     spec_by_id = {spec.id: spec for spec in CATEGORIES}
 
@@ -509,12 +509,12 @@ def evaluate_pronunciation_diagnostics(
         tested = cat_tested[spec.id]
         status = _category_status(len(flagged_items), tested)
         summary_note = (
-            cat_notes[spec.id][0]
-            if cat_notes[spec.id]
+            "Listen again to the highlighted words. Compare them with the reference."
+            if flagged_items
             else (
-                "Not targeted in this text."
+                "This text did not check this sound."
                 if tested == 0
-                else f"Checked {tested} target cue(s); no clear shifts."
+                else "No practice points found for this sound. You can still listen again."
             )
         )
         categories_payload.append(
@@ -539,7 +539,7 @@ def evaluate_pronunciation_diagnostics(
                     "contrast": spec.contrast,
                     "flagged_count": len(flagged_items),
                     "drill_passage_id": category_to_passage.get(spec.id, "full_diagnostic"),
-                    "summary_text": f"{spec.title} ({spec.contrast}): {cat_notes[spec.id][0]} — in {word_names}",
+                    "summary_text": f"{spec.title}: listen again to {word_names}. {spec.description}",
                     "sample_word": flagged_items[0],
                 }
             )

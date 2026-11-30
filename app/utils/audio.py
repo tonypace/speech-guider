@@ -14,6 +14,7 @@ from fastapi import UploadFile
 
 from app.services.concurrency import await_owned
 from src.audio.processor import resample_audio, to_mono_float32
+from src.services.commands import run_command
 from src.services.desktop_assets import asset_override
 
 logger = logging.getLogger(__name__)
@@ -103,7 +104,7 @@ def _convert_to_wav(input_path: str) -> str:
     conversion_succeeded = False
 
     try:
-        result = subprocess.run(
+        result = run_command(
             [
                 _ffmpeg_command(),
                 "-y",
@@ -117,8 +118,6 @@ def _convert_to_wav(input_path: str) -> str:
                 "wav",
                 wav_path,
             ],
-            capture_output=True,
-            text=True,
             timeout=30,
         )
         if result.returncode == 0 and os.path.exists(wav_path):

@@ -32,6 +32,7 @@ logger = logging.getLogger(__name__)
 
 DEFAULT_BUILDS_FEEDBACK_DIR = Path.home() / "Builds and Artifacts" / "speech-guider-feedback"
 _SAFE_SEGMENT_RE = re.compile(r"[^a-z0-9_-]+")
+MAX_PARITY_UPLOAD_BYTES = 32 * 1024 * 1024
 
 
 def resolve_feedback_export_dir() -> Path:
@@ -255,9 +256,19 @@ async def export_developer_feedback(
     audio: UploadFile | None = File(default=None),
     include_parity_trace: bool = Form(default=False),
     parity_streams_json: str = Form(default="[]"),
+    parity_streams_file: UploadFile | None = File(default=None),
     intake_json: str = Form(default=""),
 ) -> JSONResponse:
     """Save an interaction packet (audio + JSON + note + optional parity/intake) to Builds."""
+    if parity_streams_file is not None:
+        raw_streams = await parity_streams_file.read(MAX_PARITY_UPLOAD_BYTES + 1)
+        if len(raw_streams) > MAX_PARITY_UPLOAD_BYTES:
+            raise HTTPException(status_code=413, detail="Parity trace exceeds the 32 MB limit.")
+        try:
+            parity_streams_json = raw_streams.decode("utf-8")
+        except UnicodeDecodeError as exc:
+            raise HTTPException(status_code=400, detail="Parity trace must be UTF-8 JSON.") from exc
+
     try:
         parsed_categories = json.loads(categories)
         if not isinstance(parsed_categories, list):
@@ -277,8 +288,8 @@ async def export_developer_feedback(
         parsed_streams = json.loads(parity_streams_json)
         if not isinstance(parsed_streams, list):
             parsed_streams = []
-    except json.JSONDecodeError:
-        parsed_streams = []
+    except json.JSONDecodeError as exc:
+        raise HTTPException(status_code=400, detail="Invalid parity trace JSON.") from exc
 
     parsed_intake: dict[str, Any] | None = None
     if intake_json.strip():

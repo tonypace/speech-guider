@@ -1,13 +1,14 @@
 import { DEFAULT_STATE, SvgArticulatoryRenderer } from './svg_articulatory_renderer.js';
 import { getSettings } from './microphone.js';
 import { createDisplayTrace } from './r5_display_trace.js';
+import { AnalysisReferencePlayer } from './analysis_reference_player.js';
 
 /** Inspect estimated tract states on the recording's sample clock. */
 export function showAnalysisTrajectory(container, trajectory, blob, options = {}) {
     const frames = trajectory?.frames;
     const rate = trajectory?.frame_rate;
     if (!container || !frames?.length || !(rate > 0)) return () => {};
-    let contactEnabled = getSettings().contact_enabled !== false;
+    let contactEnabled = false;
     const isR5 = options?.modelVersion === 'r5';
     const parityStreamId = typeof options?.parityStreamId === 'string' && options.parityStreamId
         ? options.parityStreamId
@@ -18,10 +19,11 @@ export function showAnalysisTrajectory(container, trajectory, blob, options = {}
         : null;
     const subtitle = isR5
         ? 'R5 audio-based estimate, not measured tongue contact or clinical scoring.'
-        : `Audio-based estimate${contactEnabled ? ' (tongue contact enhanced)' : ''}, not measured tongue contact or pronunciation scoring.`;
+        : `Audio-based estimate${getSettings().contact_enabled !== false ? ' (tongue contact enhanced)' : ''}, not measured tongue contact or pronunciation scoring.`;
     const section = document.createElement('section');
-    section.className = 'bg-white rounded-lg shadow-md p-6 mb-6 min-h-[calc(100vh-8rem)] flex flex-col';
-    section.innerHTML = `<div class="flex flex-wrap items-baseline justify-between gap-2">
+    const review = Boolean(options.review);
+    section.className = review ? 'analysis-estimate-panel' : 'bg-white rounded-lg shadow-md p-6 mb-6 min-h-[calc(100vh-8rem)] flex flex-col';
+    section.innerHTML = `<div class="analysis-estimate-title flex flex-wrap items-baseline justify-between gap-2">
             <div class="flex flex-wrap items-center gap-2">
                 <h3 class="text-xl font-semibold text-gray-800">Articulatory estimate</h3>
                 <span data-focus-badge class="hidden inline-flex items-center rounded-full bg-indigo-100 px-2.5 py-0.5 text-xs font-medium text-indigo-800"></span>
@@ -29,7 +31,8 @@ export function showAnalysisTrajectory(container, trajectory, blob, options = {}
             <p class="text-xs text-gray-500">${subtitle}</p>
         </div>
         <div class="mt-3 flex flex-wrap items-center gap-3" data-playback>
-            <audio controls preload="metadata" class="max-w-full"></audio>
+            <audio ${review ? 'hidden' : 'controls'} preload="metadata" class="max-w-full"></audio>
+            ${review ? '<audio data-reference-audio hidden preload="auto"></audio><button type="button" data-review-play>Play context</button><span>Hear</span><button type="button" data-review-voice="you" aria-pressed="true">You</button><button type="button" data-review-voice="reference" aria-pressed="false" disabled>Reference</button>' : ''}
             <label class="text-sm text-gray-700">Playback speed
                 <select class="rounded border px-2 py-1">
                     <option value="0.3">0.3×</option>
@@ -45,12 +48,16 @@ export function showAnalysisTrajectory(container, trajectory, blob, options = {}
             <button type="button" role="switch" data-exaggeration-toggle aria-checked="${contactEnabled}" class="inline-flex items-center rounded-full border px-2.5 py-1 text-xs font-medium transition"></button>
             ${parityCaptureEnabled ? '<button type="button" data-parity-sweep class="inline-flex items-center rounded border border-indigo-300 bg-indigo-50 px-2.5 py-1 text-xs font-medium text-indigo-800 hover:bg-indigo-100 transition">Capture all exact frames (parity)</button><span data-parity-status class="text-xs text-indigo-700 font-mono"></span>' : ''}
         </div>
-        <div class="mt-4 flex-1 flex flex-col justify-center w-full max-w-3xl mx-auto">
-            <div data-tract class="w-full max-w-[62vh] aspect-square shrink-0 mx-auto"></div>
-            <label class="block mt-3 text-sm text-gray-700">Inspect frame <input type="range" min="0" step="1" value="0" class="block w-full mt-1"></label>
-            <output class="text-xs text-gray-600 mt-1"></output>
-        </div>`;
-    container.prepend(section);
+        <div class="analysis-frame-area mt-4 flex-1 flex flex-col justify-center w-full max-w-3xl mx-auto">
+            ${review ? '<div class="analysis-mouths"><figure><h3>You</h3>' : ''}
+            <button type="button" data-tract aria-label="Play or pause analysis animation" class="block p-0 w-full max-w-[62vh] aspect-square shrink-0 mx-auto"></button>
+            ${review ? '<figcaption data-review-heard>Your audio-based estimate</figcaption></figure><figure><h3>Reference</h3><button type="button" data-reference-tract aria-label="Play or pause both synchronized animations"></button><figcaption data-review-target>Select a highlighted syllable</figcaption></figure><p data-review-moment>Click a marked word to compare here</p><p data-review-cue>Two mouths, one timeline. Choose which voice to hear.</p><p class="analysis-animation-legend">Glow = estimated contact. Dashed stream = narrow airflow.</p></div>' : ''}
+            <label class="analysis-frame-slider block mt-3 text-sm text-gray-700">${review ? 'Playback position' : 'Inspect frame'} <input type="range" min="0" step="1" value="0" class="block w-full mt-1"></label>
+            <output class="analysis-frame-output text-xs text-gray-600 mt-1"></output>
+        </div>
+        ${review ? '<p data-review-context class="analysis-context-text"></p><p data-review-status class="analysis-reference-status" role="status"></p>' : ''}`;
+    if (review) container.append(section);
+    else container.prepend(section);
     const renderer = new SvgArticulatoryRenderer(section.querySelector('[data-tract]'), {
         prefix: 'analysis-estimate',
         contactExaggeration: {
@@ -59,7 +66,7 @@ export function showAnalysisTrajectory(container, trajectory, blob, options = {}
         },
     });
     renderer.mount();
-    section.scrollIntoView?.({ behavior: 'smooth', block: 'start' });
+    (review ? container : section).scrollIntoView?.({ behavior: 'smooth', block: 'start' });
     const slider = section.querySelector('input');
     slider.max = String(frames.length - 1);
     const audio = section.querySelector('audio');
@@ -69,6 +76,7 @@ export function showAnalysisTrajectory(container, trajectory, blob, options = {}
     const exaggerationToggle = section.querySelector('[data-exaggeration-toggle]');
     const paritySweepBtn = section.querySelector('[data-parity-sweep]');
     const parityStatusEl = section.querySelector('[data-parity-status]');
+    let referenceReview = null;
     let currentBoundedIndex = 0;
 
     const updateExaggerationToggle = () => {
@@ -103,6 +111,15 @@ export function showAnalysisTrajectory(container, trajectory, blob, options = {}
         }
     };
     const url = blob ? URL.createObjectURL(blob) : null;
+    const tract = section.querySelector('[data-tract]');
+    tract.disabled = !url;
+    tract.onclick = () => {
+        if (audio.paused || audio.ended) {
+            void audio.play().catch((error) => console.warn('Analysis playback failed:', error));
+        } else {
+            audio.pause();
+        }
+    };
     if (url) {
         audio.src = url;
         const setSpeed = () => {
@@ -157,6 +174,7 @@ export function showAnalysisTrajectory(container, trajectory, blob, options = {}
             enabled: contactEnabled,
             showContactHighlight: contactEnabled,
         });
+        referenceReview?.renderer.setContactExaggeration(renderer.contactExaggeration);
         updateExaggerationToggle();
         displayTrace?.reset();
         render(currentBoundedIndex);
@@ -202,7 +220,7 @@ export function showAnalysisTrajectory(container, trajectory, blob, options = {}
     };
     window.addEventListener('speechguider:tabchange', onTabChange);
     slider.oninput = () => {
-        const index = Number(slider.value);
+        const index = Math.floor((referenceReview?.clampTime(Number(slider.value) / rate) ?? Number(slider.value) / rate) * rate);
         render(index);
         if (url) {
             try {
@@ -213,13 +231,23 @@ export function showAnalysisTrajectory(container, trajectory, blob, options = {}
         }
     };
     render(0);
+    if (review) {
+        referenceReview = new AnalysisReferencePlayer(section, audio, speed, {
+            targetText: options.targetText,
+            alignment: options.alignment,
+            contactExaggeration: renderer.contactExaggeration,
+            onTime: options.onTime,
+        });
+    }
 
     const dispose = () => {
+        referenceReview?.destroy();
         displayTrace?.stop();
         window.removeEventListener('speechguider:tabchange', onTabChange);
         cancelAnimationFrame(animation);
         audio.pause();
         audio.removeAttribute('src');
+        tract.onclick = null;
         if (url) URL.revokeObjectURL(url);
         renderer.destroy();
         section.remove();
@@ -228,10 +256,24 @@ export function showAnalysisTrajectory(container, trajectory, blob, options = {}
     dispose.getContactExaggeration = () => ({ ...renderer.contactExaggeration });
     dispose.getPlaybackRate = () => Number(speed.value) || 1;
     dispose.getDisplayTrace = () => displayTrace;
+    dispose.pause = () => {
+        referenceReview?.pauseReference();
+        audio.pause();
+        cancelAnimationFrame(animation);
+    };
     dispose.setContactExaggerationEnabled = setContactExaggerationEnabled;
     dispose.sweepExactCenters = sweepExactCenters;
+    dispose.playContext = (...args) => referenceReview?.playContext(...args);
+    dispose.getComparisonSnapshot = () => referenceReview ? {
+        audible_voice: referenceReview.voice,
+        reference_source: referenceReview.referenceData?.reference_source || null,
+        context_start: referenceReview.context?.start ?? null,
+        context_end: referenceReview.context?.end ?? null,
+        matched_landmarks: referenceReview.anchors?.length || 0,
+    } : null;
 
     dispose.seekTo = (startTime, endTime = null, label = '') => {
+        referenceReview?.clearContext();
         const safeStart = Math.max(0, Number(startTime) || 0);
         const frameIndex = Math.round(safeStart * rate);
         render(frameIndex);

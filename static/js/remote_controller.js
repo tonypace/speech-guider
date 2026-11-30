@@ -123,7 +123,10 @@ export class PresenterRemoteController {
         this._onMediaKey = (event) => this._handleMediaKey(event);
         this._onBlur = () => this._releaseHoldRecording();
         this._onTabChange = () => this._releaseHoldRecording();
-        this._onSettingsChange = () => { void this.syncNativeCapture(); };
+        this._onSettingsChange = () => {
+            this._releaseHoldRecording();
+            void this.syncNativeCapture();
+        };
 
         this.bindEvents();
         void this.syncNativeCapture();
@@ -352,7 +355,7 @@ export class PresenterRemoteController {
         const recorder = this._recorderForTab(this.holdRecordTab);
         this.holdRecordTab = null;
         this.holdRecordKey = null;
-        if (recorder?.isRecording) {
+        if (recorder?.isRecording || recorder?.isStartingRecording) {
             recorder.stopRecording?.();
         }
     }

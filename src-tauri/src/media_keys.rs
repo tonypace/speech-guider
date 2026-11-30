@@ -150,10 +150,7 @@ impl Default for ManagedMediaKeys {
 }
 
 #[tauri::command]
-pub fn get_media_key_status(
-    app: AppHandle,
-    state: State<'_, ManagedMediaKeys>,
-) -> MediaKeyStatus {
+pub fn get_media_key_status(app: AppHandle, state: State<'_, ManagedMediaKeys>) -> MediaKeyStatus {
     ensure_tap_if_needed(&app, &state.0);
     state.0.status()
 }
@@ -191,17 +188,22 @@ fn request_accessibility_prompt() {}
 #[cfg(not(target_os = "macos"))]
 pub fn ensure_tap_if_needed(_app: &AppHandle, _state: &Arc<MediaKeyState>) {}
 
+pub fn shutdown() {
+    #[cfg(target_os = "macos")]
+    macos::shutdown();
+}
+
 #[cfg(target_os = "macos")]
 mod macos {
     use super::{decode_nx_media_key, MediaKeyState};
     use std::{
+        cell::RefCell,
         ffi::{c_char, c_void},
         ptr,
         sync::{
             atomic::{AtomicPtr, Ordering},
             Arc,
         },
-        thread,
     };
     use tauri::{AppHandle, Manager};
 
@@ -247,9 +249,10 @@ mod macos {
             port: *mut c_void,
             order: isize,
         ) -> *mut c_void;
-        fn CFRunLoopGetCurrent() -> *mut c_void;
+        fn CFRunLoopGetMain() -> *mut c_void;
         fn CFRunLoopAddSource(rl: *mut c_void, source: *mut c_void, mode: *const c_void);
-        fn CFRunLoopRun();
+        fn CFRunLoopSourceInvalidate(source: *mut c_void);
+        fn CFMachPortInvalidate(port: *mut c_void);
     }
 
     #[link(name = "CoreGraphics", kind = "framework")]
@@ -281,6 +284,43 @@ mod macos {
         port: AtomicPtr<c_void>,
     }
 
+    struct InstalledTap {
+        port: *mut c_void,
+        source: *mut c_void,
+        context: Box<TapContext>,
+    }
+
+    impl Drop for InstalledTap {
+        fn drop(&mut self) {
+            // Stop callbacks before releasing their context, on the owning main thread.
+            unsafe {
+                CGEventTapEnable(self.port, false);
+                CFRunLoopSourceInvalidate(self.source);
+                CFMachPortInvalidate(self.port);
+                CFRelease(self.source);
+                CFRelease(self.port);
+            }
+            self.context
+                .state
+                .tap_active
+                .store(false, Ordering::Release);
+            self.context
+                .state
+                .tap_started
+                .store(false, Ordering::Release);
+        }
+    }
+
+    thread_local! {
+        static INSTALLED_TAP: RefCell<Option<InstalledTap>> = const { RefCell::new(None) };
+    }
+
+    pub fn shutdown() {
+        INSTALLED_TAP.with(|tap| {
+            tap.borrow_mut().take();
+        });
+    }
+
     pub fn is_accessibility_trusted() -> bool {
         unsafe { AXIsProcessTrusted() }
     }
@@ -305,6 +345,10 @@ mod macos {
     }
 
     unsafe fn decode_cg_system_event(event: *mut c_void) -> Option<(i16, isize)> {
+        // AppKit conversion can enter HIToolbox's main-queue-only Caps Lock handling.
+        if libc::pthread_main_np() == 0 || event.is_null() {
+            return None;
+        }
         let pool = objc_autoreleasePoolPush();
         let result = (|| {
             let cls = objc_getClass(c"NSEvent".as_ptr());
@@ -312,8 +356,11 @@ mod macos {
                 return None;
             }
             let sel_from_cg = sel_registerName(c"eventWithCGEvent:".as_ptr());
-            let msg_from_cg: unsafe extern "C" fn(*mut c_void, *mut c_void, *mut c_void) -> *mut c_void =
-                std::mem::transmute(objc_msgSend as *const ());
+            let msg_from_cg: unsafe extern "C" fn(
+                *mut c_void,
+                *mut c_void,
+                *mut c_void,
+            ) -> *mut c_void = std::mem::transmute(objc_msgSend as *const ());
             let ns_event = msg_from_cg(cls, sel_from_cg, event);
             if ns_event.is_null() {
                 return None;
@@ -369,7 +416,11 @@ mod macos {
             return event;
         }
 
-        let event_name = if media_event.pressed { "keydown" } else { "keyup" };
+        let event_name = if media_event.pressed {
+            "keydown"
+        } else {
+            "keyup"
+        };
         let key_json = serde_json::to_string(media_event.key).unwrap_or_default();
         let script = format!(
             "window.dispatchEvent(new CustomEvent('speechguider:mediakey', {{ detail: {{ key: {key_json}, type: '{event_name}', repeat: {} }} }}));",
@@ -398,18 +449,16 @@ mod macos {
             return;
         }
 
-        let (tx, rx) = std::sync::mpsc::sync_channel::<()>(1);
         let app_handle = app.clone();
         let state_arc = Arc::clone(state);
-        let spawn_result = thread::Builder::new()
-            .name("speech-guider-media-keys".into())
-            .spawn(move || {
-                let ctx = Box::new(TapContext {
+        let dispatch_result = app.run_on_main_thread(move || {
+            INSTALLED_TAP.with(|tap| {
+                let mut ctx = Box::new(TapContext {
                     app: app_handle,
                     state: Arc::clone(&state_arc),
                     port: AtomicPtr::new(ptr::null_mut()),
                 });
-                let ctx_ptr = Box::into_raw(ctx);
+                let ctx_ptr = ptr::from_mut(ctx.as_mut());
                 let mask: u64 = 1u64 << (NX_SYSDEFINED_EVENT_TYPE as u64);
                 let port = unsafe {
                     CGEventTapCreate(
@@ -423,10 +472,8 @@ mod macos {
                 };
                 if port.is_null() {
                     // Tap creation failed; allow future retry once permission is granted.
-                    unsafe { drop(Box::from_raw(ctx_ptr)) };
                     state_arc.tap_active.store(false, Ordering::Release);
                     state_arc.tap_started.store(false, Ordering::Release);
-                    let _ = tx.send(());
                     return;
                 }
                 unsafe {
@@ -434,30 +481,42 @@ mod macos {
                     let source = CFMachPortCreateRunLoopSource(ptr::null(), port, 0);
                     if source.is_null() {
                         CFRelease(port.cast::<c_void>());
-                        drop(Box::from_raw(ctx_ptr));
                         state_arc.tap_active.store(false, Ordering::Release);
                         state_arc.tap_started.store(false, Ordering::Release);
-                        let _ = tx.send(());
                         return;
                     }
-                    let run_loop = CFRunLoopGetCurrent();
-                    CFRunLoopAddSource(run_loop, source, kCFRunLoopCommonModes);
+                    // The callback runs on the source's run loop. NSEvent conversion must
+                    // share AppKit's main loop, including during menu/modal tracking.
+                    CFRunLoopAddSource(CFRunLoopGetMain(), source, kCFRunLoopCommonModes);
                     CGEventTapEnable(port, true);
                     state_arc.tap_active.store(true, Ordering::Release);
-                    let _ = tx.send(());
-                    CFRunLoopRun();
-                    CFRelease(source.cast::<c_void>());
-                    CFRelease(port.cast::<c_void>());
-                    drop(Box::from_raw(ctx_ptr));
+                    *tap.borrow_mut() = Some(InstalledTap {
+                        port,
+                        source,
+                        context: ctx,
+                    });
                 }
-                state_arc.tap_active.store(false, Ordering::Release);
-                state_arc.tap_started.store(false, Ordering::Release);
             });
+        });
 
-        if spawn_result.is_ok() {
-            let _ = rx.recv_timeout(std::time::Duration::from_millis(250));
-        } else {
+        if dispatch_result.is_err() {
             state.tap_started.store(false, Ordering::Release);
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn refuses_appkit_conversion_on_background_threads() {
+            std::thread::spawn(|| unsafe {
+                assert_eq!(libc::pthread_main_np(), 0);
+                // A non-null sentinel proves rejection happens before AppKit sees it.
+                assert_eq!(decode_cg_system_event(ptr::dangling_mut()), None);
+            })
+            .join()
+            .unwrap();
         }
     }
 }

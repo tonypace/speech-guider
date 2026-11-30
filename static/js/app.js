@@ -1,5 +1,4 @@
 import { SvgArticulatoryRenderer, DEFAULT_STATE } from './svg_articulatory_renderer.js';
-import { getSettings } from './microphone.js';
 import { initFeedbackExport } from './feedback_export.js';
 import './ipa_tooltips.js';
 import './recorder.js';
@@ -13,8 +12,7 @@ window.svgRightRenderer = null;
 function mountSvgRenderers() {
     const leftContainer = document.getElementById('svg-articulatory-left');
     const rightContainer = document.getElementById('svg-articulatory-right');
-    const contactEnabled = getSettings().contact_enabled !== false;
-    const contactExaggeration = { enabled: contactEnabled, showContactHighlight: contactEnabled };
+    const contactExaggeration = { enabled: false, showContactHighlight: false };
 
     if (leftContainer && !window.svgLeftRenderer) {
         window.svgLeftRenderer = new SvgArticulatoryRenderer(leftContainer, {
@@ -23,6 +21,7 @@ function mountSvgRenderers() {
             contactExaggeration,
         });
         window.svgLeftRenderer.mount();
+        leftContainer.addEventListener('click', () => togglePoseAnimation('left'));
     }
 
     if (rightContainer && !window.svgRightRenderer) {
@@ -32,6 +31,7 @@ function mountSvgRenderers() {
             contactExaggeration,
         });
         window.svgRightRenderer.mount();
+        rightContainer.addEventListener('click', () => togglePoseAnimation('right'));
     }
 }
 
@@ -95,6 +95,8 @@ window.addEventListener('speechguider:settingschange', ({ detail: { previous, ne
 });
 
 window.updateVocalTractDescriptions = function updateVocalTractDescriptions(incorrectHtml, correctHtml, animationJson, highlightJson) {
+    stopPoseAnimation('left');
+    stopPoseAnimation('right');
     document.getElementById('left-description')?.replaceChildren();
     const leftDesc = document.getElementById('left-description');
     const rightDesc = document.getElementById('right-description');
@@ -143,13 +145,15 @@ window.updateVocalTractDescriptions = function updateVocalTractDescriptions(inco
 
 const POSE_TRANSITION_MS = 450;
 const poseTransitionIds = { left: null, right: null };
+const pausedPoseStates = { left: null, right: null };
 
-function stopPoseAnimation(side) {
+function stopPoseAnimation(side, preservePose = false) {
     if (poseTransitionIds[side] !== null) {
         cancelAnimationFrame(poseTransitionIds[side]);
         poseTransitionIds[side] = null;
     }
     const renderer = side === 'left' ? window.svgLeftRenderer : window.svgRightRenderer;
+    pausedPoseStates[side] = preservePose && renderer ? { ...renderer.state } : null;
     renderer?.stopAnimation();
 }
 
@@ -158,14 +162,15 @@ function togglePoseAnimation(side) {
     if (!renderer) return;
 
     if (renderer.isRunning || poseTransitionIds[side] !== null) {
-        stopPoseAnimation(side);
+        stopPoseAnimation(side, true);
         return;
     }
 
     const targetState = (side === 'left' ? window.currentLeftState : window.currentRightState)
         || window.currentAnimationParams?.[side]
         || DEFAULT_STATE;
-    const fromState = { ...DEFAULT_STATE };
+    const fromState = pausedPoseStates[side] || { ...DEFAULT_STATE };
+    pausedPoseStates[side] = null;
     const keys = Object.keys(DEFAULT_STATE);
     const startMs = performance.now();
 

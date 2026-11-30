@@ -158,6 +158,7 @@ function createSvgMarkup(prefix) {
     return `
       <svg id="${prefix}-mouth-svg" width="100%" height="100%" class="border rounded bg-gray-50 w-full" viewBox="0 90 310 310">
         <defs>
+          <filter id="${prefix}-contact-glow" x="-150%" y="-150%" width="400%" height="400%"><feGaussianBlur stdDeviation="2" result="glow"/><feMerge><feMergeNode in="glow"/><feMergeNode in="SourceGraphic"/></feMerge></filter>
           <marker id="${prefix}-arrow" viewBox="0 0 10 10" refX="5" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
             <path d="M 0 0 L 10 5 L 0 10 z" fill="#ef4444"></path>
           </marker>
@@ -201,8 +202,10 @@ function createSvgMarkup(prefix) {
           <path id="${prefix}-lower-teeth" d="M 51 287 Q 55.5 295 60 290 C 56 281, 53 273, 50 265 C 48 271, 48.5 279, 51 287 Z" fill="#ffffff" stroke="#000000" stroke-width="1.5" stroke-linejoin="round"></path>
         </g>
         <path id="${prefix}-roof-track-debug" fill="none" stroke="#10b981" stroke-width="2" stroke-dasharray="4" opacity="0" pointer-events="none"></path>
-        <line id="${prefix}-normal-line" x1="0" y1="0" x2="0" y2="0" stroke="#ef4444" stroke-width="1.5" stroke-dasharray="4" marker-end="url(#${prefix}-arrow)"></line>
-        <circle id="${prefix}-anchor-point" cx="0" cy="0" r="3" fill="#3b82f6"></circle>
+        <line id="${prefix}-normal-line" x1="0" y1="0" x2="0" y2="0" stroke="#ef4444" stroke-width="1.5" stroke-dasharray="4" marker-end="url(#${prefix}-arrow)" opacity="0"></line>
+        <circle id="${prefix}-anchor-point" cx="0" cy="0" r="3" fill="#3b82f6" opacity="0"></circle>
+        <g id="${prefix}-contact-glows" pointer-events="none" fill="#ffbf00" stroke="#fff" stroke-width="1.2" filter="url(#${prefix}-contact-glow)"><circle id="${prefix}-tip-contact-glow" r="3.8" opacity="0"/><circle id="${prefix}-body-contact-glow" r="3.8" opacity="0"/><circle id="${prefix}-upper-lip-contact-glow" r="3.8" opacity="0"/></g>
+        <path id="${prefix}-constriction-airflow" d="" fill="none" stroke="#0284c7" stroke-width="2" stroke-dasharray="3 4" stroke-linecap="round" opacity="0" pointer-events="none"><title>Estimated constricted oral airflow; not lateral airflow or a measured contact</title></path>
         <g id="${prefix}-wind-icon" stroke="#0f172a" stroke-width="2.5" stroke-linecap="round" fill="none" opacity="0">
           <path d="M 8 -8 H -12 M 8 -8 C 10.2 -8 12 -9.8 12 -12 C 12 -14.2 10.2 -16 8 -16 C 5.8 -16 4 -14.2 4 -12" />
           <path d="M 12 0 H -16 M 12 0 C 14.2 0 16 1.8 16 4 C 16 6.2 14.2 8 12 8 C 9.8 8 8 6.2 8 4" />
@@ -292,6 +295,7 @@ export class SvgArticulatoryRenderer {
             'upper-face', 'nasal-floor', 'palate',
             'jaw-group', 'lower-face', 'tongue', 'tongue-trail-group', 'tip-contact-arc', 'body-contact-arc',
             'lip-contact-seal', 'upper-teeth', 'lower-teeth-group', 'lower-teeth',
+            'tip-contact-glow', 'body-contact-glow', 'upper-lip-contact-glow', 'constriction-airflow',
             'roof-track-debug', 'normal-line', 'anchor-point', 'wind-icon',
             'glottis-hole', 'vf-left', 'vf-right', 'voicing-pattern', 'voicing-line',
             'larynx-view',
@@ -902,6 +906,30 @@ export class SvgArticulatoryRenderer {
 
         const tip = this._getTonguePoint(ttcl, ttcd, 'tip', roofTrack);
         const body = this._getTonguePoint(tbcl, tbcd, 'body', roofTrack);
+        // Glow follows raw modeled closure, independently of exaggerated geometry.
+        for (const [name, closed, x, y] of [
+            ['tip-contact-glow', this._hasTongueSurfaceContact(s.tongue_tip_constriction_degree), tip.anchorX, tip.anchorY],
+            ['body-contact-glow', this._hasTongueSurfaceContact(s.tongue_body_constriction_degree), body.anchorX, body.anchorY],
+            ['upper-lip-contact-glow', this._isEffectiveLipClosure(s.lip_aperture * LIP_APERTURE_MAX), upperLipCornerX, 260],
+        ]) {
+            const point = this.$(name);
+            if (!point) continue;
+            if (closed) {
+                point.setAttribute('cx', String(x));
+                point.setAttribute('cy', String(y));
+            }
+            point.style.transition = closed ? 'none' : 'opacity 240ms ease-out';
+            point.setAttribute('opacity', closed ? '1' : '0');
+        }
+        const airJet = this.$('constriction-airflow');
+        if (airJet) {
+            const narrow = Math.min(s.tongue_tip_constriction_degree, s.tongue_body_constriction_degree);
+            const constricted = narrow > 0.03 && narrow < 0.3 && s.lip_aperture > 0.05 && s.velic_aperture < 0.5 && s.lateral_tongue_drop < 0.5;
+            const exitY = (260 + lowerLipStartY + la * 0.2) / 2;
+            const exitX = upperLipCornerX - 2;
+            airJet.setAttribute('d', `M ${exitX} ${exitY} Q ${exitX - 14} ${exitY - 4} ${exitX - 30} ${exitY - 8} M ${exitX} ${exitY + 3} H ${exitX - 34} M ${exitX} ${exitY + 6} Q ${exitX - 14} ${exitY + 10} ${exitX - 30} ${exitY + 14}`);
+            airJet.setAttribute('opacity', constricted ? '0.9' : '0');
+        }
         const frPt = transformJawPoint(74, 296, jawTy, jawDeg);
         const frX = frPt.x;
         const frY = frPt.y;
@@ -1173,6 +1201,7 @@ export class SvgArticulatoryRenderer {
     }
 
     _renderVoicing(timestamp) {
+        this.$('constriction-airflow')?.setAttribute('stroke-dashoffset', String(-(timestamp / 25) % 14));
         const line = this.$('voicing-line');
         const pattern = this.$('voicing-pattern');
         const intensity = 1 - this.state.glottal_aperture;

@@ -126,6 +126,44 @@ describe('PresenterRemoteController', () => {
         expect(analysisRec.stopRecording).toHaveBeenCalledTimes(2);
     });
 
+    it.each(['Tab', 'PageDown'])('keeps recording across short %s pulses in Toggle mode', (key) => {
+        window.__SPEECH_GUIDER_SETTINGS__.remote_bindings.record = key;
+        const recorder = {
+            isRecording: false,
+            startRecording: vi.fn(() => { recorder.isRecording = true; }),
+            stopRecording: vi.fn(() => { recorder.isRecording = false; }),
+        };
+        window.recorder = recorder;
+        const input = document.getElementById('target_text');
+        const pulse = () => {
+            const down = new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true });
+            input.dispatchEvent(down);
+            input.dispatchEvent(new KeyboardEvent('keyup', { key, bubbles: true }));
+            expect(down.defaultPrevented).toBe(true);
+        };
+        pulse();
+        expect(recorder.isRecording).toBe(true);
+        expect(recorder.stopRecording).not.toHaveBeenCalled();
+        pulse();
+        expect(recorder.isRecording).toBe(false);
+        expect(recorder.stopRecording).toHaveBeenCalledOnce();
+    });
+
+    it('cancels pending microphone permission when Hold is released', () => {
+        window.__SPEECH_GUIDER_SETTINGS__.remote_record_mode = 'hold';
+        const recorder = {
+            isStartingRecording: false,
+            startRecording: vi.fn(() => { recorder.isStartingRecording = true; }),
+            stopRecording: vi.fn(() => { recorder.isStartingRecording = false; }),
+        };
+        window.comparisonLab = recorder;
+        window.currentTab = 'comparison';
+        document.dispatchEvent(new KeyboardEvent('keydown', { key: 'PageDown' }));
+        document.dispatchEvent(new KeyboardEvent('keyup', { key: 'PageDown' }));
+        expect(recorder.stopRecording).toHaveBeenCalledOnce();
+        expect(recorder.isStartingRecording).toBe(false);
+    });
+
     it('steps playback speed with Volume Up / Volume Down via native media-key events', () => {
         const analysisSelect = document.querySelector('#feedback-container [data-playback] select');
         const changeSpy = vi.fn();

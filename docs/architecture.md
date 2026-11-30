@@ -31,6 +31,22 @@ Analysis, reference generation, and Prosody Lab share one process-local gate.
 Blocking stages run in worker threads; cancellation drains owned work before
 releasing the gate or deleting files. See [the progress API](progress-api.md).
 
+Analysis displays Speech Diff beside two mouths (You / Reference). Selecting a
+word or syllable stays in Analysis and plays from two preceding syllables through
+the next natural pause. The analyzed target text is retained with the result.
+`analysis_reference_player.js` requests the full reference once with optional
+alignment. The backend aligns the exact returned waveform, including prebaked
+speech, and caches up to sixteen waveform/text timing results. Reference timing
+failure preserves the audio and returns a readable warning.
+
+`analysis_timing.js` matches word indices/labels and syllable/phoneme landmarks on
+the reference's own clock. `audio_timewarp.js` applies waveform-similarity
+overlap-add ([Roelands & Verhelst, 1993](https://www.isca-archive.org/eurospeech_1993/roelands93_eurospeech.html))
+to a contextual slice, matching learner timing while retaining local pitch.
+Learner media owns the clock; both mouths follow it, and the user selects one
+audible voice. Replacement/disposal cancels pending loads, releases waveform URLs,
+and stops playback. Global duration scaling is not used for error alignment.
+
 `AudioContext` provides Praat audio and downsampled tensors for audio processing.
 Praat sample arrays use `[channel, sample]` axes. A mono channel must retain the
 whole sample axis, including when resampling.
@@ -43,6 +59,13 @@ settling, with experimental dental correction opt-in. Each clip resets its
 tracking/motion state. Model loading is lazy and cached. The adapter maps model tract variables into the
 canonical nine-field renderer state. Preserve field names, ordering, time units,
 and normalization from [the contract](articulatory-animation-api.md).
+
+Contact dots use unexaggerated model closures and fade after release. Tongue
+glows sit on the upper palate; the lip glow sits on the upper lip. The separate
+blue dashed stream marks estimated oral constriction and is distinct from the
+LAT indicator. These are model/geometry estimates, not measured contacts or
+validated identification of individual sibilants. Contact exaggeration defaults
+off independently of model enhancement.
 
 ## Reference comparison
 

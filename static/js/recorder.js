@@ -1,67 +1,73 @@
 import { showAnalysisTrajectory } from './analysis_trajectory.js';
 import { listen, releaseCapture } from './capture_resources.js';
 import { openAnalysisProgress } from './analysis_progress.js';
-import { convertAudioToWav, encodePcmWav, slicePcmWavBlob } from './audio_conversion.js';
+import { convertAudioToWav, encodePcmWav } from './audio_conversion.js';
 import { getSettings, microphoneError, openMicrophone } from './microphone.js';
 
 const DEFAULT_DIAGNOSTIC_PASSAGES = [
     {
+        id: 'quick_diagnostic',
+        title: 'Quick sound check (about 10 seconds)',
+        target_contrasts: ['/θ/', '/ð/', '/v/ vs /w/', '/r/ vs /l/', 'Word endings', 'ship / sheep, black / bed'],
+        text: 'This Thursday, Ruth will drive the red van past six wet desks. The sheep left the ship near a black bed.',
+    },
+    {
         id: 'full_diagnostic',
-        title: 'Full 6-Category Diagnostic',
+        title: 'Long sound check',
         target_contrasts: ['/θ/', '/ð/', '/v/ vs /w/', '/r/ vs /l/', 'Final clusters', '/ɪ/ vs /iː/, /æ/ vs /ɛ/'],
         text: 'Every Thursday morning, Ruth and Phil drive their silver van past the busy harbor. Phil loves fresh fruit, so he grabs six sweet peaches and three red apples at the market. A thick fog rolls over the water, making the paths wet and slick. Ruth checks her watch, smiles, and says, "They\'ll ship those crates before noon if we hurry." Then they bet a small bat can reach the big ship before the sheep cross.',
     },
     {
         id: 'dental_fricatives',
-        title: 'Dental Fricatives (/θ/ & /ð/)',
+        title: 'TH sounds: think / this',
         target_contrasts: ['/θ/ vs /s, f, t/', '/ð/ vs /d, z/'],
         text: 'Ruth thinks those three thick paths lead to the harbor, though they breathe better in the northern weather on Thursday.',
     },
     {
         id: 'labiodental_glide',
-        title: 'Labiodental vs. Glide (/v/ & /w/)',
+        title: 'V and W: vest / west',
         target_contrasts: ['/v/ vs /w/'],
         text: 'Phil drives a silver van over wet waves, while five visitors watch warm water swirl past the west harbor.',
     },
     {
         id: 'liquid_contrast',
-        title: 'Liquid Contrast (/r/ & /l/)',
+        title: 'R and L: right / light',
         target_contrasts: ['/r, ɹ̩/ vs /l, l̩/'],
         text: 'Right by the light, Ruth rolls red apples across fresh grass while Phil smiles and lifts a small silver glass.',
     },
     {
         id: 'final_clusters',
-        title: 'Final Consonants & Clusters',
+        title: 'Word endings: back / backs',
         target_contrasts: ['Coda stops', 'Final -ks / -ts / -st / -θs'],
         text: 'Phil grabs six crates, checks five desks and wet masks, and walks past the slick paths before work.',
     },
     {
         id: 'vowel_pairs',
-        title: 'Tense/Lax & Front Vowel Pairs',
+        title: 'Vowels: ship / sheep and bat / bet',
         target_contrasts: ['/ɪ/ vs /iː/', '/æ/ vs /ɛ/'],
         text: 'They bet a small bat can reach the big ship before the sheep cross; please sit in this seat and let the bad bed rest.',
     },
     {
         id: 'g2_block_a_codas',
-        title: 'R6 Drill A: Anchor Codas (/k, p, t/)',
+        title: 'Practice A: word endings /k, p, t/',
         target_contrasts: ['Coda /k, p, t/', 'walk /k/, work /k/, trip /p/'],
         text: 'I walk to work as it\'s only a short trip. He took a short cab ride back.',
     },
     {
         id: 'g2_block_b_dentals_sibilants',
-        title: 'R6 Drill B: Dentals, Sibilants & Blade',
+        title: 'Practice B: TH, S and SH',
         target_contrasts: ['/θ, ð/', '/s, ʃ/'],
         text: 'Think about this thing. She sees six thin trees.',
     },
     {
         id: 'g2_block_c_labiodentals',
-        title: 'R6 Drill C: Labiodentals & Bilabials',
+        title: 'Practice C: F, V and W',
         target_contrasts: ['/f, v/ vs /w/'],
         text: 'Five very warm vests.',
     },
     {
         id: 'g2_block_d_diphthongs_rhythm',
-        title: 'R6 Drill D: Diphthongs, Rhotics, Laterals & Rhythm',
+        title: 'Practice D: vowels, R, L and rhythm',
         target_contrasts: ['/r/ vs /l/', 'Diphthongs & rhythm'],
         text: 'Wait right here until the cold rain clears.',
     },
@@ -109,33 +115,22 @@ export function isExact16kMonoPcm16Wav(arrayBuffer) {
 
 const STATUS_BADGE_META = {
     needs_focus: {
-        label: 'Needs focus',
+        label: 'Try again',
         className: 'bg-rose-100 text-rose-800 border-rose-200',
     },
     watch: {
-        label: 'Watch',
+        label: 'Listen again',
         className: 'bg-amber-100 text-amber-800 border-amber-200',
     },
     clear: {
-        label: 'Clear',
+        label: 'No practice points',
         className: 'bg-emerald-100 text-emerald-800 border-emerald-200',
     },
     not_tested: {
-        label: 'Not in text',
+        label: 'Not checked',
         className: 'bg-gray-100 text-gray-600 border-gray-200',
     },
 };
-
-function jumpToComparisonLab(promptText) {
-    const sourceInput = document.getElementById('target_text');
-    const comparisonInput = document.getElementById('comparison-target-text');
-    const nextText = promptText || (sourceInput ? sourceInput.value : '');
-    if (comparisonInput && nextText && comparisonInput.value !== nextText) {
-        comparisonInput.value = nextText;
-        comparisonInput.dispatchEvent(new Event('input', { bubbles: true }));
-    }
-    window.switchTab?.('comparison');
-}
 
 /**
  * Intercom-style audio recorder with press-to-start / press-to-stop toggle support.
@@ -319,28 +314,78 @@ class IntercomRecorder {
         }
     }
 
+    usesHoldRecording() {
+        return getSettings().remote_record_mode === 'hold';
+    }
+
     bindEvents() {
         if (this.eventsBound || this.destroyed) return;
         this.eventsBound = true;
         listen(this, window, 'beforeunload', () => this.destroy());
 
-        // F5 toggle listener (disabled in Tauri mode - Tauri uses Tab instead)
+        let heldKey = null;
+        let heldPointer = false;
+        const releaseHold = () => {
+            if (!heldKey && !heldPointer) return;
+            heldKey = null;
+            heldPointer = false;
+            this.stopRecording();
+        };
+        listen(this, window, 'blur', releaseHold);
+        listen(this, window, 'speechguider:settingschange', (event) => {
+            if (event.detail.previous.remote_record_mode !== event.detail.next.remote_record_mode) {
+                releaseHold();
+                const label = this.recordBtn?.querySelector('.btn-text');
+                if (label && !this.isRecording) label.textContent = this.usesHoldRecording() ? 'Hold to Record' : 'Press to Record';
+            }
+        });
+        listen(this, window, 'speechguider:tabchange', (event) => {
+            if (event.detail !== 'analysis') releaseHold();
+        });
+        listen(this, window, 'keyup', (event) => {
+            if (event.key === heldKey) releaseHold();
+        });
+
+        // F5 remains available in browsers without the desktop shortcut bridge.
         if (!window.__SPEECH_GUIDER_TAURI__ && !window.__TAURI__) {
             listen(this, document, 'keydown', (e) => {
                 if (e.key === 'F5' && window.currentTab === 'analysis' && !e.repeat) {
                     e.preventDefault();
-                    this.toggleRecording();
+                    if (this.usesHoldRecording()) {
+                        heldKey = e.key;
+                        this.startRecording();
+                    } else {
+                        this.toggleRecording();
+                    }
                 }
             });
         }
 
-        // Click / Space / Enter press-to-start / press-to-stop toggle on record button
         if (this.recordBtn) {
-            listen(this, this.recordBtn, 'click', () => this.toggleRecording());
+            listen(this, this.recordBtn, 'click', () => {
+                if (!this.usesHoldRecording()) this.toggleRecording();
+            });
+            listen(this, this.recordBtn, 'pointerdown', (e) => {
+                if (e.button !== 0 || !this.usesHoldRecording()) return;
+                e.preventDefault();
+                heldPointer = true;
+                this.startRecording();
+            });
+            listen(this, window, 'pointerup', () => {
+                if (heldPointer) releaseHold();
+            });
+            listen(this, window, 'pointercancel', () => {
+                if (heldPointer) releaseHold();
+            });
             listen(this, this.recordBtn, 'keydown', (e) => {
                 if ((e.key === ' ' || e.key === 'Enter') && !e.repeat) {
                     e.preventDefault();
-                    this.toggleRecording();
+                    if (this.usesHoldRecording()) {
+                        heldKey = e.key;
+                        this.startRecording();
+                    } else {
+                        this.toggleRecording();
+                    }
                 }
             });
         }
@@ -359,6 +404,8 @@ class IntercomRecorder {
                 this.audioInput.click();
             });
         }
+        const recordNew = document.getElementById('analysis-record-new');
+        if (recordNew) listen(this, recordNew, 'click', () => this.toggleRecording());
     }
 
     async init() {
@@ -566,8 +613,9 @@ class IntercomRecorder {
     startRecording() {
         if (this.destroyed || this.isStartingRecording || this.isRecording || !this.mediaRecorder) return;
 
-        this.disposeTrajectory?.();
-        this.disposeTrajectory = null;
+        this.disposeTrajectory?.pause?.();
+        const inputPanel = document.getElementById('analysis-input-panel');
+        if (inputPanel) inputPanel.open = true;
         this._clearServerParityTrace();
         this.isRecording = true;
         this.audioChunks = [];
@@ -576,7 +624,7 @@ class IntercomRecorder {
         if (this.recordBtn) {
             this.recordBtn.classList.add('recording');
             const btnText = this.recordBtn.querySelector('.btn-text');
-            if (btnText) btnText.textContent = 'Stop Recording';
+            if (btnText) btnText.textContent = this.usesHoldRecording() ? 'Release to Stop' : 'Stop Recording';
         }
 
         this.timerInterval = setInterval(() => {
@@ -611,7 +659,7 @@ class IntercomRecorder {
         if (this.recordBtn) {
             this.recordBtn.classList.remove('recording');
             const btnText = this.recordBtn.querySelector('.btn-text');
-            if (btnText) btnText.textContent = 'Press to Record';
+            if (btnText) btnText.textContent = this.usesHoldRecording() ? 'Hold to Record' : 'Press to Record';
         }
 
         if (this.animationId) {
@@ -708,6 +756,7 @@ class IntercomRecorder {
             return;
         }
         this.clearAlert();
+        this.disposeTrajectory?.pause?.();
 
         const captureParity = Boolean(getSettings().parity_trace_enabled);
         const formData = new FormData();
@@ -795,32 +844,17 @@ class IntercomRecorder {
         return encodePcmWav(buffer, length);
     }
 
-    async openSyllableInComparisonLab(targetLabel, startTime, endTime) {
-        const traj = this.lastAnalysisResult?.ssl_trajectory;
-        const rate = traj?.frame_rate || 50;
-        const frames = traj?.frames || [];
-        const padStart = Math.max(0, Number(startTime) - 0.08);
-        const padEnd = Math.max(padStart + 0.08, Number(endTime) + 0.08);
-        const startFrame = Math.max(0, Math.floor(padStart * rate));
-        const endFrame = Math.min(frames.length, Math.ceil(padEnd * rate) + 1);
-        const slicedFrames = frames.slice(startFrame, endFrame);
-
-        let slicedWav = null;
-        if (this.lastAudioBlob) {
-            try {
-                slicedWav = await slicePcmWavBlob(this.lastAudioBlob, padStart, padEnd);
-            } catch (err) {
-                console.warn('Failed to slice student WAV, falling back to full audio:', err);
-                slicedWav = this.lastAudioBlob;
-            }
+    async reviewSyllable(targetLabel, startTime, endTime) {
+        const error = (this.lastAnalysisResult?.errors || []).find(item =>
+            item.start_time >= startTime - 0.02 && item.start_time < endTime,
+        );
+        if (!this.disposeTrajectory?.playContext) {
+            this.showAlert('Animation comparison is unavailable for this recording.');
+            return;
         }
-
-        window.switchTab?.('comparison');
-        if (window.comparisonLab?.loadStudentSliceAndReference) {
-            await window.comparisonLab.loadStudentSliceAndReference(targetLabel, slicedFrames, slicedWav);
-        } else {
-            jumpToComparisonLab(targetLabel);
-        }
+        await this.disposeTrajectory.playContext(
+            error?.start_time ?? startTime, error?.end_time ?? endTime, targetLabel, error,
+        );
     }
 
     _buildSyllableDiffSection(alignment, errors = []) {
@@ -828,13 +862,13 @@ class IntercomRecorder {
 
         const card = document.createElement('div');
         card.id = 'syllable-diff-card';
-        card.className = 'bg-white rounded-lg shadow-md p-6 mb-6';
+        card.className = 'analysis-speech-diff';
 
         const header = document.createElement('div');
         header.className = 'flex flex-wrap items-baseline justify-between gap-2 mb-3';
         const title = document.createElement('h3');
         title.className = 'text-lg font-semibold text-gray-800';
-        title.textContent = 'Speech Diff (Click any red/yellow syllable to compare)';
+        title.textContent = 'Speech Diff';
         const legend = document.createElement('div');
         legend.className = 'flex flex-wrap items-center gap-2 text-xs text-gray-600';
         legend.innerHTML = `
@@ -871,12 +905,23 @@ class IntercomRecorder {
                 }];
 
             const wordGroup = document.createElement('div');
-            wordGroup.className = 'inline-flex items-center rounded-md border border-gray-200 bg-white overflow-hidden shadow-sm';
+            wordGroup.className = 'analysis-diff-word-group';
 
-            const wordLabel = document.createElement('span');
-            wordLabel.className = 'px-2 py-1 text-sm font-medium text-gray-800 border-r border-gray-100';
+            const wordLabel = document.createElement('button');
+            wordLabel.type = 'button';
+            wordLabel.className = 'analysis-diff-word';
             wordLabel.textContent = wordObj.word;
+            const primary = syls.find(syl => ['red', 'yellow'].includes(syl.severity)) || syls[0];
+            wordLabel.dataset.severity = primary.severity || 'clear';
+            wordLabel.dataset.syllableStart = wordObj.start_time;
+            wordLabel.dataset.syllableEnd = wordObj.end_time;
+            wordLabel.addEventListener('click', () => {
+                void this.reviewSyllable(wordObj.word, primary.start_time, primary.end_time);
+            });
             wordGroup.appendChild(wordLabel);
+            const syllableGroup = document.createElement('div');
+            syllableGroup.className = 'analysis-diff-syllables';
+            wordGroup.appendChild(syllableGroup);
 
             syls.forEach((syl) => {
                 const targetStr = (syl.phonemes_target || []).join('');
@@ -894,12 +939,13 @@ class IntercomRecorder {
                 const btn = document.createElement('button');
                 btn.type = 'button';
                 btn.className = cls;
+                btn.dataset.syllableStart = syl.start_time;
+                btn.dataset.syllableEnd = syl.end_time;
                 btn.textContent = `/${targetStr}/`;
                 btn.title = sev === 'clear'
                     ? `/${targetStr}/ (${Number(syl.start_time).toFixed(2)}s)`
-                    : `Expected /${targetStr}/ · heard closer to /${predStr}/ — click to compare in Comparison Lab`;
+                    : `Expected /${targetStr}/ · heard closer to /${predStr}/ — click to compare here`;
                 btn.addEventListener('click', () => {
-                    this.disposeTrajectory?.seekTo?.(syl.start_time, syl.end_time, wordObj.word);
                     const matchingErrIndex = errors.findIndex(
                         (err) => err.word_context === wordObj.word
                             && Number(err.start_time) >= Number(syl.start_time) - 0.02
@@ -908,11 +954,9 @@ class IntercomRecorder {
                     if (matchingErrIndex !== -1) {
                         window.selectError?.(matchingErrIndex);
                     }
-                    if (sev === 'red' || sev === 'yellow') {
-                        void this.openSyllableInComparisonLab(wordObj.word, syl.start_time, syl.end_time);
-                    }
+                    void this.reviewSyllable(wordObj.word, syl.start_time, syl.end_time);
                 });
-                wordGroup.appendChild(btn);
+                syllableGroup.appendChild(btn);
             });
 
             flow.appendChild(wordGroup);
@@ -932,7 +976,7 @@ class IntercomRecorder {
 
         const title = document.createElement('h3');
         title.className = 'text-base font-semibold text-amber-950 mb-2';
-        title.textContent = 'Detected Weaknesses & Focused Practice';
+        title.textContent = 'Sounds to practise';
         card.appendChild(title);
 
         const list = document.createElement('ul');
@@ -955,7 +999,7 @@ class IntercomRecorder {
                 compareBtn.className = 'rounded border border-blue-300 bg-blue-50 px-2.5 py-1 text-xs font-medium text-blue-700 hover:bg-blue-100 transition';
                 compareBtn.textContent = `Compare "${item.sample_word.word}" →`;
                 compareBtn.addEventListener('click', () => {
-                    void this.openSyllableInComparisonLab(
+                    void this.reviewSyllable(
                         item.sample_word.comparison_prompt || item.sample_word.word,
                         item.sample_word.start_time,
                         item.sample_word.end_time,
@@ -967,7 +1011,7 @@ class IntercomRecorder {
             const drillBtn = document.createElement('button');
             drillBtn.type = 'button';
             drillBtn.className = 'rounded bg-amber-600 px-2.5 py-1 text-xs font-medium text-white hover:bg-amber-700 transition';
-            drillBtn.textContent = 'Practice focused drill →';
+            drillBtn.textContent = 'Try a practice sentence →';
             drillBtn.addEventListener('click', () => {
                 this.selectDiagnosticPassage?.(item.drill_passage_id, { clearResults: true });
             });
@@ -993,10 +1037,10 @@ class IntercomRecorder {
         header.className = 'flex flex-wrap items-baseline justify-between gap-2 mb-4';
         const title = document.createElement('h3');
         title.className = 'text-lg font-semibold text-gray-800';
-        title.textContent = 'Pronunciation Weakness Summary (6 Categories)';
+        title.textContent = 'Your sound check';
         const badgeCount = document.createElement('span');
         badgeCount.className = 'text-xs text-gray-500';
-        badgeCount.textContent = `${diagnostics.flagged_count || 0} word cue(s) highlighted`;
+        badgeCount.textContent = `${diagnostics.flagged_count || 0} sound(s) to listen to again`;
         header.append(title, badgeCount);
         wrapper.appendChild(header);
 
@@ -1031,6 +1075,12 @@ class IntercomRecorder {
             summaryEl.textContent = cat.summary;
 
             top.append(cardHeader, contrastEl, summaryEl);
+            if (cat.description) {
+                const tip = document.createElement('p');
+                tip.className = 'text-sm text-gray-700 mb-3';
+                tip.textContent = cat.description;
+                top.appendChild(tip);
+            }
             card.appendChild(top);
 
             if (Array.isArray(cat.flagged_words) && cat.flagged_words.length > 0) {
@@ -1045,7 +1095,7 @@ class IntercomRecorder {
                     seekBtn.type = 'button';
                     seekBtn.className = 'px-2 py-1 font-medium text-gray-800 hover:bg-amber-50 transition';
                     seekBtn.textContent = `${item.word} (/${item.target_phoneme}/)`;
-                    seekBtn.title = item.evidence_summary || '';
+                    seekBtn.title = item.student_feedback || 'Listen to this word again.';
                     seekBtn.addEventListener('click', () => {
                         this.disposeTrajectory?.seekTo?.(item.start_time, item.end_time, item.word);
                         if (Number.isInteger(item.error_index)) {
@@ -1057,9 +1107,9 @@ class IntercomRecorder {
                     compareBtn.type = 'button';
                     compareBtn.className = 'px-1.5 py-1 border-l border-amber-200 text-blue-600 hover:bg-blue-50 font-medium transition';
                     compareBtn.textContent = 'Compare →';
-                    compareBtn.title = `Compare your "${item.word}" slice in Comparison Lab`;
+                    compareBtn.title = `Compare your "${item.word}" with the reference here`;
                     compareBtn.addEventListener('click', () => {
-                        void this.openSyllableInComparisonLab(
+                        void this.reviewSyllable(
                             item.comparison_prompt || item.word,
                             item.start_time,
                             item.end_time,
@@ -1089,6 +1139,10 @@ class IntercomRecorder {
     }
 
     displayResults(result, blob = null) {
+        if (!result.success && result.status !== 'partial') {
+            this.showAlert(result.error || 'Analysis failed');
+            return;
+        }
         this.disposeTrajectory?.();
         this.disposeTrajectory = null;
         this.lastAudioBlob = blob;
@@ -1103,21 +1157,15 @@ class IntercomRecorder {
                         <div class="prose max-w-none">
                             ${result.feedback}
                         </div>
-                        <div class="mt-4 pt-3 border-t border-gray-100">
-                            <button type="button" id="analysis-compare-cta" class="inline-flex items-center rounded-md bg-blue-600 px-4 py-2 text-sm font-medium text-white hover:bg-blue-700 transition">
-                                Compare with Reference in Comparison Lab →
-                            </button>
-                        </div>
                     </div>
                 `;
-                const compareBtn = feedbackContainer.querySelector('#analysis-compare-cta');
-                if (compareBtn) {
-                    compareBtn.addEventListener('click', () => jumpToComparisonLab());
-                }
-
                 const diffEl = this._buildSyllableDiffSection(result.alignment, result.errors || []);
                 if (diffEl) {
-                    feedbackContainer.appendChild(diffEl);
+                    const workspace = document.createElement('div');
+                    workspace.id = 'analysis-review';
+                    workspace.className = 'analysis-review';
+                    workspace.appendChild(diffEl);
+                    feedbackContainer.prepend(workspace);
                 }
 
                 const weaknessEl = this._buildWeaknessSummarySection(result.pronunciation_diagnostics);
@@ -1151,12 +1199,22 @@ class IntercomRecorder {
         const modelVersion = result.integration_meta?.model_version || 'r4';
         const parityStreamId = result.parity_stream_id || null;
         const parityCaptureEnabled = Boolean(getSettings().parity_trace_enabled && parityStreamId);
-        this.disposeTrajectory = showAnalysisTrajectory(feedbackContainer, result.ssl_trajectory, blob, {
+        const workspace = document.getElementById('analysis-review');
+        this.disposeTrajectory = showAnalysisTrajectory(workspace || feedbackContainer, result.ssl_trajectory, blob, {
+            review: Boolean(workspace),
+            targetText: result.target_text || this.targetTextInput?.value || '',
+            alignment: result.alignment,
+            onTime: (time) => workspace?.querySelectorAll('[data-syllable-start]').forEach(node => {
+                node.classList.toggle('analysis-now', time >= Number(node.dataset.syllableStart) && time < Number(node.dataset.syllableEnd));
+            }),
             modelVersion,
             parityStreamId,
             parityCaptureEnabled,
         });
 
+        const inputPanel = document.getElementById('analysis-input-panel');
+        if (inputPanel && workspace) inputPanel.open = false;
+        document.getElementById('analysis-record-new')?.classList.toggle('hidden', !workspace);
         const artSection = document.getElementById('articulatory-section');
         if (Array.isArray(result.errors) && result.errors.length > 0) {
             if (artSection) {
@@ -1174,10 +1232,9 @@ class IntercomRecorder {
 
     getTelemetrySnapshot() {
         const res = this.lastAnalysisResult || null;
-        const contactEnabled = getSettings().contact_enabled !== false;
         const contactExaggeration = this.disposeTrajectory?.getContactExaggeration?.() || {
-            enabled: contactEnabled,
-            showContactHighlight: contactEnabled,
+            enabled: false,
+            showContactHighlight: false,
         };
         const playbackRate = this.disposeTrajectory?.getPlaybackRate?.() || 1.0;
         const displayTrace = this.disposeTrajectory?.getDisplayTrace?.() || null;
@@ -1192,7 +1249,7 @@ class IntercomRecorder {
                 displayMeta: {
                     playback_rate: playbackRate,
                     contact_exaggeration: contactExaggeration,
-                    reference_source: null,
+                    reference_source: this.disposeTrajectory?.getComparisonSnapshot?.()?.reference_source || null,
                 },
             });
         }
@@ -1200,6 +1257,7 @@ class IntercomRecorder {
             prompt_id: this.passageSelect?.value || 'custom',
             contact_exaggeration: contactExaggeration,
             playback_rate: playbackRate,
+            comparison: this.disposeTrajectory?.getComparisonSnapshot?.() || null,
             audio_quality: res?.audio_quality || null,
             parityStreams,
             parityUnavailableReason: res?.parity_trace_unavailable_reason || null,

@@ -84,6 +84,7 @@ impl Backend {
             .open(log_path)?;
         let mut command = Command::new(executable);
         command
+            .env("SPEECH_GUIDER_VERSION", env!("CARGO_PKG_VERSION"))
             .arg("--ready-file")
             .arg(ready.file())
             .arg("--parent-pid")
