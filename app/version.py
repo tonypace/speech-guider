@@ -1,3 +1,3 @@
 """Application version, synchronized by scripts/bump_version.cjs."""
 
-APP_VERSION = "1.0.2"
+APP_VERSION = "1.0.3"

@@ -164,6 +164,7 @@ class IntercomRecorder {
         this.lastAudioBlob = null;
         this.lastAnalysisResult = null;
         this._refAudioUrl = null;
+        this.referencePlaybackRequestId = 0;
 
         this.initElements();
         this.bindEvents();
@@ -264,14 +265,10 @@ class IntercomRecorder {
     initReferencePlayback() {
         if (!this.playRefBtn || !this.refAudioEl) return;
 
-        const stopRef = () => {
-            this.refAudioEl.pause();
-            this.refAudioEl.currentTime = 0;
-            this.playRefBtn.textContent = '▶ Play Reference';
-            this.playRefBtn.disabled = false;
-        };
+        const stopRef = () => this.stopReferencePlayback();
 
         listen(this, this.refAudioEl, 'ended', stopRef);
+        if (this.targetTextInput) listen(this, this.targetTextInput, 'input', stopRef);
         listen(this, window, 'speechguider:tabchange', (event) => {
             if (event.detail !== 'analysis') stopRef();
         });
@@ -283,6 +280,8 @@ class IntercomRecorder {
             }
             const text = this.targetTextInput?.value?.trim() || '';
             if (!text) return;
+            this.disposeTrajectory?.pause?.();
+            const requestId = ++this.referencePlaybackRequestId;
             this.playRefBtn.disabled = true;
             this.playRefBtn.textContent = 'Loading…';
             try {
@@ -293,17 +292,32 @@ class IntercomRecorder {
                 });
                 if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
                 const data = await resp.json();
+                if (this.destroyed || requestId !== this.referencePlaybackRequestId) return;
                 const mime = data.audio_format === 'wav' ? 'audio/wav' : 'audio/ogg';
                 this.refAudioEl.src = `data:${mime};base64,${data.audio_base64}`;
                 this.playRefBtn.textContent = '■ Stop Reference';
                 this.playRefBtn.disabled = false;
                 await this.refAudioEl.play();
             } catch (err) {
+                if (this.destroyed || requestId !== this.referencePlaybackRequestId) return;
                 console.error('Reference playback failed:', err);
                 stopRef();
                 this.showAlert('Reference playback unavailable for this text.');
             }
         });
+    }
+
+    stopReferencePlayback() {
+        this.referencePlaybackRequestId++;
+        if (this.refAudioEl) {
+            this.refAudioEl.pause();
+            try { this.refAudioEl.currentTime = 0; }
+            catch { /* WebKit may not have audio metadata yet. */ }
+        }
+        if (this.playRefBtn) {
+            this.playRefBtn.textContent = '▶ Play Reference';
+            this.playRefBtn.disabled = false;
+        }
     }
 
     toggleRecording() {
@@ -405,7 +419,20 @@ class IntercomRecorder {
             });
         }
         const recordNew = document.getElementById('analysis-record-new');
-        if (recordNew) listen(this, recordNew, 'click', () => this.toggleRecording());
+        if (recordNew) listen(this, recordNew, 'click', () => this.prepareNewTake());
+    }
+
+    prepareNewTake() {
+        this.disposeTrajectory?.resetPlayback?.();
+        this.stopReferencePlayback();
+        window.svgLeftRenderer?.stopAnimation();
+        window.svgRightRenderer?.stopAnimation();
+        const panel = document.getElementById('analysis-input-panel');
+        if (panel) {
+            panel.open = true;
+            panel.scrollIntoView?.({ behavior: 'smooth', block: 'start' });
+        }
+        this.recordBtn?.focus({ preventScroll: true });
     }
 
     async init() {
@@ -494,6 +521,7 @@ class IntercomRecorder {
         this.disposeTrajectory = null;
         if (this.destroyed) return;
         this.destroyed = true;
+        this.stopReferencePlayback();
         this.permissionRequestId += 1;
         this.isStartingRecording = false;
         this.cancelOnStop = true;
@@ -614,6 +642,7 @@ class IntercomRecorder {
         if (this.destroyed || this.isStartingRecording || this.isRecording || !this.mediaRecorder) return;
 
         this.disposeTrajectory?.pause?.();
+        this.stopReferencePlayback();
         const inputPanel = document.getElementById('analysis-input-panel');
         if (inputPanel) inputPanel.open = true;
         this._clearServerParityTrace();
@@ -757,6 +786,7 @@ class IntercomRecorder {
         }
         this.clearAlert();
         this.disposeTrajectory?.pause?.();
+        this.stopReferencePlayback();
 
         const captureParity = true;
         const formData = new FormData();
@@ -845,6 +875,9 @@ class IntercomRecorder {
     }
 
     async reviewSyllable(targetLabel, startTime, endTime) {
+        this.stopReferencePlayback();
+        window.svgLeftRenderer?.stopAnimation();
+        window.svgRightRenderer?.stopAnimation();
         const error = (this.lastAnalysisResult?.errors || []).find(item =>
             item.start_time >= startTime - 0.02 && item.start_time < endTime,
         );
@@ -869,6 +902,11 @@ class IntercomRecorder {
         const title = document.createElement('h3');
         title.className = 'text-lg font-semibold text-gray-800';
         title.textContent = 'Speech Diff';
+        const report = document.createElement('button');
+        report.type = 'button';
+        report.dataset.devExportTab = 'analysis';
+        report.className = 'analysis-report-button';
+        report.textContent = 'Send to Developer…';
         const legend = document.createElement('div');
         legend.className = 'flex flex-wrap items-center gap-2 text-xs text-gray-600';
         legend.innerHTML = `
@@ -876,7 +914,7 @@ class IntercomRecorder {
             <span class="inline-flex items-center gap-1"><span class="inline-block w-2.5 h-2.5 rounded-full bg-amber-400"></span> Borderline</span>
             <span class="inline-flex items-center gap-1"><span class="inline-block w-2.5 h-2.5 rounded-full bg-gray-300"></span> Clear / Not reached</span>
         `;
-        header.append(title, legend);
+        header.append(title, report, legend);
         card.appendChild(header);
 
         const flow = document.createElement('div');
@@ -1214,6 +1252,7 @@ class IntercomRecorder {
 
         const inputPanel = document.getElementById('analysis-input-panel');
         if (inputPanel && workspace) inputPanel.open = false;
+        document.getElementById('analysis-dev-export')?.classList.toggle('hidden', Boolean(workspace));
         document.getElementById('analysis-record-new')?.classList.toggle('hidden', !workspace);
         const artSection = document.getElementById('articulatory-section');
         if (Array.isArray(result.errors) && result.errors.length > 0) {
@@ -1228,6 +1267,12 @@ class IntercomRecorder {
             window.svgLeftRenderer?.stopAnimation();
             window.svgRightRenderer?.stopAnimation();
         }
+        // Scroll after the recording panel collapses and all report sections mount.
+        requestAnimationFrame(() => {
+            if (this.lastAnalysisResult === result && (!workspace || !inputPanel?.open)) {
+                (workspace || feedbackContainer)?.scrollIntoView?.({ behavior: 'smooth', block: 'start' });
+            }
+        });
     }
 
     getTelemetrySnapshot() {

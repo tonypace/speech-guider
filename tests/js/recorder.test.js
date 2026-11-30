@@ -58,6 +58,43 @@ describe('IntercomRecorder', () => {
         vi.useRealTimers();
     });
 
+    it('opens recording controls and resets playback without starting a new recording', () => {
+        document.body.insertAdjacentHTML('beforeend', '<details id="analysis-input-panel"><summary>Record</summary></details>');
+        const reset = vi.fn();
+        const dispose = vi.fn();
+        dispose.resetPlayback = reset;
+        recorder.disposeTrajectory = dispose;
+        const start = vi.spyOn(recorder, 'startRecording');
+        recorder.prepareNewTake();
+        expect(document.getElementById('analysis-input-panel').open).toBe(true);
+        expect(reset).toHaveBeenCalledOnce();
+        expect(start).not.toHaveBeenCalled();
+        expect(recorder.isRecording).toBe(false);
+        expect(document.activeElement).toBe(recorder.recordBtn);
+    });
+
+    it('discards a late Play Reference response after selecting an inline error', async () => {
+        document.body.insertAdjacentHTML('beforeend', '<button id="play-reference-btn">Play reference</button><audio id="analysis-reference-audio"></audio>');
+        recorder.playRefBtn = document.getElementById('play-reference-btn');
+        recorder.refAudioEl = document.getElementById('analysis-reference-audio');
+        const play = vi.spyOn(recorder.refAudioEl, 'play').mockResolvedValue();
+        vi.spyOn(recorder.refAudioEl, 'pause').mockImplementation(() => {});
+        let release;
+        vi.spyOn(globalThis, 'fetch').mockImplementation(() => new Promise(resolve => { release = resolve; }));
+        recorder.initReferencePlayback();
+        recorder.playRefBtn.click();
+        const dispose = vi.fn();
+        dispose.playContext = vi.fn().mockResolvedValue();
+        recorder.disposeTrajectory = dispose;
+        await recorder.reviewSyllable('work', 1, 1.2);
+        release({ ok: true, json: async () => ({ audio_format: 'wav', audio_base64: 'AA==' }) });
+        await new Promise(resolve => setTimeout(resolve, 0));
+        expect(play).not.toHaveBeenCalled();
+        expect(recorder.refAudioEl.getAttribute('src')).toBeNull();
+        expect(dispose.playContext).toHaveBeenCalledOnce();
+        expect(recorder.playRefBtn.disabled).toBe(false);
+    });
+
     describe('Constructor', () => {
         it('should initialize with null mediaRecorder', () => {
             expect(recorder.mediaRecorder).toBeNull();

@@ -43,9 +43,26 @@ failure preserves the audio and returns a readable warning.
 the reference's own clock. `audio_timewarp.js` applies waveform-similarity
 overlap-add ([Roelands & Verhelst, 1993](https://www.isca-archive.org/eurospeech_1993/roelands93_eurospeech.html))
 to a contextual slice, matching learner timing while retaining local pitch.
-Learner media owns the clock; both mouths follow it, and the user selects one
-audible voice. Replacement/disposal cancels pending loads, releases waveform URLs,
-and stops playback. Global duration scaling is not used for error alignment.
+The contextual recording and stretched reference are cached as the two channels
+of one PCM WAV. A single HTML media clock drives both cached animation frame
+arrays; a Web Audio splitter/gain pair selects You, Reference, or Animation only.
+HTML media speed retains pitch for both channels. The full reference and decoded
+recording are reused; up to twelve prepared contextual pairs are retained.
+Playback waits for playable/seek-complete media, and the animation loop starts on
+`playing`, never on a play request. Waiting/pausing stops that loop; there is no
+second comparison audio element to drift, seek repeatedly, or replay independently.
+Pending standalone Play Reference requests are invalidated when switching to inline
+review, recording, a new target/tab, or replacement analysis; their late responses
+cannot start overlapping audio.
+
+Selecting Animation only without an error prepares the whole reached recording.
+Record new take expands the recording area and resets playback without starting
+capture. Results scroll to Speech Diff after layout settles; the report button
+sits beside its heading. Timed error-list and presenter navigation use this same
+inline player; the legacy silent phoneme illustration remains a fallback for
+reports without an aligned trajectory. Replacement/disposal cancels pending work,
+releases cached waveform URLs, and closes the owned audio context. Global duration
+scaling is not used for error alignment.
 
 `AudioContext` provides Praat audio and downsampled tensors for audio processing.
 Praat sample arrays use `[channel, sample]` axes. A mono channel must retain the

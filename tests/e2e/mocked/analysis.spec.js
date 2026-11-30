@@ -11,7 +11,7 @@ const { test, expect } = require('@playwright/test');
 const { openHome, expectSvgHealthy } = require('../helpers/app');
 const { mockAnalyze, mockSelectError, cannedAnalyzeResponse } = require('../helpers/mockApi');
 
-function syntheticWav(duration) {
+function syntheticWav(duration, frequency = 220) {
     const rate = 16000;
     const count = Math.round(rate * duration);
     const buffer = Buffer.alloc(44 + count * 2);
@@ -19,7 +19,7 @@ function syntheticWav(duration) {
     buffer.writeUInt32LE(16, 16); buffer.writeUInt16LE(1, 20); buffer.writeUInt16LE(1, 22);
     buffer.writeUInt32LE(rate, 24); buffer.writeUInt32LE(rate * 2, 28); buffer.writeUInt16LE(2, 32); buffer.writeUInt16LE(16, 34);
     buffer.write('data', 36); buffer.writeUInt32LE(count * 2, 40);
-    for (let index = 0; index < count; index++) buffer.writeInt16LE(Math.round(3000 * Math.sin(2 * Math.PI * 220 * index / rate)), 44 + index * 2);
+    for (let index = 0; index < count; index++) buffer.writeInt16LE(Math.round(3000 * Math.sin(2 * Math.PI * frequency * index / rate)), 44 + index * 2);
     return buffer;
 }
 
@@ -75,33 +75,84 @@ test.describe('Analysis — Mocked API Flow', () => {
             phonemes: index === 3 ? [{ phoneme: 'k', start_time: scale === 1 ? 1.1 : .72, end_time: 1.3 * scale }] : [],
         })) });
         const frame = { lip_aperture: .25, lip_protrusion: .5, tongue_tip_constriction_location: .2, tongue_tip_constriction_degree: 1, tongue_body_constriction_location: .6, tongue_body_constriction_degree: .7, velic_aperture: 0, glottal_aperture: .8, lateral_tongue_drop: 0 };
+        await page.evaluate(() => {
+            const NativeContext = window.AudioContext;
+            window.AudioContext = class extends NativeContext {
+                constructor(...args) { super(...args); window.reviewContext = this; window.reviewGains = []; }
+                createGain() { const gain = super.createGain(); window.reviewGains.push(gain); return gain; }
+            };
+        });
+        let legacyErrorCalls = 0;
+        await page.route('**/api/select-error', route => { legacyErrorCalls++; return route.fallback(); });
         let references = 0;
+        let releaseReference;
+        const referenceGate = new Promise(resolve => { releaseReference = resolve; });
         await page.route('**/api/reference-animation', async route => {
             references++;
             expect(route.request().postDataJSON().target_text).toBe('I walk to work now. Next.');
             expect(route.request().postDataJSON().include_alignment).toBe(true);
-            await route.fulfill({ json: { audio_base64: syntheticWav(1.56).toString('base64'), audio_format: 'wav', alignment: alignment(.6), frame_rate: 50,
+            await referenceGate;
+            await route.fulfill({ json: { audio_base64: syntheticWav(1.56, 330).toString('base64'), audio_format: 'wav', alignment: alignment(.6), frame_rate: 50,
                 frames: Array.from({ length: 80 }, (_, index) => ({ ...frame, tongue_body_constriction_degree: index >= 36 && index < 40 ? 0 : .7 })) } });
         });
         const result = { ...cannedAnalyzeResponse, target_text: 'I walk to work now. Next.', alignment: alignment(1),
             ssl_trajectory: { frame_rate: 50, frames: Array.from({ length: 130 }, () => frame) },
             errors: [{ start_time: 1.1, end_time: 1.3, target_phoneme: 'k', predicted_phoneme: '<deleted>', word_context: 'work' }] };
         await page.evaluate(([result, bytes]) => window.recorder.displayResults(result, new Blob([new Uint8Array(bytes)], { type: 'audio/wav' })), [result, [...syntheticWav(2.6)]]);
+        await expect.poll(() => page.locator('#syllable-diff-card').evaluate(element => Math.abs(element.getBoundingClientRect().top))).toBeLessThan(50);
+        await expect(page.locator('#syllable-diff-card [data-dev-export-tab="analysis"]')).toBeVisible();
+        await page.locator('#syllable-diff-card [data-dev-export-tab="analysis"]').click();
+        await expect(page.getByRole('dialog')).toBeVisible();
+        await page.getByRole('button', { name: 'Cancel', exact: true }).click();
         await page.locator('.analysis-diff-word', { hasText: /^work$/ }).click();
         const audio = page.locator('#analysis-review [data-playback] audio').first();
-        const reference = page.locator('#analysis-review [data-reference-audio]');
+        await expect(page.locator('#analysis-review audio')).toHaveCount(1);
+        await expect(page.locator('[data-review-status]')).toContainText('Preparing');
+        expect(await audio.evaluate(async element => {
+            const start = element.currentTime;
+            await new Promise(resolve => setTimeout(resolve, 150));
+            return element.paused && element.currentTime === start;
+        })).toBe(true);
+        releaseReference();
         await expect.poll(() => audio.evaluate(element => element.paused)).toBe(false);
-        await expect.poll(() => reference.evaluate(element => element.paused)).toBe(false);
+        const workSource = await audio.getAttribute('src');
         await expect(page.locator('[data-review-context]')).toHaveText('walk to work now');
         await expect(page.locator('#tab-panel-comparison')).toBeHidden();
         await expect(page.locator('#analysis-input-panel')).not.toHaveAttribute('open');
         await page.locator('[data-reference-tract]').click();
         await expect.poll(() => audio.evaluate(element => element.paused)).toBe(true);
-        await expect.poll(() => reference.evaluate(element => element.paused)).toBe(true);
+
         await page.locator('[data-review-voice="reference"]').click();
-        expect(await audio.evaluate(element => element.muted)).toBe(true);
-        expect(await reference.evaluate(element => element.muted)).toBe(false);
-        await audio.evaluate(element => { element.currentTime = 1.15; });
+        expect(await audio.evaluate(element => element.muted)).toBe(false);
+        expect(await page.evaluate(() => window.reviewGains.slice(0, 2).map(gain => gain.gain.value))).toEqual([0, 1]);
+        await page.locator('[data-review-play]').click();
+        await page.evaluate(() => {
+            const context = window.reviewContext;
+            window.referenceAnalyser = context.createAnalyser();
+            window.youAnalyser = context.createAnalyser();
+            window.reviewGains[1].connect(window.referenceAnalyser);
+            window.reviewGains[0].connect(window.youAnalyser);
+            const sink = context.createGain(); sink.gain.value = 0;
+            window.referenceAnalyser.connect(sink); window.youAnalyser.connect(sink); sink.connect(context.destination);
+        });
+        const rms = analyser => page.evaluate(key => {
+            const samples = new Float32Array(window[key].fftSize);
+            window[key].getFloatTimeDomainData(samples);
+            return Math.sqrt(samples.reduce((sum, value) => sum + value * value, 0) / samples.length);
+        }, analyser);
+        await expect.poll(() => rms('referenceAnalyser')).toBeGreaterThan(.01);
+        await expect.poll(() => rms('youAnalyser')).toBeLessThan(.0001);
+        const peak = await page.evaluate(() => {
+            const analyser = window.referenceAnalyser;
+            const spectrum = new Float32Array(analyser.frequencyBinCount);
+            analyser.getFloatFrequencyData(spectrum);
+            let best = 0;
+            for (let index = 15; index < 80; index++) if (spectrum[index] > spectrum[best]) best = index;
+            return best * window.reviewContext.sampleRate / analyser.fftSize;
+        });
+        expect(Math.abs(peak - 330)).toBeLessThan(30);
+        await page.locator('[data-reference-tract]').click();
+        await audio.evaluate(element => { element.currentTime = 1.15 - .16; });
         await expect(page.locator('.analysis-estimate-panel')).toHaveClass(/review-error-moment/);
         const diffBox = await page.locator('#syllable-diff-card').boundingBox();
         const mouthBox = await page.locator('[data-tract]').boundingBox();
@@ -111,6 +162,22 @@ test.describe('Analysis — Mocked API Flow', () => {
         await page.locator('.analysis-diff-word', { hasText: /^now$/ }).click();
         await expect.poll(() => audio.evaluate(element => element.paused)).toBe(false);
         expect(references).toBe(1);
+        await page.locator('.analysis-diff-word', { hasText: /^work$/ }).click();
+        await expect(audio).toHaveAttribute('src', workSource);
+        await page.locator('#analysis-record-new').click();
+        await expect(page.locator('#analysis-input-panel')).toHaveAttribute('open');
+        expect(await page.evaluate(() => window.recorder.isRecording)).toBe(false);
+        await expect.poll(() => audio.evaluate(element => element.paused)).toBe(true);
+        await expect(page.locator('#analysis-review output')).toContainText('0.000 s');
+        await page.locator('[data-review-voice="silent"]').click();
+        await expect.poll(() => audio.evaluate(element => element.paused)).toBe(false);
+        expect(await audio.evaluate(element => element.muted)).toBe(true);
+        expect(await page.evaluate(() => window.reviewGains.slice(0, 2).map(gain => gain.gain.value))).toEqual([0, 0]);
+        await expect(page.locator('[data-review-context]')).toHaveText('I walk to work now Next');
+        await expect(page.locator('#analysis-review output')).not.toContainText('0.000 s');
+        await page.locator('#error-list button').first().click();
+        await expect(page.locator('[data-review-context]')).toHaveText('walk to work now');
+        expect(legacyErrorCalls).toBe(0);
         for (const width of [1024, 768, 390]) {
             await page.setViewportSize({ width, height: 900 });
             expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);

@@ -5,6 +5,7 @@
 import { getSettings } from './microphone.js';
 
 import { applyReportChange, buildReportFields, readSelections, renderSelections } from './feedback_form.js';
+let removeOpenHandler = null;
 
 function fallbackExaggeration() {
     return { enabled: false, showContactHighlight: false };
@@ -110,6 +111,7 @@ export function collectTabContext(tabName) {
 }
 
 export function initFeedbackExport() {
+    removeOpenHandler?.();
     const modal = document.getElementById('dev-feedback-modal');
     const form = document.getElementById('dev-feedback-form');
     const fields = document.getElementById('dev-feedback-fields');
@@ -188,9 +190,12 @@ export function initFeedbackExport() {
             status.textContent = `${error.message} Close and reopen to retry.`;
         }
     };
-    document.querySelectorAll('[data-dev-export-tab]').forEach(button => {
-        button.addEventListener('click', () => { void open(button); });
-    });
+    const openHandler = event => {
+        const button = event.target.closest?.('[data-dev-export-tab]');
+        if (button) void open(button);
+    };
+    document.addEventListener('click', openHandler);
+    removeOpenHandler = () => document.removeEventListener('click', openHandler);
     cancel?.addEventListener('click', close);
     modal.addEventListener('click', event => { if (event.target === modal) close(); });
     modal.addEventListener('keydown', event => {

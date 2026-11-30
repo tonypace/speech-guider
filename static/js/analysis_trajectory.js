@@ -32,7 +32,7 @@ export function showAnalysisTrajectory(container, trajectory, blob, options = {}
         </div>
         <div class="mt-3 flex flex-wrap items-center gap-3" data-playback>
             <audio ${review ? 'hidden' : 'controls'} preload="metadata" class="max-w-full"></audio>
-            ${review ? '<audio data-reference-audio hidden preload="auto"></audio><button type="button" data-review-play>Play context</button><span>Hear</span><button type="button" data-review-voice="you" aria-pressed="true">You</button><button type="button" data-review-voice="reference" aria-pressed="false" disabled>Reference</button>' : ''}
+            ${review ? '<button type="button" data-review-play>Play synced</button><span>Hear</span><button type="button" data-review-voice="you" aria-pressed="true">You</button><button type="button" data-review-voice="reference" aria-pressed="false" disabled>Reference</button><button type="button" data-review-voice="silent" aria-pressed="false">Animation only</button>' : ''}
             <label class="text-sm text-gray-700">Playback speed
                 <select class="rounded border px-2 py-1">
                     <option value="0.3">0.3×</option>
@@ -66,7 +66,7 @@ export function showAnalysisTrajectory(container, trajectory, blob, options = {}
         },
     });
     renderer.mount();
-    (review ? container : section).scrollIntoView?.({ behavior: 'smooth', block: 'start' });
+    if (!review) section.scrollIntoView?.({ behavior: 'smooth', block: 'start' });
     const slider = section.querySelector('input');
     slider.max = String(frames.length - 1);
     const audio = section.querySelector('audio');
@@ -114,6 +114,7 @@ export function showAnalysisTrajectory(container, trajectory, blob, options = {}
     const tract = section.querySelector('[data-tract]');
     tract.disabled = !url;
     tract.onclick = () => {
+        if (referenceReview) { referenceReview.toggle(); return; }
         if (audio.paused || audio.ended) {
             void audio.play().catch((error) => console.warn('Analysis playback failed:', error));
         } else {
@@ -149,7 +150,7 @@ export function showAnalysisTrajectory(container, trajectory, blob, options = {}
             const center = resolveCenterSample(bounded);
             const audioTimeS = Number.isFinite(renderOpts.audioTimeOverride)
                 ? renderOpts.audioTimeOverride
-                : (url && Number.isFinite(audio.currentTime) ? audio.currentTime : bounded / rate);
+                : (url && Number.isFinite(audio.currentTime) ? (referenceReview?.currentTime() ?? audio.currentTime) : bounded / rate);
             const playbackRate = Number.isFinite(audio.playbackRate) && audio.playbackRate > 0
                 ? audio.playbackRate
                 : (Number(speed.value) || 1);
@@ -205,15 +206,18 @@ export function showAnalysisTrajectory(container, trajectory, blob, options = {}
         render(Math.floor(audio.currentTime * rate));
         if (!audio.paused && !audio.ended) animation = requestAnimationFrame(tick);
     };
-    audio.onplay = () => { cancelAnimationFrame(animation); tick(); };
-    audio.onpause = () => cancelAnimationFrame(animation);
-    audio.onended = () => {
+    if (!review) {
+        audio.onplay = () => { cancelAnimationFrame(animation); tick(); };
+        audio.onpause = () => cancelAnimationFrame(animation);
+    }
+    if (!review) audio.onended = () => {
         cancelAnimationFrame(animation);
         render(Math.floor(audio.currentTime * rate));
     };
-    audio.onseeked = () => render(Math.floor(audio.currentTime * rate));
+    if (!review) audio.onseeked = () => render(Math.floor(audio.currentTime * rate));
     const onTabChange = (event) => {
         if (event.detail !== 'analysis') {
+            referenceReview?.reset();
             audio.pause();
             cancelAnimationFrame(animation);
         }
@@ -224,7 +228,8 @@ export function showAnalysisTrajectory(container, trajectory, blob, options = {}
         render(index);
         if (url) {
             try {
-                audio.currentTime = index / rate;
+                if (referenceReview) referenceReview.seek(index / rate);
+                else audio.currentTime = index / rate;
             } catch {
                 // Ignore seek attempts before audio metadata loads.
             }
@@ -234,9 +239,11 @@ export function showAnalysisTrajectory(container, trajectory, blob, options = {}
     if (review) {
         referenceReview = new AnalysisReferencePlayer(section, audio, speed, {
             targetText: options.targetText,
+            studentBlob: blob,
             alignment: options.alignment,
             contactExaggeration: renderer.contactExaggeration,
             onTime: options.onTime,
+            onFrame: time => render(Math.floor(time * rate)),
         });
     }
 
@@ -264,13 +271,17 @@ export function showAnalysisTrajectory(container, trajectory, blob, options = {}
         return data;
     };
     dispose.pause = () => {
-        referenceReview?.pauseReference();
+        referenceReview?.reset();
         audio.pause();
         cancelAnimationFrame(animation);
     };
     dispose.setContactExaggerationEnabled = setContactExaggerationEnabled;
     dispose.sweepExactCenters = sweepExactCenters;
     dispose.playContext = (...args) => referenceReview?.playContext(...args);
+    dispose.resetPlayback = () => {
+        if (referenceReview) referenceReview.reset();
+        else { audio.pause(); audio.currentTime = 0; render(0); }
+    };
     dispose.getComparisonSnapshot = () => referenceReview ? {
         audible_voice: referenceReview.voice,
         reference_source: referenceReview.referenceData?.reference_source || null,
@@ -282,13 +293,14 @@ export function showAnalysisTrajectory(container, trajectory, blob, options = {}
     } : null;
 
     dispose.seekTo = (startTime, endTime = null, label = '') => {
-        referenceReview?.clearContext();
+        referenceReview?.reset();
         const safeStart = Math.max(0, Number(startTime) || 0);
         const frameIndex = Math.round(safeStart * rate);
         render(frameIndex);
         if (url) {
             try {
-                audio.currentTime = safeStart;
+                if (referenceReview) referenceReview.seek(safeStart);
+                else audio.currentTime = safeStart;
             } catch {
                 // Ignore seek attempts before audio metadata loads.
             }
@@ -304,7 +316,7 @@ export function showAnalysisTrajectory(container, trajectory, blob, options = {}
                 focusBadge.classList.add('hidden');
             }
         }
-        section.scrollIntoView?.({ behavior: 'smooth', block: 'start' });
+        (review ? container : section).scrollIntoView?.({ behavior: 'smooth', block: 'start' });
     };
 
     return dispose;

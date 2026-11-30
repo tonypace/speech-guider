@@ -16,8 +16,9 @@ function alignment(scale = 1) {
 function media(element) {
     let paused = true;
     Object.defineProperty(element, 'paused', { configurable: true, get: () => paused });
-    Object.defineProperty(element, 'readyState', { configurable: true, get: () => 1 });
-    vi.spyOn(element, 'play').mockImplementation(async () => { paused = false; element.dispatchEvent(new Event('play')); });
+    Object.defineProperty(element, 'readyState', { configurable: true, get: () => 4 });
+    vi.spyOn(element, 'play').mockImplementation(async () => { paused = false; element.dispatchEvent(new Event('play')); element.dispatchEvent(new Event('playing')); });
+    vi.spyOn(element, 'load').mockImplementation(() => {});
     vi.spyOn(element, 'pause').mockImplementation(() => { paused = true; element.dispatchEvent(new Event('pause')); });
 }
 
@@ -25,15 +26,25 @@ let player;
 afterEach(() => { player?.destroy(); player = null; vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 
 function setup() {
-    document.body.innerHTML = `<section><audio src="blob:student"></audio><audio data-reference-audio></audio>
+    document.body.innerHTML = `<section><audio src="blob:student"></audio>
         <select><option value="0.5">0.5</option></select><button data-reference-tract></button>
-        <button data-review-play></button><button data-review-voice="you"></button><button data-review-voice="reference"></button>
+        <button data-review-play></button><button data-review-voice="silent"></button><button data-review-voice="you"></button><button data-review-voice="reference"></button>
         <p data-review-context></p><p data-review-cue></p><p data-review-target></p><p data-review-heard></p><p data-review-moment></p><p data-review-status></p></section>`;
     const section = document.querySelector('section');
     section.querySelectorAll('audio').forEach(media);
     player = new AnalysisReferencePlayer(section, section.querySelector('audio'), section.querySelector('select'), {
-        targetText: 'I walk to work now. Next.', alignment: alignment(), contactExaggeration: { enabled: false },
+        targetText: 'I walk to work now. Next.', studentBlob: new Blob(['test']), alignment: alignment(), contactExaggeration: { enabled: false },
     });
+    const node = () => ({ connect: vi.fn(), gain: { value: 0 } });
+    window.AudioContext = class {
+        constructor() { this.destination = {}; }
+        createMediaElementSource() { return node(); }
+        createChannelSplitter() { return node(); }
+        createGain() { return node(); }
+        async resume() {}
+        async close() {}
+    };
+    vi.spyOn(player, 'loadStudent').mockResolvedValue(tone(2.6));
     vi.spyOn(player, 'decodeReference').mockResolvedValue(tone(1.56));
     vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:warped-reference');
     vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {});
@@ -75,22 +86,61 @@ describe('Analysis reference ownership', () => {
         vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ ok: true, json: async () => reference() }));
         await current.playContext(1.1, 1.3, 'work', { target_phoneme: 'k' });
         expect(current.audio.play).toHaveBeenCalledOnce();
-        expect(current.reference.play).toHaveBeenCalledOnce();
+        expect(current.audioContext.createMediaElementSource).toBeDefined();
+        expect(current.clips.size).toBe(1);
         expect(current.displayTrace.count()).toBeGreaterThan(0);
         expect(current.audio.muted).toBe(false);
-        expect(current.reference.muted).toBe(true);
+        expect(current.gains.map(gain => gain.gain.value)).toEqual([1, 0]);
         current.section.querySelector('[data-review-voice="reference"]').click();
-        expect(current.audio.muted).toBe(true);
-        expect(current.reference.muted).toBe(false);
-        expect(current.reference.preservesPitch).toBe(true);
-        current.audio.currentTime = 1.15;
+        expect(current.audio.muted).toBe(false);
+        expect(current.gains.map(gain => gain.gain.value)).toEqual([0, 1]);
+        expect(current.audio.preservesPitch).toBe(true);
+        current.audio.currentTime = 1.15 - current.context.start;
         current.sync(true);
         expect(current.section.classList.contains('review-error-moment')).toBe(true);
-        expect(current.reference.currentTime).toBeCloseTo(.99);
-        expect(current.reference.playbackRate).toBe(.5);
+        expect(current.currentTime()).toBeCloseTo(1.15);
+        expect(current.audio.playbackRate).toBe(.5);
         current.section.querySelector('[data-reference-tract]').click();
         expect(current.audio.paused).toBe(true);
-        expect(current.reference.paused).toBe(true);
+        expect(current.animation).toBeNull();
+    });
+
+    it('does not animate on play requests before the media actually starts playing', async () => {
+        const current = setup();
+        vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ ok: true, json: async () => reference() }));
+        let finishPlay;
+        current.audio.play.mockImplementation(() => new Promise(resolve => { finishPlay = resolve; }));
+        const preparing = current.playContext(1.1, 1.3, 'work');
+        await vi.waitFor(() => expect(finishPlay).toBeTypeOf('function'));
+        current.audio.dispatchEvent(new Event('play'));
+        expect(current.animation).toBeNull();
+        Object.defineProperty(current.audio, 'paused', { configurable: true, get: () => false });
+        current.audio.dispatchEvent(new Event('playing'));
+        expect(current.animation).not.toBeNull();
+        finishPlay();
+        await preparing;
+    });
+
+    it('cancels pending preparation without late playback and supports full synced silent playback', async () => {
+        const current = setup();
+        let release;
+        vi.stubGlobal('fetch', vi.fn(() => new Promise(resolve => { release = resolve; })));
+        const preparing = current.playContext(1.1, 1.3, 'work');
+        await vi.waitFor(() => expect(release).toBeTypeOf('function'));
+        current.reset();
+        release({ ok: true, json: async () => reference() });
+        await preparing;
+        expect(current.audio.play).not.toHaveBeenCalled();
+        current.setVoice('silent');
+        await current.playWhole();
+        expect(current.audio.play).toHaveBeenCalledOnce();
+        expect(current.audio.muted).toBe(true);
+        expect(current.gains.map(gain => gain.gain.value)).toEqual([0, 0]);
+        expect(current.context.lastWord).toBe(5);
+        expect(current.section.classList.contains('review-error-moment')).toBe(false);
+        current.reset();
+        expect(current.audio.currentTime).toBe(0);
+        expect(current.context).toBeNull();
     });
 
     it('reuses full-sentence reference and discards a superseded selection', async () => {
@@ -101,6 +151,7 @@ describe('Analysis reference ownership', () => {
         vi.stubGlobal('fetch', fetchMock);
         const first = current.playContext(1.1, 1.3, 'work', { target_phoneme: 'k' });
         const second = current.playContext(1.31, 1.7, 'now');
+        await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledOnce());
         resolve(reference());
         await Promise.all([first, second]);
         expect(fetchMock).toHaveBeenCalledOnce();
@@ -109,6 +160,7 @@ describe('Analysis reference ownership', () => {
         expect(current.audio.play).toHaveBeenCalledOnce();
         await current.playContext(1.1, 1.3, 'work', { target_phoneme: 'k' });
         expect(fetchMock).toHaveBeenCalledOnce();
+        expect(URL.createObjectURL).toHaveBeenCalledTimes(2); // The first context reuses its cached pair.
     });
 
     it('does not start playback after disposal during reference preparation', async () => {
@@ -116,11 +168,12 @@ describe('Analysis reference ownership', () => {
         let resolve;
         vi.stubGlobal('fetch', vi.fn(() => new Promise(done => { resolve = done; })));
         const loading = current.playContext(1.1, 1.3, 'work');
+        await vi.waitFor(() => expect(resolve).toBeTypeOf('function'));
         current.destroy();
         resolve({ ok: true, json: async () => reference() });
         await loading;
         expect(current.audio.play).not.toHaveBeenCalled();
-        expect(current.reference.play).not.toHaveBeenCalled();
+        expect(current.animation).toBeNull();
     });
 });
 

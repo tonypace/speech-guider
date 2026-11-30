@@ -272,6 +272,15 @@ window.selectError = async function selectError(index) {
         console.error('[selectError] Invalid error index:', index);
         return;
     }
+    const error = errors[index];
+    if (Number.isFinite(error.start_time) && window.recorder?.disposeTrajectory?.getComparisonSnapshot?.()) {
+        await window.recorder.reviewSyllable(error.word_context || error.target_phoneme,
+            error.start_time, error.end_time);
+        if (Number.isFinite(window.recorder.disposeTrajectory?.getComparisonSnapshot?.()?.context_start)) {
+            document.getElementById('analysis-review')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+        }
+        return;
+    }
     try {
         const response = await fetch('/api/select-error', {
             method: 'POST',

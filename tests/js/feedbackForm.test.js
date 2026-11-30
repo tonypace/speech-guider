@@ -74,6 +74,13 @@ describe('classroom report controls', () => {
         expect(document.querySelector('.report-other').classList.contains('hidden')).toBe(false);
     });
 
+    it('opens from a Speech Diff report button added after initialization', async () => {
+        document.querySelector('[data-dev-export-tab]').remove();
+        document.body.insertAdjacentHTML('beforeend', '<button data-dev-export-tab="analysis">Send to Developer</button>');
+        await open();
+        expect(document.getElementById('dev-feedback-modal').classList.contains('hidden')).toBe(false);
+    });
+
     it('restores a selected speaker and retains other selections on close/reopen', async () => {
         preferences.speakers.spk_009 = { gender: 'female', l1: 'other', mask: true, shy: true, distant: false };
         preferences.next_speaker_number = 10;

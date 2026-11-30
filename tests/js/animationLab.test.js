@@ -38,7 +38,7 @@ describe('SvgArticulatoryRenderer', () => {
         }
         renderer.setState({ tongue_tip_constriction_degree: .15, tongue_body_constriction_degree: .8, lip_aperture: .25 });
         expect(renderer.$('tip-contact-glow').getAttribute('opacity')).toBe('0');
-        expect(renderer.$('tip-contact-glow').style.transition).toContain('240ms');
+        expect(renderer.$('tip-contact-glow').style.transition).toContain('1100ms');
         expect(renderer.$('constriction-airflow').getAttribute('opacity')).toBe('0.9');
         renderer.setState({ tongue_tip_constriction_degree: 0 });
         expect(renderer.$('constriction-airflow').getAttribute('opacity')).toBe('0');

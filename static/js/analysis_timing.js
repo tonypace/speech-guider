@@ -15,6 +15,18 @@ export function alignedSyllables(alignment) {
     });
 }
 
+export function wholeContext(alignment) {
+    const syllables = alignedSyllables(alignment);
+    if (!syllables.length) throw new Error('Recording timing is unavailable.');
+    const first = syllables[0];
+    const last = syllables.at(-1);
+    return { start: Math.max(0, first.start_time - LEAD_PADDING),
+        end: Math.min(Number(alignment.total_duration) || last.end_time, last.end_time + TAIL_PADDING),
+        selected: first, first, lastWord: last.wordIndex, label: 'Whole recording', phone: null,
+        errorStart: null, errorEnd: null,
+        text: alignment.words.slice(first.wordIndex, last.wordIndex + 1).map(word => word.word).join(' ') };
+}
+
 /** Keep two preceding syllables and stop at the next pause or sentence boundary. */
 export function selectContext(alignment, start, end, label, phone = null) {
     const syllables = alignedSyllables(alignment);

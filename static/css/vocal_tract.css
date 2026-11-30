@@ -39,6 +39,7 @@ body:has(.analysis-review) .app-header > p { display: none; }
     min-width: 0;
 }
 .analysis-speech-diff { grid-column: 1; grid-row: 1; min-width: 0; }
+.analysis-report-button { border: 1px solid #94a3b8; border-radius: .35rem; padding: .4rem .6rem; color: #1e40af; font-size: .95rem; }
 .analysis-review .analysis-estimate-panel,
 .analysis-review .analysis-frame-area { display: contents; }
 .analysis-review .analysis-estimate-title { display: none; }
