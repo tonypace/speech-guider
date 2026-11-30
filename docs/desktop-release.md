@@ -44,6 +44,16 @@ has bundling disabled so it cannot produce an app without the backend.
 creating its `.pkg`. To install an already built app without rebuilding or changing
 its version, run `npm run desktop:install`.
 
+Before installation, `desktop:smoke:audio` tests the packaged playback module in
+macOS's actual WKWebView engine, with muted hardware output. It rejects live media
+bridging, checks cached mono waveforms for artificial gaps, and checks playback
+continuity/position while switching voices at 0.5×. A macOS desktop session and the
+Swift tools already used for native development are required.
+
+For playback development, use `speech-guider/bin/python scripts/smoke_webkit_playback.py --source`.
+Add `--legacy` to measure the old media bridge and a direct-buffer control. The
+legacy mode reports measurements rather than requiring an OS-specific bug to recur.
+
 Installation verifies bundle identity, version, required model directories, and
 strict deep code signing. It copies into a temporary sibling in `/Applications`,
 verifies that copy, then swaps app directories. Failed replacement restores the

@@ -43,17 +43,22 @@ failure preserves the audio and returns a readable warning.
 the reference's own clock. `audio_timewarp.js` applies waveform-similarity
 overlap-add ([Roelands & Verhelst, 1993](https://www.isca-archive.org/eurospeech_1993/roelands93_eurospeech.html))
 to a contextual slice, matching learner timing while retaining local pitch.
-The contextual recording and stretched reference are cached as the two channels
-of one PCM WAV. A single HTML media clock drives both cached animation frame
-arrays; a Web Audio splitter/gain pair selects You, Reference, or Animation only.
-HTML media speed retains pitch for both channels. The full reference and decoded
-recording are reused; up to twelve prepared contextual pairs are retained.
-Playback waits for playable/seek-complete media, and the animation loop starts on
-`playing`, never on a play request. Waiting/pausing stops that loop; there is no
-second comparison audio element to drift, seek repeatedly, or replay independently.
-Pending standalone Play Reference requests are invalidated when switching to inline
-review, recording, a new target/tab, or replacement analysis; their late responses
-cannot start overlapping audio.
+The contextual recording and stretched reference are cached as separate mono PCM
+WAVs. One plain HTML media element plays the selected voice and owns both mouth
+clocks. Changing voices pauses that clock, loads the cached mono clip, restores the
+same position, and resumes only if it was playing. Silent mode mutes the selected
+clip without changing its timeline. Decoding uses an OfflineAudioContext; playback
+never passes an HTML media element through a live Web Audio graph. Local WKWebView
+probes reproduced periodic silent buffers in that bridge at 0.5×, consistent with
+[WebKit issue 240405](https://bugs.webkit.org/show_bug.cgi?id=240405). The recording
+and score use the original uploaded waveform, independently of replay processing.
+
+The full reference and decoded recording are reused; up to twelve contextual pairs
+are retained. Playback waits for playable/seek-complete media, and motion starts on
+`playing`. Waiting/pausing stops the animation loop; no separate comparison audio
+clock can drift or replay. Pending standalone Play Reference requests are
+invalidated when switching to inline review, recording, a new target/tab, or
+replacement analysis. Late responses cannot start overlapping audio.
 
 Selecting Animation only without an error prepares the whole reached recording.
 Record new take expands the recording area and resets playback without starting
@@ -78,7 +83,9 @@ canonical nine-field renderer state. Preserve field names, ordering, time units,
 and normalization from [the contract](articulatory-animation-api.md).
 
 Contact dots use unexaggerated model closures and fade after release. Tongue
-glows sit on the upper palate; the lip glow sits on the upper lip. The separate
+glows sit on the upper palate; bilabial lip closure and its glow sit in front of
+the incisors. Labiodental retraction still moves the lower lip back to the upper
+teeth and suppresses the bilabial seal indicator. The separate
 blue dashed stream marks estimated oral constriction and is distinct from the
 LAT indicator. These are model/geometry estimates, not measured contacts or
 validated identification of individual sibilants. Contact exaggeration defaults

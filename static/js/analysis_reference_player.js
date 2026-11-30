@@ -4,7 +4,7 @@ import { stretchReference } from './audio_timewarp.js';
 import { encodePcmWav } from './audio_conversion.js';
 import { createDisplayTrace } from './r5_display_trace.js';
 
-/** One cached stereo clip owns sound and both mouths: You left, Reference right. */
+/** One native media clock drives both mouths; cached mono clips select the voice. */
 export class AnalysisReferencePlayer {
     constructor(section, audio, speed, options) {
         Object.assign(this, { section, audio, speed, options });
@@ -21,7 +21,9 @@ export class AnalysisReferencePlayer {
         this.referencePromise = null;
         this.studentPromise = null;
         this.audioContext = null;
-        this.gains = null;
+        this.activeClip = null;
+        this.audibleVoice = 'you';
+        this.switching = null;
         this.clips = new Map();
         this.generation = 0;
         this.pending = false;
@@ -64,30 +66,53 @@ export class AnalysisReferencePlayer {
     setVoice(voice) {
         this.voice = ['reference', 'silent'].includes(voice) ? voice : 'you';
         this.audio.muted = this.voice === 'silent';
-        if (this.gains) this.gains.forEach((gain, index) => {
-            gain.gain.value = this.voice === (index ? 'reference' : 'you') ? 1 : 0;
-        });
+        if (this.voice !== 'silent') this.audibleVoice = this.voice;
         this.section.querySelectorAll('[data-review-voice]').forEach(button => {
             button.setAttribute('aria-pressed', String(button.dataset.reviewVoice === this.voice));
         });
+        if (this.context && this.activeClip && this.audio.getAttribute('src') !== this.activeClip[this.audibleVoice]) {
+            return this.switchVoice();
+        }
+        return Promise.resolve();
     }
 
     async unlock() {
-        // Unlock during the click; fetching/decoding never advances the playback clock.
-        if (!this.audioContext) {
-            this.audioContext = new (window.AudioContext || window.webkitAudioContext)({ sampleRate: 16000 });
-            this.source = this.audioContext.createMediaElementSource(this.audio);
-            const splitter = this.audioContext.createChannelSplitter(2);
-            this.source.connect(splitter);
-            this.gains = [0, 1].map(channel => {
-                const gain = this.audioContext.createGain();
-                splitter.connect(gain, channel);
-                gain.connect(this.audioContext.destination);
-                return gain;
-            });
-            this.setVoice(this.voice);
+        // Decode offline. Routing slowed HTML media through Web Audio can stutter in WebKit.
+        if (!this.audioContext) this.audioContext = new (window.OfflineAudioContext || window.webkitOfflineAudioContext)(1, 1, 16000);
+    }
+
+    async switchVoice() {
+        this.switching ||= { time: this.currentTime(), playing: !this.audio.paused };
+        const resume = this.switching;
+        const generation = ++this.generation;
+        this.pending = true;
+        this.audio.pause();
+        this.stopAnimation();
+        try {
+            await this.useVoice(resume.time - this.context.start, generation);
+            if (this.disposed || generation !== this.generation) return;
+            this.pending = false;
+            this.switching = null;
+            this.sync();
+            if (resume.playing) await this.audio.play();
+        } catch (error) {
+            if (generation !== this.generation || this.disposed) return;
+            this.pending = false;
+            this.switching = null;
+            this.fail(error.message);
         }
-        await this.audioContext.resume();
+    }
+
+    async useVoice(offset, generation) {
+        // Recheck after readiness: another voice may have been selected while loading.
+        do {
+            const url = this.activeClip[this.audibleVoice];
+            if (this.audio.getAttribute('src') !== url) { this.audio.src = url; this.audio.load(); }
+            this.audio.currentTime = offset;
+            await this.ready(generation);
+            if (this.disposed || generation !== this.generation) return;
+        } while (this.audio.getAttribute('src') !== this.activeClip[this.audibleVoice]);
+        this.audio.playbackRate = Number(this.speed.value) || .5;
     }
 
     async decodeReference(bytes) {
@@ -137,12 +162,15 @@ export class AnalysisReferencePlayer {
                 recording[index] += (samples[start + index] || 0) / student.numberOfChannels;
             }
         }
-        const clip = URL.createObjectURL(encodePcmWav({ sampleRate, length: warped.length,
-            numberOfChannels: 2, getChannelData: channel => channel ? warped.getChannelData(0) : recording }));
+        const clip = {
+            you: URL.createObjectURL(encodePcmWav({ sampleRate, length: recording.length,
+                numberOfChannels: 1, getChannelData: () => recording })),
+            reference: URL.createObjectURL(encodePcmWav(warped)),
+        };
         // Keep a few recent selections without retaining every contextual waveform.
         if (this.clips.size >= 12) {
             const oldest = this.clips.keys().next().value;
-            URL.revokeObjectURL(this.clips.get(oldest));
+            Object.values(this.clips.get(oldest)).forEach(url => URL.revokeObjectURL(url));
             this.clips.delete(oldest);
         }
         this.clips.set(key, clip);
@@ -187,6 +215,7 @@ export class AnalysisReferencePlayer {
         this.audio.pause();
         this.stopAnimation();
         this.pending = true;
+        this.switching = null;
         this.context = null;
         this.anchors = null;
         this.section.classList.remove('review-error-moment');
@@ -206,9 +235,8 @@ export class AnalysisReferencePlayer {
                 this.displayTrace = createDisplayTrace({ streamId: data.parity_stream_id, view: 'Analysis', side: 'reference' });
                 this.displayStreamId = data.parity_stream_id;
             }
-            if (this.audio.getAttribute('src') !== clip) { this.audio.src = clip; this.audio.load(); }
-            this.audio.currentTime = 0;
-            await this.ready(generation);
+            this.activeClip = clip;
+            await this.useVoice(0, generation);
             if (this.disposed || generation !== this.generation) return;
             this.context = context;
             this.anchors = anchors;
@@ -298,6 +326,7 @@ export class AnalysisReferencePlayer {
     reset() {
         this.generation++;
         this.pending = false;
+        this.switching = null;
         this.audio.pause();
         this.stopAnimation();
         this.context = null;
@@ -319,9 +348,9 @@ export class AnalysisReferencePlayer {
         this.stopAnimation();
         this.displayTrace?.stop();
         this.listeners.forEach(([target, type, handler]) => target.removeEventListener(type, handler));
-        for (const url of this.clips.values()) URL.revokeObjectURL(url);
+        for (const clip of this.clips.values()) Object.values(clip).forEach(url => URL.revokeObjectURL(url));
         this.clips.clear();
-        void this.audioContext?.close().catch(() => {});
+        this.audioContext = null;
         this.renderer.destroy();
     }
 }

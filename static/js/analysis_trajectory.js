@@ -283,6 +283,12 @@ export function showAnalysisTrajectory(container, trajectory, blob, options = {}
         else { audio.pause(); audio.currentTime = 0; render(0); }
     };
     dispose.getComparisonSnapshot = () => referenceReview ? {
+        playback_engine: 'native_mono',
+        playback_time: referenceReview.currentTime(),
+        paused: audio.paused,
+        pending: referenceReview.pending,
+        media_ready_state: audio.readyState,
+        cache_contexts: referenceReview.clips.size,
         audible_voice: referenceReview.voice,
         reference_source: referenceReview.referenceData?.reference_source || null,
         context_start: referenceReview.context?.start ?? null,

@@ -863,12 +863,13 @@ export class SvgArticulatoryRenderer {
         const upperLipMidX = 22 - lpOffset * 0.45;
         const upperLipTipX = 27 - lpOffset;
         const upperLipLowX = 32 - lpOffset * 0.45;
-        const upperLipCornerX = 46 - lpOffset * 0.2;
-        const upperLipC3X = 43 - lpOffset * 0.2;
+        // Bilabial closure is in front of the incisors, not against their surface.
+        const upperLipCornerX = 30 - lpOffset * 0.2;
+        const upperLipC3X = 27 - lpOffset * 0.2;
 
         const retractX = ldr * 12;
         const elevateY = ldr * 6 * clamp(1 - la / LIP_APERTURE_MAX, 0.25, 1);
-        const lowerLipStartX = upperLipCornerX + retractX * 0.75;
+        const lowerLipStartX = lerp(upperLipCornerX, 49, ldr);
         const lowerLipStartY = 260 - elevateY * 0.75;
         const lowerLipC1X = 27 - lpOffset + retractX * 1.4;
         const lowerLipC1Y = 265 - elevateY;
@@ -910,7 +911,7 @@ export class SvgArticulatoryRenderer {
         for (const [name, closed, x, y] of [
             ['tip-contact-glow', this._hasTongueSurfaceContact(s.tongue_tip_constriction_degree), tip.anchorX, tip.anchorY],
             ['body-contact-glow', this._hasTongueSurfaceContact(s.tongue_body_constriction_degree), body.anchorX, body.anchorY],
-            ['upper-lip-contact-glow', this._isEffectiveLipClosure(s.lip_aperture * LIP_APERTURE_MAX), upperLipCornerX, 260],
+            ['upper-lip-contact-glow', ldr < 0.5 && this._isEffectiveLipClosure(s.lip_aperture * LIP_APERTURE_MAX), upperLipCornerX, 260],
         ]) {
             const point = this.$(name);
             if (!point) continue;
@@ -1037,9 +1038,9 @@ export class SvgArticulatoryRenderer {
             }
         }
         if (lipContactSeal) {
-            if (showHighlight && this._isEffectiveLipClosure(la)) {
-                lipContactSeal.setAttribute('cx', String(44 - lpOffset * 0.25 + retractX * 0.4));
-                lipContactSeal.setAttribute('cy', String(260 - elevateY * 0.4));
+            if (showHighlight && ldr < 0.5 && this._isEffectiveLipClosure(la)) {
+                lipContactSeal.setAttribute('cx', String(upperLipCornerX));
+                lipContactSeal.setAttribute('cy', '260');
                 lipContactSeal.setAttribute('opacity', '0.95');
             } else {
                 lipContactSeal.setAttribute('opacity', '0');

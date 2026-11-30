@@ -1,0 +1,32 @@
+<!doctype html><body><button style="position:fixed;inset:0;width:640px;height:480px" onclick="this.disabled=true;startProbe()">Probe</button><script>
+const send = message => window.webkit.messageHandlers.probe.postMessage(message);
+const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
+function wav(seconds) {
+  const rate=16000, count=rate*seconds, bytes=new ArrayBuffer(44+count*4), view=new DataView(bytes);
+  view.setUint32(0,0x46464952,true); view.setUint32(4,bytes.byteLength-8,true);view.setUint32(8,0x45564157,true);
+  view.setUint32(12,0x20746d66,true);view.setUint32(16,16,true);view.setUint16(20,1,true);view.setUint16(22,2,true);
+  view.setUint32(24,rate,true);view.setUint32(28,rate*4,true);view.setUint16(32,4,true);view.setUint16(34,16,true);
+  view.setUint32(36,0x61746164,true);view.setUint32(40,count*4,true);
+  for(let i=0;i<count;i++){view.setInt16(44+i*4,7000*Math.sin(2*Math.PI*220*i/rate),true);view.setInt16(46+i*4,7000*Math.sin(2*Math.PI*330*i/rate),true);}
+  return bytes;
+}
+async function run(kind, rate) {
+ const context = new AudioContext(rate ? {sampleRate:rate}:{}), analyser=context.createAnalyser(), sink=context.createGain();
+ sink.gain.value=0;
+ const tap=context.createScriptProcessor(512,1,1); analyser.connect(tap);tap.connect(sink);sink.connect(context.destination);
+ let values=[], begun=0;
+ tap.onaudioprocess=event=>{if(performance.now()-begun>500){const samples=event.inputBuffer.getChannelData(0);values.push(Math.sqrt(samples.reduce((sum,x)=>sum+x*x,0)/samples.length));}};
+ let audio, source;
+ if(kind==='media') {
+  audio=new Audio();audio.src=URL.createObjectURL(new Blob([wav(6)],{type:'audio/wav'}));audio.preservesPitch=true;audio.playbackRate=.5;
+  source=context.createMediaElementSource(audio);const split=context.createChannelSplitter(2);source.connect(split);split.connect(analyser,0);
+  send({phase:"before-resume",state:context.state});await context.resume();send({phase:"before-play",state:context.state});await audio.play();send({phase:"playing"});
+ } else {
+  source=context.createBufferSource();source.buffer=await context.decodeAudioData(wav(6));source.connect(analyser);await context.resume();source.start();
+ }
+ begun=performance.now();await sleep(3500);
+ send({kind,requestedRate:rate,actualRate:context.sampleRate,min:Math.min(...values),max:Math.max(...values),silent:values.filter(x=>x<.001).length,windows:values.length});
+ audio?.pause();if(!audio)source.stop();tap.disconnect();await context.close();
+}
+window.startProbe=()=> (async()=>{send({ua:navigator.userAgent});await run('media',16000);await run('media',null);await run('buffer',null);send({done:true});})().catch(error=>send({done:true,error:String(error)}));
+</script>

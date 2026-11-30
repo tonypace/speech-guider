@@ -1,6 +1,6 @@
 {
   "name": "speech-guider",
-  "version": "1.0.3",
+  "version": "1.0.4",
   "description": "Pronunciation & Prosody Evaluator",
   "scripts": {
     "test": "vitest",
@@ -32,7 +32,8 @@
     "desktop:installer": "npm run desktop:build:runtime && speech-guider/bin/python scripts/build_desktop_installer.py --staged-app-out \"src-tauri/target/release/bundle/macos/Speech Guider.app\" && npm run desktop:install",
     "version:check": "node scripts/bump_version.cjs --check",
     "version:patch": "node scripts/bump_version.cjs --patch",
-    "desktop:install": "speech-guider/bin/python scripts/install_desktop_app.py"
+    "desktop:install": "npm run desktop:smoke:audio && speech-guider/bin/python scripts/install_desktop_app.py",
+    "desktop:smoke:audio": "speech-guider/bin/python scripts/smoke_webkit_playback.py"
   },
   "devDependencies": {
     "@eslint/js": "^10.0.1",

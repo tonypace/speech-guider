@@ -65,6 +65,31 @@ test.describe('Analysis — Mocked API Flow', () => {
         await expect.poll(() => page.evaluate(() => window.svgLeftRenderer.isRunning)).toBe(true);
     });
 
+    test('keeps bilabial closure clearly ahead of the teeth and labiodental contact retracted', async ({ page }) => {
+        await page.setViewportSize({ width: 1100, height: 650 });
+        await page.evaluate(async () => {
+            const { SvgArticulatoryRenderer } = await import('/static/js/svg_articulatory_renderer.js');
+            const panel = document.createElement('section');
+            panel.id = 'lip-geometry-preview';
+            Object.assign(panel.style, { position: 'fixed', inset: '0', background: 'white', zIndex: '100', display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '20px', padding: '24px' });
+            document.body.append(panel);
+            for (const [name, retraction] of [['Lips together', 0], ['Lip to teeth', 1]]) {
+                const figure = document.createElement('figure');
+                const caption = document.createElement('figcaption'); caption.textContent = name;
+                const mouth = document.createElement('div'); mouth.id = retraction ? 'labiodental-probe' : 'bilabial-probe';
+                figure.append(caption, mouth); panel.append(figure);
+                const renderer = new SvgArticulatoryRenderer(mouth, { prefix: mouth.id });
+                renderer.mount();renderer.setState({ lip_aperture: 0, lip_protrusion: .5, labiodental_retraction: retraction });
+            }
+        });
+        const lip = await page.locator('#bilabial-probe-upper-lip-contact-glow').boundingBox();
+        const tooth = await page.locator('#bilabial-probe-upper-teeth').boundingBox();
+        expect(lip.x + lip.width).toBeLessThan(tooth.x - 10);
+        await expect(page.locator('#labiodental-probe-lower-face')).toHaveAttribute('d', /^M 49 /);
+        await expect(page.locator('#labiodental-probe-upper-lip-contact-glow')).toHaveAttribute('opacity', '0');
+        await page.locator('#lip-geometry-preview').screenshot({ path: 'test-results/lip-contact-separation.png' });
+    });
+
     test('reviews an error in Analysis with two synchronized mouths and one audible voice', async ({ page }) => {
         await page.setViewportSize({ width: 1280, height: 900 });
         const spans = [[0, .2], [.2, .6], [.6, .8], [.8, 1.3], [1.31, 1.7], [2.2, 2.5]];
@@ -124,16 +149,18 @@ test.describe('Analysis — Mocked API Flow', () => {
 
         await page.locator('[data-review-voice="reference"]').click();
         expect(await audio.evaluate(element => element.muted)).toBe(false);
-        expect(await page.evaluate(() => window.reviewGains.slice(0, 2).map(gain => gain.gain.value))).toEqual([0, 1]);
+        await expect.poll(() => page.evaluate(() => window.recorder.getTelemetrySnapshot().comparison.pending)).toBe(false);
+        const workReferenceSource = await audio.getAttribute('src');
+        expect(workReferenceSource).not.toBe(workSource);
+        expect(await page.evaluate(() => window.reviewContext)).toBeUndefined();
         await page.locator('[data-review-play]').click();
         await page.evaluate(() => {
-            const context = window.reviewContext;
+            const context = new AudioContext();
+            const source = context.createMediaElementSource(document.querySelector('#analysis-review audio'));
             window.referenceAnalyser = context.createAnalyser();
-            window.youAnalyser = context.createAnalyser();
-            window.reviewGains[1].connect(window.referenceAnalyser);
-            window.reviewGains[0].connect(window.youAnalyser);
+            source.connect(window.referenceAnalyser);
             const sink = context.createGain(); sink.gain.value = 0;
-            window.referenceAnalyser.connect(sink); window.youAnalyser.connect(sink); sink.connect(context.destination);
+            window.referenceAnalyser.connect(sink); sink.connect(context.destination);
         });
         const rms = analyser => page.evaluate(key => {
             const samples = new Float32Array(window[key].fftSize);
@@ -141,7 +168,7 @@ test.describe('Analysis — Mocked API Flow', () => {
             return Math.sqrt(samples.reduce((sum, value) => sum + value * value, 0) / samples.length);
         }, analyser);
         await expect.poll(() => rms('referenceAnalyser')).toBeGreaterThan(.01);
-        await expect.poll(() => rms('youAnalyser')).toBeLessThan(.0001);
+
         const peak = await page.evaluate(() => {
             const analyser = window.referenceAnalyser;
             const spectrum = new Float32Array(analyser.frequencyBinCount);
@@ -163,7 +190,7 @@ test.describe('Analysis — Mocked API Flow', () => {
         await expect.poll(() => audio.evaluate(element => element.paused)).toBe(false);
         expect(references).toBe(1);
         await page.locator('.analysis-diff-word', { hasText: /^work$/ }).click();
-        await expect(audio).toHaveAttribute('src', workSource);
+        await expect(audio).toHaveAttribute('src', workReferenceSource);
         await page.locator('#analysis-record-new').click();
         await expect(page.locator('#analysis-input-panel')).toHaveAttribute('open');
         expect(await page.evaluate(() => window.recorder.isRecording)).toBe(false);
@@ -172,7 +199,7 @@ test.describe('Analysis — Mocked API Flow', () => {
         await page.locator('[data-review-voice="silent"]').click();
         await expect.poll(() => audio.evaluate(element => element.paused)).toBe(false);
         expect(await audio.evaluate(element => element.muted)).toBe(true);
-        expect(await page.evaluate(() => window.reviewGains.slice(0, 2).map(gain => gain.gain.value))).toEqual([0, 0]);
+        expect(await page.evaluate(() => window.recorder.getTelemetrySnapshot().comparison.playback_engine)).toBe('native_mono');
         await expect(page.locator('[data-review-context]')).toHaveText('I walk to work now Next');
         await expect(page.locator('#analysis-review output')).not.toContainText('0.000 s');
         await page.locator('#error-list button').first().click();

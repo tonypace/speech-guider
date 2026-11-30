@@ -35,18 +35,11 @@ function setup() {
     player = new AnalysisReferencePlayer(section, section.querySelector('audio'), section.querySelector('select'), {
         targetText: 'I walk to work now. Next.', studentBlob: new Blob(['test']), alignment: alignment(), contactExaggeration: { enabled: false },
     });
-    const node = () => ({ connect: vi.fn(), gain: { value: 0 } });
-    window.AudioContext = class {
-        constructor() { this.destination = {}; }
-        createMediaElementSource() { return node(); }
-        createChannelSplitter() { return node(); }
-        createGain() { return node(); }
-        async resume() {}
-        async close() {}
-    };
+    window.AudioContext = vi.fn(() => { throw new Error('Live media bridge must not be used'); });
+    window.OfflineAudioContext = class {};
     vi.spyOn(player, 'loadStudent').mockResolvedValue(tone(2.6));
     vi.spyOn(player, 'decodeReference').mockResolvedValue(tone(1.56));
-    vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:warped-reference');
+    vi.spyOn(URL, 'createObjectURL').mockImplementation(() => `blob:clip-${URL.createObjectURL.mock.calls.length}`);
     vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {});
     return player;
 }
@@ -86,14 +79,14 @@ describe('Analysis reference ownership', () => {
         vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ ok: true, json: async () => reference() }));
         await current.playContext(1.1, 1.3, 'work', { target_phoneme: 'k' });
         expect(current.audio.play).toHaveBeenCalledOnce();
-        expect(current.audioContext.createMediaElementSource).toBeDefined();
+        expect(window.AudioContext).not.toHaveBeenCalled();
         expect(current.clips.size).toBe(1);
         expect(current.displayTrace.count()).toBeGreaterThan(0);
         expect(current.audio.muted).toBe(false);
-        expect(current.gains.map(gain => gain.gain.value)).toEqual([1, 0]);
-        current.section.querySelector('[data-review-voice="reference"]').click();
+        expect(current.audio.getAttribute('src')).toBe(current.activeClip.you);
+        await current.setVoice('reference');
         expect(current.audio.muted).toBe(false);
-        expect(current.gains.map(gain => gain.gain.value)).toEqual([0, 1]);
+        expect(current.audio.getAttribute('src')).toBe(current.activeClip.reference);
         expect(current.audio.preservesPitch).toBe(true);
         current.audio.currentTime = 1.15 - current.context.start;
         current.sync(true);
@@ -135,12 +128,54 @@ describe('Analysis reference ownership', () => {
         await current.playWhole();
         expect(current.audio.play).toHaveBeenCalledOnce();
         expect(current.audio.muted).toBe(true);
-        expect(current.gains.map(gain => gain.gain.value)).toEqual([0, 0]);
+        expect(current.audio.getAttribute('src')).toBe(current.activeClip.you);
         expect(current.context.lastWord).toBe(5);
         expect(current.section.classList.contains('review-error-moment')).toBe(false);
         current.reset();
         expect(current.audio.currentTime).toBe(0);
         expect(current.context).toBeNull();
+    });
+
+    it('preserves the cursor across rapid voice switches without overlapping playback', async () => {
+        const current = setup();
+        vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ ok: true, json: async () => reference() }));
+        await current.playContext(1.1, 1.3, 'work');
+        current.audio.currentTime = .7;
+        const waiting = [];
+        vi.spyOn(current, 'ready').mockImplementation(() => new Promise(resolve => waiting.push(resolve)));
+        const first = current.setVoice('reference');
+        const second = current.setVoice('you');
+        waiting.forEach(resolve => resolve());
+        await Promise.all([first, second]);
+        expect(current.audio.currentTime).toBeCloseTo(.7);
+        expect(current.audio.getAttribute('src')).toBe(current.activeClip.you);
+        expect(current.audio.play).toHaveBeenCalledTimes(2);
+        expect(current.pending).toBe(false);
+    });
+
+    it('caches continuous mono waves and leaves the recording samples unchanged', async () => {
+        const current = setup();
+        vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ ok: true, json: async () => reference() }));
+        await current.playContext(1.1, 1.3, 'work');
+        for (const [clipIndex, [blob]] of URL.createObjectURL.mock.calls.entries()) {
+            const bytes = await new Promise(resolve => { const reader = new FileReader(); reader.onload = () => resolve(reader.result); reader.readAsArrayBuffer(blob); });
+            const view = new DataView(bytes);
+            expect(view.getUint16(22, true)).toBe(1);
+            expect(view.getUint32(24, true)).toBe(16000);
+            const samples = new Int16Array(bytes, 44);
+            if (clipIndex === 0) {
+                const original = tone(2.6).getChannelData(0);
+                const offset = Math.round(current.context.start * 16000);
+                for (let index = 0; index < samples.length; index += 157) {
+                    expect(Math.abs(samples[index] / 32768 - original[offset + index])).toBeLessThan(2 / 32768);
+                }
+            }
+            for (let first = 320; first < samples.length - 320; first += 160) {
+                const energy = samples.slice(first, first + 160).reduce((sum, value) => sum + (value / 32768) ** 2, 0);
+                expect(Math.sqrt(energy / 160)).toBeGreaterThan(.15);
+            }
+        }
+        expect(window.AudioContext).not.toHaveBeenCalled();
     });
 
     it('reuses full-sentence reference and discards a superseded selection', async () => {
@@ -160,7 +195,7 @@ describe('Analysis reference ownership', () => {
         expect(current.audio.play).toHaveBeenCalledOnce();
         await current.playContext(1.1, 1.3, 'work', { target_phoneme: 'k' });
         expect(fetchMock).toHaveBeenCalledOnce();
-        expect(URL.createObjectURL).toHaveBeenCalledTimes(2); // The first context reuses its cached pair.
+        expect(URL.createObjectURL).toHaveBeenCalledTimes(4); // Two cached mono clips per context.
     });
 
     it('does not start playback after disposal during reference preparation', async () => {
