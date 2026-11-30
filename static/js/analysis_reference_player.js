@@ -2,6 +2,7 @@ import { DEFAULT_STATE, SvgArticulatoryRenderer } from './svg_articulatory_rende
 import { mappedReferenceTime, referenceTimeMap, selectContext } from './analysis_timing.js';
 import { stretchReference } from './audio_timewarp.js';
 import { encodePcmWav } from './audio_conversion.js';
+import { createDisplayTrace } from './r5_display_trace.js';
 
 /** Student media owns the clock; the reference follows aligned landmarks. */
 export class AnalysisReferencePlayer {
@@ -20,6 +21,8 @@ export class AnalysisReferencePlayer {
         this.anchors = null;
         this.section.querySelector('[data-review-voice="reference"]').disabled = true;
         this.referenceData = null;
+        this.displayTrace = null;
+        this.displayStreamId = null;
         this.referencePromise = null;
         this.warpUrl = null;
         this.generation = 0;
@@ -69,7 +72,7 @@ export class AnalysisReferencePlayer {
             this.referencePromise = (async () => {
                 const response = await fetch('/api/reference-animation', {
                     method: 'POST', headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({ target_text: this.options.targetText, include_alignment: true, capture_parity: false }),
+                    body: JSON.stringify({ target_text: this.options.targetText, include_alignment: true, capture_parity: true }),
                     signal: this.request.signal,
                 });
                 const data = await response.json();
@@ -125,6 +128,11 @@ export class AnalysisReferencePlayer {
             if (this.disposed || generation !== this.generation) return;
             const anchors = referenceTimeMap(this.options.alignment, data.alignment, context);
             this.referenceData = data;
+            if (data.parity_stream_id && this.displayStreamId !== data.parity_stream_id) {
+                this.displayTrace?.stop();
+                this.displayTrace = createDisplayTrace({ streamId: data.parity_stream_id, view: 'Analysis', side: 'reference' });
+                this.displayStreamId = data.parity_stream_id;
+            }
             const warped = stretchReference(data.audioBuffer, anchors);
             if (this.warpUrl) URL.revokeObjectURL(this.warpUrl);
             this.warpUrl = URL.createObjectURL(encodePcmWav(warped));
@@ -197,8 +205,15 @@ export class AnalysisReferencePlayer {
             return false;
         }
         const data = this.referenceData;
-        const frame = data.frames[Math.min(data.frames.length - 1, Math.max(0, Math.floor(mapped.time * data.frame_rate)))];
+        const index = Math.min(data.frames.length - 1, Math.max(0, Math.floor(mapped.time * data.frame_rate)));
+        const frame = data.frames[index];
         this.renderer.setState({ ...DEFAULT_STATE, ...frame });
+        if (this.displayTrace) {
+            const center = data.center_samples?.[index] ?? index * 320 + 160;
+            this.displayTrace.record({ renderer: this.renderer, input: { ...DEFAULT_STATE, ...frame },
+                audioTimeS: mapped.time, playbackRate: speed,
+                selection: { left_center_sample: center, right_center_sample: center, alpha: 0 } });
+        }
         const inError = time >= this.context.errorStart && time <= this.context.errorEnd;
         this.section.classList.toggle('review-error-moment', inError);
         this.section.querySelector('[data-review-moment]').textContent = inError ? 'Sound to check — now' : 'Two mouths · one synchronized timeline';
@@ -239,6 +254,7 @@ export class AnalysisReferencePlayer {
         this.disposed = true;
         this.generation++;
         this.request.abort();
+        this.displayTrace?.stop();
         this.pauseReference();
         this.listeners.forEach(([target, type, handler]) => target.removeEventListener(type, handler));
         this.reference.removeAttribute('src');

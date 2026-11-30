@@ -203,6 +203,14 @@ def smoke(bundle: Path) -> None:
                 }:
                     raise RuntimeError("Unexpected desktop health response.")
                 root = _request(first.base, "/")
+                version_label = f"Version {metadata['CFBundleShortVersionString']}".encode()
+                if version_label not in root or b'id="dev-feedback-fields"' not in root:
+                    raise RuntimeError("The packaged report UI or visible version is stale.")
+                report_choices = json.loads(_request(first.base, "/api/feedback-preferences"))[
+                    "selections"
+                ]
+                report_choices.update(grade="G7", level="B", fluency=["hesitation"])
+                _request(first.base, "/api/feedback-preferences", report_choices, method="PUT")
                 if b"__SPEECH_GUIDER_DESKTOP__ = true" not in root:
                     raise RuntimeError("The desktop template is missing.")
                 if (b"desktop-asset-setup" in root) == bundled_assets:
@@ -250,6 +258,9 @@ def smoke(bundle: Path) -> None:
                 if second.port in (DEFAULT_PORT, first.port):
                     raise RuntimeError("The relaunch reused an occupied port.")
                 second_root = _request(second.base, "/")
+                restored_report = json.loads(_request(second.base, "/api/feedback-preferences"))
+                if restored_report["selections"] != report_choices:
+                    raise RuntimeError("Report selections did not survive the desktop relaunch.")
                 if (
                     b'"microphone_device_id": "smoke-mic-1"' not in second_root
                     or b'"contact_enabled": false' not in second_root

@@ -92,6 +92,14 @@ The SVG renderer owns tract drawing;
 lab controllers own interaction. The template and large controllers still contain
 mixed presentation/state logic; decomposition is prioritized in the review.
 
+## Classroom developer reports
+
+The [report workflow](classroom-reports.md) uses persistent grouped labels and
+automatic diagnostic attachments. Pseudonyms advance after successful saves;
+previous speakers restore their saved attributes. Training exclusion defaults on
+and is recorded separately from developer-review permission. Preferences live in
+app data, so desktop loopback-port changes preserve them.
+
 ## Current operational limits
 
 Inference gates, progress history, and caches are process-local: run one backend

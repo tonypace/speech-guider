@@ -1,7 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { createDisplayTrace, PARITY_SCHEMA, SVG_INPUT_KEYS } from '../../static/js/r5_display_trace.js';
 import { showAnalysisTrajectory } from '../../static/js/analysis_trajectory.js';
-import { initFeedbackExport } from '../../static/js/feedback_export.js';
 import { isExact16kMonoPcm16Wav } from '../../static/js/recorder.js';
 
 function make16kMonoPcm16WavBuffer(sampleCount = 320, sampleRate = 16000, channels = 1) {
@@ -157,109 +156,4 @@ describe('R5 parity telemetry & R6 intake frontend', () => {
         recorder.destroy();
     });
 
-    it('renders parity attachment preview and submits parity + R6 intake fields from feedback modal', async () => {
-        document.body.innerHTML = `
-            <select id="diagnostic-passage-select"><option value="g2_block_a_codas" selected>Drill A</option></select>
-            <textarea id="target_text">I walk to work as it's only a short trip.</textarea>
-            <button type="button" data-dev-export-tab="analysis">Send to Developer</button>
-            <div id="dev-feedback-modal" class="hidden">
-                <span id="dev-feedback-tab-label"></span>
-                <span id="dev-feedback-audio-badge"></span>
-                <form id="dev-feedback-form">
-                    <div id="dev-feedback-categories"></div>
-                    <textarea id="dev-feedback-note"></textarea>
-                    <input id="dev-feedback-include-parity" type="checkbox" />
-                    <div id="dev-feedback-attachments-preview"></div>
-                    <input id="dev-feedback-intake-enabled" type="checkbox" />
-                    <input id="dev-feedback-intake-speaker" type="text" />
-                    <input id="dev-feedback-intake-l1" type="text" value="Mandarin" />
-                    <select id="dev-feedback-intake-mic"><option value="wireless_nr" selected>wireless_nr</option></select>
-                    <select id="dev-feedback-intake-judgment"><option value="worth_cueing" selected>worth_cueing</option></select>
-                    <select id="dev-feedback-intake-realization"><option value="deleted" selected>deleted</option></select>
-                    <select id="dev-feedback-intake-animflag"><option value="missed_closure" selected>missed_closure</option></select>
-                    <input id="dev-feedback-intake-perm-review" type="checkbox" checked />
-                    <input id="dev-feedback-intake-perm-training" type="checkbox" />
-                    <p id="dev-feedback-status"></p>
-                    <button type="button" id="dev-feedback-cancel">Cancel</button>
-                    <button type="submit" id="dev-feedback-submit">Save Packet</button>
-                </form>
-            </div>
-        `;
-
-        const displayTrace = createDisplayTrace({
-            streamId: 'analysis-student-xyz',
-            view: 'Analysis',
-            side: 'student',
-        });
-        displayTrace.record({
-            renderer: { contactExaggeration: { enabled: false } },
-            input: Object.fromEntries(SVG_INPUT_KEYS.map((k) => [k, 0.4])),
-            audioTimeS: 0.01,
-            playbackRate: 1.0,
-            selection: { left_center_sample: 160, right_center_sample: 160, alpha: 0 },
-        });
-        window.currentTab = 'analysis';
-        window.recorder = {
-            lastAudioBlob: new Blob(['wav'], { type: 'audio/wav' }),
-            lastAnalysisResult: {
-                status: 'complete',
-                audio_quality: { clipping_detected: false, near_zero_frame_fraction: 0.0 },
-            },
-            getTelemetrySnapshot: () => ({
-                prompt_id: 'g2_block_a_codas',
-                contact_exaggeration: { enabled: false, showContactHighlight: false },
-                playback_rate: 1.0,
-                audio_quality: { clipping_detected: false },
-                parityStreams: [{
-                    stream_id: 'analysis-student-xyz',
-                    view: 'Analysis',
-                    side: 'student',
-                    displayTrace,
-                    displayMeta: { playback_rate: 1.0 },
-                }],
-            }),
-        };
-
-        const fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValue({
-            ok: true,
-            json: async () => ({
-                success: true,
-                folder_name: '20261129_analysis_123456',
-                r6_intake: { recording_id: 'rec_001' },
-            }),
-        });
-
-        initFeedbackExport();
-        document.querySelector('[data-dev-export-tab="analysis"]').click();
-
-        expect(document.getElementById('dev-feedback-include-parity').checked).toBe(true);
-        expect(document.getElementById('dev-feedback-attachments-preview').textContent)
-            .toContain('r5_parity/analysis-student-xyz/');
-
-        document.getElementById('dev-feedback-intake-enabled').checked = true;
-        document.getElementById('dev-feedback-intake-speaker').value = 'spk_09';
-        document.getElementById('dev-feedback-form').dispatchEvent(new Event('submit', { cancelable: true }));
-
-        await vi.waitFor(() => {
-            expect(fetchSpy).toHaveBeenCalledOnce();
-        });
-        const [, opts] = fetchSpy.mock.calls[0];
-        expect(opts.body.get('include_parity_trace')).toBe('true');
-        expect(opts.body.has('parity_streams_json')).toBe(false);
-        const attachment = opts.body.get('parity_streams_file');
-        expect(attachment.name).toBe('parity_streams.json');
-        const text = await new Promise((resolve, reject) => {
-            const reader = new FileReader();
-            reader.onload = () => resolve(reader.result);
-            reader.onerror = reject;
-            reader.readAsText(attachment);
-        });
-        const streams = JSON.parse(text);
-        expect(streams[0].stream_id).toBe('analysis-student-xyz');
-        expect(JSON.parse(streams[0].display_trace_json).frames).toHaveLength(1);
-        const intake = JSON.parse(opts.body.get('intake_json'));
-        expect(intake.speaker_id).toBe('spk_09');
-        expect(intake.mic_profile).toBe('wireless_nr');
-        expect(intake.listener_judgment).toBe('worth_cueing');
-    });
 });

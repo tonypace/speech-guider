@@ -46,7 +46,7 @@ function tone(duration) {
     return { sampleRate, length: data.length, numberOfChannels: 1, getChannelData: () => data };
 }
 
-const reference = () => ({ alignment: alignment(.6), frames: Array.from({ length: 90 }, () => ({ lip_aperture: .3 })), frame_rate: 50, audio_base64: 'AA==', audio_format: 'wav' });
+const reference = () => ({ alignment: alignment(.6), frames: Array.from({ length: 90 }, () => ({ lip_aperture: .3 })), frame_rate: 50, audio_base64: 'AA==', audio_format: 'wav', parity_stream_id: 'analysis-reference-fixture' });
 
 describe('Analysis contextual timing', () => {
     it('includes exactly two prior syllables and stops before the next pause', () => {
@@ -76,6 +76,7 @@ describe('Analysis reference ownership', () => {
         await current.playContext(1.1, 1.3, 'work', { target_phoneme: 'k' });
         expect(current.audio.play).toHaveBeenCalledOnce();
         expect(current.reference.play).toHaveBeenCalledOnce();
+        expect(current.displayTrace.count()).toBeGreaterThan(0);
         expect(current.audio.muted).toBe(false);
         expect(current.reference.muted).toBe(true);
         current.section.querySelector('[data-review-voice="reference"]').click();

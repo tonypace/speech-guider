@@ -381,7 +381,7 @@ describe('settings panel behavior', () => {
                         speed_up: '',
                         speed_down: '',
                     },
-                    parity_trace_enabled: false,
+                    parity_trace_enabled: true,
                 }),
             });
             expect(window.__SPEECH_GUIDER_SETTINGS__).toEqual(savedPayload);

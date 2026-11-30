@@ -4,16 +4,7 @@
 
 import { getSettings } from './microphone.js';
 
-const FEEDBACK_CATEGORIES = [
-    'Bug report',
-    'Dysfluent speech',
-    '/t/ /d/ ends',
-    '/r/ ends',
-    'Timing',
-    'Bad animation',
-    'Missed / false cue',
-    'Other',
-];
+import { applyReportChange, buildReportFields, readSelections, renderSelections } from './feedback_form.js';
 
 function fallbackExaggeration() {
     return { enabled: false, showContactHighlight: false };
@@ -24,11 +15,14 @@ export function collectTabContext(tabName) {
     const micLabel = getSettings().microphone_label || '';
 
     if (tabName === 'analysis') {
-        const targetText = document.getElementById('target_text')?.value || '';
+        const targetText = window.recorder?.lastAnalysisResult?.target_text || document.getElementById('target_text')?.value || '';
         const res = window.recorder?.lastAnalysisResult || null;
         const snap = window.recorder?.getTelemetrySnapshot?.() || null;
         const compactPayload = res
             ? {
+                analysis: res,
+                reference: snap?.reference || null,
+                comparison: snap?.comparison || null,
                 status: res.status,
                 integration_meta: res.integration_meta,
                 alignment_meta: res.alignment_meta,
@@ -93,6 +87,8 @@ export function collectTabContext(tabName) {
         audioBlob: lab?.lastStudentAudioBlob || null,
         audioFilename: 'comparison_student.wav',
         payload: {
+            reference: lab?.lastReferenceResult || null,
+            student_analysis: lab?.lastStudentResult || null,
             reference_loaded: Boolean(lab?.referenceLoaded),
             student_loaded: Boolean(lab?.studentLoaded),
             reference_source: snap?.reference_source ?? null,
@@ -113,217 +109,149 @@ export function collectTabContext(tabName) {
     };
 }
 
-function renderAttachmentPreview(previewEl, ctx, includeParity) {
-    if (!previewEl) return;
-    const lines = ['Attachments: interaction.json, note.txt'];
-    if (ctx.audioBlob) {
-        lines[0] += `, ${ctx.audioFilename}`;
-    }
-    if (includeParity) {
-        if (ctx.parityStreams.length > 0) {
-            ctx.parityStreams.forEach((stream) => {
-                const displayCount = stream.displayTrace?.count?.() ?? 0;
-                const displayNote = displayCount > 0 ? `, display_frames.json (${displayCount} frames)` : '';
-                lines.push(
-                    `+ r5_parity/${stream.stream_id}/ (build.json, input_pcm.npy, raw_windows.npy, committed_11ch.npy, packet_index.json${displayNote})`,
-                );
-            });
-        } else {
-            lines.push(
-                `R5 parity trace unavailable: ${ctx.parityUnavailableReason || 'Enable R5 parity trace in Settings and re-analyze to attach.'}`,
-            );
-        }
-    }
-    previewEl.textContent = '';
-    lines.forEach((line) => {
-        const row = document.createElement('div');
-        row.textContent = line;
-        previewEl.appendChild(row);
-    });
-}
-
 export function initFeedbackExport() {
     const modal = document.getElementById('dev-feedback-modal');
     const form = document.getElementById('dev-feedback-form');
-    const cancelBtn = document.getElementById('dev-feedback-cancel');
-    const categoriesBox = document.getElementById('dev-feedback-categories');
-    const noteInput = document.getElementById('dev-feedback-note');
-    const statusEl = document.getElementById('dev-feedback-status');
-    const tabLabel = document.getElementById('dev-feedback-tab-label');
-    const audioBadge = document.getElementById('dev-feedback-audio-badge');
-    const includeParityBox = document.getElementById('dev-feedback-include-parity');
-    const attachmentsPreview = document.getElementById('dev-feedback-attachments-preview');
-    const intakeEnabledBox = document.getElementById('dev-feedback-intake-enabled');
-    const intakeSpeakerInput = document.getElementById('dev-feedback-intake-speaker');
-    const intakeL1Input = document.getElementById('dev-feedback-intake-l1');
-    const intakeMicSelect = document.getElementById('dev-feedback-intake-mic');
-    const intakeJudgmentSelect = document.getElementById('dev-feedback-intake-judgment');
-    const intakeRealizationSelect = document.getElementById('dev-feedback-intake-realization');
-    const intakeAnimFlagSelect = document.getElementById('dev-feedback-intake-animflag');
-    const intakePermReviewBox = document.getElementById('dev-feedback-intake-perm-review');
-    const intakePermTrainingBox = document.getElementById('dev-feedback-intake-perm-training');
-    const submitBtn = document.getElementById('dev-feedback-submit');
-    if (!modal || !form || !categoriesBox) return;
-
+    const fields = document.getElementById('dev-feedback-fields');
+    if (!modal || !form || !fields) return;
+    buildReportFields(fields);
+    const submit = document.getElementById('dev-feedback-submit');
+    const status = document.getElementById('dev-feedback-status');
+    const note = document.getElementById('dev-feedback-note');
+    const cancel = document.getElementById('dev-feedback-cancel');
     let activeTab = 'analysis';
+    let preferences = null;
+    let saveQueue = Promise.resolve();
+    let opener = null;
+    let closeTimer = null;
+    let noteTimer = null;
+    let busy = false;
 
-    if (categoriesBox.children.length === 0) {
-        FEEDBACK_CATEGORIES.forEach((label) => {
-            const pill = document.createElement('label');
-            pill.className = 'inline-flex items-center gap-1.5 rounded-full border border-gray-300 bg-gray-50 px-3 py-1 text-xs text-gray-700 cursor-pointer hover:bg-blue-50';
-            const input = document.createElement('input');
-            input.type = 'checkbox';
-            input.value = label;
-            input.className = 'rounded text-blue-600';
-            const span = document.createElement('span');
-            span.textContent = label;
-            pill.append(input, span);
-            categoriesBox.appendChild(pill);
-        });
-    }
-
-    const refreshPreview = () => {
-        const ctx = collectTabContext(activeTab);
-        renderAttachmentPreview(attachmentsPreview, ctx, Boolean(includeParityBox?.checked));
-        return ctx;
+    const api = async (url, options) => {
+        const response = await fetch(url, options);
+        const data = await response.json();
+        if (!response.ok) throw new Error(typeof data.detail === 'string' ? data.detail : 'Could not save report.');
+        return data;
     };
-
-    includeParityBox?.addEventListener('change', refreshPreview);
-
-    const openModal = (tabName) => {
-        activeTab = tabName || window.currentTab || 'analysis';
-        const ctx = collectTabContext(activeTab);
-        if (tabLabel) tabLabel.textContent = activeTab;
-        if (audioBadge) {
-            audioBadge.textContent = ctx.audioBlob ? 'Includes recorded audio' : 'No audio recorded yet (metadata/text only)';
-            audioBadge.className = ctx.audioBlob
-                ? 'inline-flex items-center rounded-full bg-emerald-100 px-2.5 py-0.5 text-xs font-medium text-emerald-800'
-                : 'inline-flex items-center rounded-full bg-gray-100 px-2.5 py-0.5 text-xs font-medium text-gray-600';
-        }
-        if (includeParityBox) {
-            includeParityBox.checked = Boolean(
-                getSettings().parity_trace_enabled && ctx.parityStreams.length > 0,
-            );
-        }
-        if (intakeEnabledBox) intakeEnabledBox.checked = false;
-        if (statusEl) statusEl.textContent = '';
-        if (noteInput) noteInput.value = '';
-        categoriesBox.querySelectorAll('input[type="checkbox"]').forEach((cb) => {
-            cb.checked = false;
-        });
-        renderAttachmentPreview(attachmentsPreview, ctx, Boolean(includeParityBox?.checked));
-        modal.classList.remove('hidden');
-        noteInput?.focus();
-    };
-
-    const closeModal = () => {
+    const close = () => {
+        if (busy) return;
+        clearTimeout(closeTimer);
+        clearTimeout(noteTimer);
+        if (!fields.disabled) retain();
         modal.classList.add('hidden');
+        document.body.classList.remove('feedback-open');
+        opener?.focus();
     };
-
-    document.querySelectorAll('[data-dev-export-tab]').forEach((btn) => {
-        btn.addEventListener('click', () => openModal(btn.getAttribute('data-dev-export-tab')));
+    const retain = () => {
+        if (!preferences || busy) return;
+        const selections = readSelections(fields);
+        preferences.selections = selections;
+        saveQueue = saveQueue.then(() => api('/api/feedback-preferences', {
+            method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(selections),
+        })).catch(() => { status.textContent = 'Selections could not be retained. Saving the report will retry.'; });
+    };
+    fields.addEventListener('change', event => {
+        if (event.target.name === 'judgment') return;
+        applyReportChange(fields, event.target, preferences);
+        retain();
     });
-
-    cancelBtn?.addEventListener('click', closeModal);
-    modal.addEventListener('click', (event) => {
-        if (event.target === modal) closeModal();
+    fields.addEventListener('click', event => {
+        if (event.target.name !== 'judgment') return;
+        applyReportChange(fields, event.target, preferences);
+        retain();
     });
-
-    form.addEventListener('submit', async (event) => {
-        event.preventDefault();
-        const ctx = collectTabContext(activeTab);
-        const includeParity = Boolean(includeParityBox?.checked);
-        const intakeEnabled = Boolean(intakeEnabledBox?.checked);
-
-        if (intakeEnabled) {
-            if (!ctx.audioBlob) {
-                if (statusEl) statusEl.textContent = 'Record or load audio before saving to R6 intake.';
-                return;
-            }
-            if (!intakeSpeakerInput?.value?.trim()) {
-                if (statusEl) statusEl.textContent = 'Enter a pseudonymous Speaker ID for R6 intake.';
-                intakeSpeakerInput?.focus();
-                return;
-            }
-        }
-
-        if (submitBtn) submitBtn.disabled = true;
-        if (statusEl) statusEl.textContent = 'Saving packet…';
-
-        const selectedCats = Array.from(categoriesBox.querySelectorAll('input[type="checkbox"]:checked'))
-            .map((cb) => cb.value);
-        const formData = new FormData();
-        formData.append('tab', ctx.tab);
-        formData.append('categories', JSON.stringify(selectedCats));
-        formData.append('note', noteInput?.value || '');
-        formData.append('target_text', ctx.targetText);
-        formData.append('payload_json', JSON.stringify(ctx.payload));
-        formData.append('include_parity_trace', String(includeParity));
-
-        if (includeParity) {
-            const streamsPayload = ctx.parityStreams.map((stream) => {
-                const hasDisplay = (stream.displayTrace?.count?.() ?? 0) > 0;
-                const displayAtt = hasDisplay ? stream.displayTrace.attachment() : null;
-                return {
-                    stream_id: stream.stream_id,
-                    view: stream.view,
-                    side: stream.side,
-                    display_meta: stream.displayMeta || {},
-                    display_trace_json: displayAtt?.text || null,
-                };
-            });
-            if (streamsPayload.length === 0 && ctx.parityUnavailableReason) {
-                streamsPayload.push({ unavailable_reason: ctx.parityUnavailableReason });
-            }
-            // Display geometry can exceed the multipart parser's 1 MB text-field limit.
-            formData.append('parity_streams_file', new Blob(
-                [JSON.stringify(streamsPayload)], { type: 'application/json' },
-            ), 'parity_streams.json');
-        }
-
-        if (intakeEnabled) {
-            formData.append('intake_json', JSON.stringify({
-                enabled: true,
-                task_id: 'G2',
-                speaker_id: intakeSpeakerInput?.value?.trim() || '',
-                l1_background: intakeL1Input?.value?.trim() || 'unspecified',
-                mic_profile: intakeMicSelect?.value || 'device_builtin',
-                prompt_id: ctx.promptId || 'custom',
-                permission_review: Boolean(intakePermReviewBox?.checked),
-                permission_training: Boolean(intakePermTrainingBox?.checked),
-                listener_judgment: intakeJudgmentSelect?.value || '',
-                heard_realization: intakeRealizationSelect?.value || '',
-                animation_flag: intakeAnimFlagSelect?.value || '',
-            }));
-        }
-
-        if (ctx.audioBlob) {
-            formData.append('audio', ctx.audioBlob, ctx.audioFilename);
-        }
-
+    fields.addEventListener('input', event => {
+        if (event.target.name !== 'animation_note') return;
+        clearTimeout(noteTimer);
+        noteTimer = setTimeout(retain, 350);
+    });
+    const open = async button => {
+        clearTimeout(closeTimer);
+        opener = button;
+        activeTab = button.getAttribute('data-dev-export-tab') || window.currentTab || 'analysis';
+        document.getElementById('dev-feedback-tab-label').textContent = activeTab;
+        const context = collectTabContext(activeTab);
+        document.getElementById('dev-feedback-audio-badge').textContent = context.audioBlob ? 'Recording attached' : 'No recording available';
+        status.textContent = preferences ? '' : 'Loading saved selections…';
+        modal.classList.remove('hidden');
+        document.body.classList.add('feedback-open');
+        fields.disabled = true;
+        submit.disabled = true;
         try {
-            const resp = await fetch('/api/export-feedback', {
-                method: 'POST',
-                body: formData,
+            if (!preferences) preferences = await api('/api/feedback-preferences');
+            renderSelections(fields, preferences);
+            fields.disabled = false;
+            submit.disabled = false;
+            status.textContent = '';
+            fields.querySelector('input')?.focus();
+        } catch (error) {
+            status.textContent = `${error.message} Close and reopen to retry.`;
+        }
+    };
+    document.querySelectorAll('[data-dev-export-tab]').forEach(button => {
+        button.addEventListener('click', () => { void open(button); });
+    });
+    cancel?.addEventListener('click', close);
+    modal.addEventListener('click', event => { if (event.target === modal) close(); });
+    modal.addEventListener('keydown', event => {
+        if (event.key === 'Escape') { event.preventDefault(); close(); }
+        if (event.key !== 'Tab') return;
+        const focusable = [...modal.querySelectorAll('button:not(:disabled), input:not(:disabled), select:not(:disabled), textarea:not(:disabled)')]
+            .filter(element => !element.closest('.hidden') && !element.closest('fieldset:disabled'))
+            .filter(element => {
+                if (element.type !== 'radio' || element.checked) return true;
+                const group = [...form.querySelectorAll(`input[type="radio"][name="${element.name}"]`)];
+                return !group.some(radio => radio.checked) && group[0] === element;
             });
-            if (!resp.ok) {
-                const err = await resp.json().catch(() => null);
-                throw new Error(err?.detail || `HTTP ${resp.status}`);
-            }
-            const data = await resp.json();
-            if (statusEl) {
-                const intakeNote = data.r6_intake?.recording_id
-                    ? ` + R6 intake (${data.r6_intake.recording_id})`
-                    : '';
-                statusEl.textContent = `Saved to Builds folder (${data.folder_name})${intakeNote}.`;
-            }
-            setTimeout(closeModal, 900);
-        } catch (err) {
-            if (statusEl) {
-                statusEl.textContent = `Export failed: ${err.message}`;
-            }
+        const first = focusable[0], last = focusable.at(-1);
+        if (event.shiftKey && document.activeElement === first) { event.preventDefault(); last?.focus(); }
+        else if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first?.focus(); }
+    });
+    form.addEventListener('submit', async event => {
+        event.preventDefault();
+        if (busy || !preferences) return;
+        clearTimeout(noteTimer);
+        const selections = readSelections(fields);
+        busy = true;
+        submit.disabled = true;
+        fields.disabled = true;
+        note.disabled = true;
+        cancel.disabled = true;
+        status.textContent = 'Saving report…';
+        let success = false;
+        try {
+            await saveQueue;
+            const context = collectTabContext(activeTab);
+            const streams = context.parityStreams.map(stream => ({
+                stream_id: stream.stream_id, view: stream.view, side: stream.side,
+                display_meta: stream.displayMeta || {},
+                display_trace_json: stream.displayTrace?.count?.() ? stream.displayTrace.attachment().text : null,
+            }));
+            if (!streams.length) streams.push({ unavailable_reason: context.parityUnavailableReason || 'No live animation trace is available in this view.' });
+            const body = new FormData();
+            body.append('tab', context.tab);
+            body.append('note', note.value);
+            body.append('target_text', context.targetText);
+            body.append('report_json', JSON.stringify(selections));
+            body.append('payload_file', new Blob([JSON.stringify({ ...context.payload, prompt_id: context.promptId })], { type: 'application/json' }), 'report_data.json');
+            body.append('include_parity_trace', 'true');
+            body.append('parity_streams_file', new Blob([JSON.stringify(streams)], { type: 'application/json' }), 'parity_streams.json');
+            if (context.audioBlob) body.append('audio', context.audioBlob, context.audioFilename);
+            const result = await api('/api/export-feedback', { method: 'POST', body });
+            preferences = result.preferences;
+            renderSelections(fields, preferences);
+            note.value = '';
+            status.textContent = `Saved ${selections.speaker_id}. Next: ${preferences.selections.speaker_id}.`;
+            success = true;
+            closeTimer = setTimeout(close, 900);
+        } catch (error) {
+            status.textContent = `Save failed: ${error.message}`;
         } finally {
-            if (submitBtn) submitBtn.disabled = false;
+            busy = false;
+            submit.disabled = success;
+            fields.disabled = success;
+            note.disabled = false;
+            cancel.disabled = false;
         }
     });
 }

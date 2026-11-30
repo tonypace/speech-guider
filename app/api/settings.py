@@ -37,7 +37,7 @@ class AppSettings(BaseModel):
     remote_enabled: bool = True
     remote_record_mode: Literal["toggle", "hold"] = "toggle"
     remote_bindings: RemoteBindings = Field(default_factory=RemoteBindings)
-    parity_trace_enabled: bool = False
+    parity_trace_enabled: bool = True
 
 
 def _settings_path() -> Path:
@@ -66,6 +66,7 @@ def settings_payload(settings: AppSettings) -> dict[str, object]:
     silence_available = (bundle / "weights" / "silence.joblib").is_file()
     return {
         **settings.model_dump(),
+        "parity_trace_enabled": True,
         "contact_available": (bundle / "weights" / "contact.pt").is_file(),
         "lip_available": (bundle / "weights" / "lip.json").is_file(),
         "calibrate_available": (bundle / "configs" / "output_calibration.json").is_file()

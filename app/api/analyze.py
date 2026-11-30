@@ -808,7 +808,9 @@ async def analyze_audio(
     audio: UploadFile = File(..., description="Audio file to analyze"),
     target_text: str = Form(..., description="Target sentence to practice"),
     job_id: str | None = Form(default=None, description="Optional reserved analysis job ID"),
-    capture_parity: bool | None = Form(default=None, description="Opt-in R5 parity trace capture"),
+    capture_parity: bool | None = Form(
+        default=None, description="Override automatic decoder capture"
+    ),
     view: str = Form(default="Analysis", description="UI view requesting analysis"),
     side: str = Form(default="student", description="Renderer side requesting analysis"),
 ) -> JSONResponse:
@@ -840,9 +842,7 @@ async def analyze_audio(
             "dental_enabled": settings.dental_enabled,
             "silence_mode": settings.silence_mode,
         }
-        resolved_capture = (
-            capture_parity if isinstance(capture_parity, bool) else settings.parity_trace_enabled
-        )
+        resolved_capture = capture_parity if isinstance(capture_parity, bool) else True
         resolved_view = view if isinstance(view, str) and view.strip() else "Analysis"
         resolved_side = side if isinstance(side, str) and side.strip() else "student"
         result = await run_with_semaphore(

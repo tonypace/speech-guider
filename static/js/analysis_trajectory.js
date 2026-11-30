@@ -256,6 +256,13 @@ export function showAnalysisTrajectory(container, trajectory, blob, options = {}
     dispose.getContactExaggeration = () => ({ ...renderer.contactExaggeration });
     dispose.getPlaybackRate = () => Number(speed.value) || 1;
     dispose.getDisplayTrace = () => displayTrace;
+    dispose.getReferenceTrace = () => referenceReview?.displayTrace || null;
+    dispose.getReferenceData = () => {
+        if (!referenceReview?.referenceData) return null;
+        const data = { ...referenceReview.referenceData };
+        delete data.audioBuffer;
+        return data;
+    };
     dispose.pause = () => {
         referenceReview?.pauseReference();
         audio.pause();
@@ -270,6 +277,8 @@ export function showAnalysisTrajectory(container, trajectory, blob, options = {}
         context_start: referenceReview.context?.start ?? null,
         context_end: referenceReview.context?.end ?? null,
         matched_landmarks: referenceReview.anchors?.length || 0,
+        landmarks: referenceReview.anchors,
+        context: referenceReview.context,
     } : null;
 
     dispose.seekTo = (startTime, endTime = null, label = '') => {

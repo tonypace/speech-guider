@@ -45,7 +45,7 @@ class ReferenceAnimationRequest(BaseModel):
     tts_provider: str = Field(default="omnivoice", description="TTS provider to use")
     include_alignment: bool = False
     capture_parity: bool | None = Field(
-        default=None, description="Opt-in R5 parity trace capture for reference synthesis"
+        default=None, description="Override automatic reference decoder capture"
     )
 
 
@@ -264,11 +264,7 @@ async def generate_reference_animation(
     if not request.target_text.strip():
         raise HTTPException(status_code=400, detail="Please enter reference text.")
     settings = load_settings()
-    capture_parity = (
-        request.capture_parity
-        if request.capture_parity is not None
-        else settings.parity_trace_enabled
-    )
+    capture_parity = request.capture_parity if request.capture_parity is not None else True
     if request.tts_provider == "omnivoice":
         prebaked = get_prebaked_reference(request.target_text)
         if prebaked and isinstance(prebaked.get("frames"), list):

@@ -237,39 +237,4 @@ describe('Diagnostic Analysis Tab UI', () => {
         expect(document.getElementById('target_text').value).toContain('sheep');
     });
 
-    it('opens dev feedback modal and posts categories + note to /api/export-feedback', async () => {
-        document.body.insertAdjacentHTML('beforeend', `
-            <button type="button" data-dev-export-tab="analysis">Send to Developer</button>
-            <div id="dev-feedback-modal" class="hidden">
-                <form id="dev-feedback-form">
-                    <span id="dev-feedback-tab-label"></span>
-                    <span id="dev-feedback-audio-badge"></span>
-                    <div id="dev-feedback-categories"></div>
-                    <textarea id="dev-feedback-note"></textarea>
-                    <p id="dev-feedback-status" class="hidden"></p>
-                    <button type="button" id="dev-feedback-cancel">Cancel</button>
-                    <button type="submit" id="dev-feedback-submit">Save</button>
-                </form>
-            </div>
-        `);
-
-        const { initFeedbackExport } = await import('../../static/js/feedback_export.js');
-        initFeedbackExport();
-
-        const fetchMock = vi.spyOn(global, 'fetch').mockResolvedValue({
-            ok: true,
-            json: async () => ({ success: true, folder: '/tmp/feedback_1', saved_files: ['note.txt'] }),
-        });
-
-        document.querySelector('[data-dev-export-tab="analysis"]').click();
-        const modal = document.getElementById('dev-feedback-modal');
-        expect(modal.classList.contains('hidden')).toBe(false);
-
-        const firstCheckbox = modal.querySelector('input[type="checkbox"]');
-        firstCheckbox.checked = true;
-        document.getElementById('dev-feedback-note').value = 'Spurious /t/ release';
-
-        document.getElementById('dev-feedback-form').dispatchEvent(new Event('submit', { cancelable: true, bubbles: true }));
-        await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledWith('/api/export-feedback', expect.objectContaining({ method: 'POST' })));
-    });
 });

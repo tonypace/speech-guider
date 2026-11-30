@@ -58,7 +58,7 @@ def test_root_renders_default_settings_and_contact_availability(
                 "speed_up": "",
                 "speed_down": "",
             },
-            "parity_trace_enabled": False,
+            "parity_trace_enabled": True,
             "contact_available": False,
             "lip_available": False,
             "calibrate_available": False,

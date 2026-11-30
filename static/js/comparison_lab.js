@@ -42,6 +42,8 @@ class ComparisonLab {
         this.studentDisplayTrace = null;
         this.lastReferenceMeta = null;
         this.lastStudentMeta = null;
+        this.lastReferenceResult = null;
+        this.lastStudentResult = null;
 
         // Bind methods
         this.handleTextInput = this.handleTextInput.bind(this);
@@ -329,7 +331,7 @@ class ComparisonLab {
         this.updateUIState();
 
         try {
-            const captureParity = Boolean(getSettings().parity_trace_enabled);
+            const captureParity = true;
             const response = await fetch('/api/reference-animation', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
@@ -387,6 +389,7 @@ class ComparisonLab {
                 parity_trace_summary: data.parity_trace_summary || null,
                 parity_trace_unavailable_reason: data.parity_trace_unavailable_reason || null,
             };
+            this.lastReferenceResult = data;
 
             // Load into controller
             const loaded = await this.controller.loadReference(data.frames, data.audio_base64, () => requestId === this.currentRequestId);
@@ -765,7 +768,7 @@ class ComparisonLab {
             const wav = await convertAudioToWav(blob, 16000, (audio, length) => encodePcmWav(audio, length, true));
             if (!isCurrent()) return;
             this.lastStudentAudioBlob = wav;
-            const captureParity = Boolean(getSettings().parity_trace_enabled);
+            const captureParity = true;
             const formData = new FormData();
             formData.append('audio', wav, 'recording.wav');
             formData.append('target_text', targetText);
@@ -807,6 +810,7 @@ class ComparisonLab {
                 parity_trace_summary: data.parity_trace_summary || null,
                 parity_trace_unavailable_reason: data.parity_trace_unavailable_reason || null,
             };
+            this.lastStudentResult = data;
             const loaded = await this.controller.loadStudent(data.ssl_trajectory.frames, wav, isCurrent);
             if (!loaded || !isCurrent()) return;
             this.studentLoaded = true;
@@ -987,11 +991,13 @@ class ComparisonLab {
             this.refDisplayTrace?.stop();
             this.refDisplayTrace = null;
             this.lastReferenceMeta = null;
+            this.lastReferenceResult = null;
         }
         if (!side || side === 'student') {
             this.studentDisplayTrace?.stop();
             this.studentDisplayTrace = null;
             this.lastStudentMeta = null;
+            this.lastStudentResult = null;
         }
         if (hadStream && typeof fetch === 'function') {
             void Promise.resolve(fetch('/api/parity-trace/clear', {

@@ -32,7 +32,6 @@ function initializeSettings() {
     const remotePermissionStatus = document.getElementById('settings-remote-permission-status');
     const remotePermissionBtn = document.getElementById('settings-remote-permission-btn');
     const remotePermissionRefresh = document.getElementById('settings-remote-permission-refresh');
-    const parityTrace = document.getElementById('settings-parity-trace');
     const assignButtons = Array.from(form.querySelectorAll('[data-remote-assign]'));
     const clearButtons = Array.from(form.querySelectorAll('[data-remote-clear]'));
     const capture = {};
@@ -265,7 +264,7 @@ function initializeSettings() {
             ? (remoteRecordMode.value === 'hold' ? 'hold' : 'toggle')
             : (getSettings().remote_record_mode === 'hold' ? 'hold' : 'toggle'),
         remote_bindings: { ...remoteBindings },
-        parity_trace_enabled: parityTrace ? parityTrace.checked : Boolean(getSettings().parity_trace_enabled),
+        parity_trace_enabled: true,
     });
 
     const stopTest = () => {
@@ -491,7 +490,6 @@ function initializeSettings() {
     enabled.checked = settings.microphone_enabled !== false;
     if (remoteEnabled) remoteEnabled.checked = settings.remote_enabled !== false;
     if (remoteRecordMode) remoteRecordMode.value = settings.remote_record_mode === 'hold' ? 'hold' : 'toggle';
-    if (parityTrace) parityTrace.checked = Boolean(settings.parity_trace_enabled);
     for (const action of REMOTE_ACTIONS) {
         remoteBindings[action] = normalizeRemoteKey(settings.remote_bindings?.[action] || '');
     }

@@ -34,7 +34,7 @@ TASK_TO_SUBDIR: dict[str, str] = {
     "G4": "usc75_sparse_landmarks",
 }
 TASK_IDS = tuple(TASK_TO_SUBDIR.keys())
-MIC_PROFILES = ("wireless_nr", "wired_raw", "device_builtin")
+MIC_PROFILES = ("wireless_nr", "wireless_raw", "wired_raw", "device_builtin")
 LISTENER_JUDGMENTS = ("acceptable_as_spoken", "worth_cueing", "uncertain")
 HEARD_REALIZATIONS = (
     "released_stop",
@@ -146,6 +146,7 @@ def write_intake_capture(
     contact_exaggeration: dict[str, Any] | None = None,
     renderer_sha256: str | None = None,
     root: Path | None = None,
+    report_labels: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Write audio, optional trace/labels, and append one validated manifest row."""
     if task_id not in TASK_TO_SUBDIR:
@@ -199,6 +200,7 @@ def write_intake_capture(
         or heard_realization
         or animation_flag
         or (listener_note and listener_note.strip())
+        or report_labels is not None
     ):
         labels_dir = subdir / "labels"
         labels_dir.mkdir(parents=True, exist_ok=True)
@@ -213,6 +215,8 @@ def write_intake_capture(
             "recorded_at_utc": now_utc.isoformat(),
         }
         labels_path = labels_dir / f"{recording_id}.json"
+        if report_labels is not None:
+            labels_doc["report_labels"] = report_labels
         labels_path.write_text(
             json.dumps(labels_doc, indent=2, ensure_ascii=False) + "\n", encoding="utf-8"
         )
@@ -235,6 +239,8 @@ def write_intake_capture(
     }
     if trace_relpath is not None:
         manifest_row["trace_relpath"] = trace_relpath
+    if report_labels is not None:
+        manifest_row["report_labels"] = report_labels
     if labels_relpath is not None:
         manifest_row["labels_relpath"] = labels_relpath
     if mic_device_label:

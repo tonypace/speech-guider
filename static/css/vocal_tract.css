@@ -210,3 +210,28 @@ body:has(#tab-panel-comparison.comparison-expanded) {
     font-weight: 700;
     color: #60a5fa;
 }
+
+/* Classroom report choices remain visible, with native keyboard semantics. */
+.report-dialog { max-width: 64rem; max-height: calc(100dvh - 2rem); overflow-y: auto; }
+.report-fields { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 1rem; min-width: 0; }
+.report-section { border: 1px solid #cbd5e1; border-radius: .5rem; padding: .7rem; min-width: 0; }
+.report-section legend { font-size: 1.1rem; font-weight: 650; padding: 0 .3rem; }
+.report-row { display: flex; flex-wrap: wrap; align-items: center; gap: .4rem; margin: .5rem 0; }
+.report-row-label { flex: 0 0 5.5rem; color: #475569; font-size: .9rem; }
+.report-choice { position: relative; cursor: pointer; }
+.report-choice input { position: absolute; opacity: 0; width: 1px; height: 1px; }
+.report-choice span { display: block; padding: .45rem .65rem; border: 1px solid #94a3b8; border-radius: .35rem; background: #fff; color: #334155; font-size: 1rem; }
+.report-choice input:checked + span { background: #1e40af; border-color: #1e40af; color: #fff; }
+.report-choice input:focus-visible + span { outline: 3px solid #d97706; outline-offset: 2px; }
+.report-fields:disabled { opacity: .55; }
+.report-pseudonym { display: flex; align-items: center; gap: .7rem; flex-wrap: wrap; }
+.report-pseudonym select { border: 1px solid #94a3b8; border-radius: .3rem; padding: .4rem; max-width: 100%; }
+.report-other, .report-notes { display: block; font-size: .95rem; color: #334155; }
+.report-other.hidden { display: none; }
+.report-dialog textarea { display: block; width: 100%; border: 1px solid #94a3b8; border-radius: .3rem; padding: .6rem; margin-top: .4rem; }
+.report-attachments { color: #475569; font-size: .85rem; }
+#dev-feedback-form > div:last-child { position: sticky; bottom: -.1rem; background: white; padding: .7rem 0; }
+@media (max-width: 650px) { .report-fields { grid-template-columns: minmax(0, 1fr); } .report-dialog { padding: 1rem; } }
+
+body.feedback-open { overflow: hidden; }
+.report-hint { color: #475569; font-size: .8rem; margin-top: .6rem; }

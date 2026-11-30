@@ -25,7 +25,6 @@ The initial codebase cleanup stack (`P0.1`–`P4.3`) was completed on **2026-11-
 - **Post-export crash (#10; watchlist):** User recorded a long passage, sent a developer report, and the app crashed once; it did not recur. Preserve this observation and investigate if it repeats. User clarified that #26 was the separately traced Caps Lock crash already repaired. #11/#13 were the same multipart parity-export size failure, addressed in the completed ledger.
 - **Report performance (#12, remaining part):** Profile cold/warm report generation and stage timings against classroom recordings. Keeping the previous report/trajectory visible until replacement is a separate frontend repair; it does not establish a speed improvement.
 - **nPVI (#16):** Identify the recording/view that shows zero; inspect aligned vowel interval durations before changing the formula. Existing classroom packets contain nonzero values, and zero can be mathematically valid for equal-duration intervals.
-- **Speaker ID (#20):** Clarify the intended next step after Speaker ID; user deferred these workflow questions to the next round.
 
 ### Desktop distribution and hardware validation
 - **References:** [Desktop release](desktop-release.md), [Release contracts](release-contracts.md), [Stabilization repair evidence](stabilization-2026-11-07.md)
@@ -46,10 +45,9 @@ The initial codebase cleanup stack (`P0.1`–`P4.3`) was completed on **2026-11-
 - **Settings (#5):** Extend existing presenter-remote autosave to all editable settings, preserving latest changes across overlapping saves and surfacing save failures.
 - **Diagnostic sensitivity (#9):** Review native-speaker and teacher-labelled false-positive packets before changing thresholds. Examples already exist in `speech-guider-feedback/20261130_031735_analysis_454011` (native, over-corrected), `20261130_035552_analysis_4a2963` (overmarked), and `20261130_053709_analysis_0a8936` (too harsh).
 - **Bottom Analysis feedback overhaul (#23; explicitly deferred):** User wants a detailed review in a later round. The current student wording pass (#19) targets Grade 7–8 ESL learners at CEFR A2–B2, with short sound examples; it does not resolve this broader component/workflow review.
-- **Parity capture (#18):** Clarify the user's concern about “Capture all exact frames (parity)” and document what source centers, displayed geometry, and dropped-frame limits mean.
+- **Long display-history capture (#18 follow-up):** Reports now collect available diagnostics automatically; the form has no R5/R6 opt-ins. Raw decoder/canonical trajectories are exported separately, but observed browser geometry still has the existing 1,200-frame per-stream cap with dropped counts. Evaluate file-backed display history for long classroom sessions; see [report capture contracts](classroom-reports.md).
 - **Animation evidence (#15/#25 follow-up):** Upper-surface contact glows and a distinct constriction airflow stream are implemented with existing model geometry; contact exaggeration defaults off. Validate brief contacts and /s, z, ʃ, ʒ/ constrictions against labelled recordings. The blue stream is a geometry estimate, not a sound classifier or measured airflow. Better contact/constriction inference may need R6 model work; the rendering itself does not. Test projector readability at roughly 10 m using the selected Mouths across layout.
 - **Target sentence detection (#24):** Clarify arbitrary transcription versus matching known diagnostic prompts before selecting an offline recognition workflow.
-- **Bug Report form (#27):** Confirm mutually exclusive field groups and preserve multi-label observations where several issues can coexist.
 
 ### Prosody Lab overhaul with forced-aligned vowels, stress, and reduction
 - **Files:** `src/audio/prosody_lab.py`, `src/models/alignment.py`, `app/api/prosody_lab.py`, `static/js/prosody_lab.js`

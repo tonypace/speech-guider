@@ -54,6 +54,7 @@ class ProsodyLabRecorder {
         this.playbackRequestId = 0;
         this.audioPlayer = new ProsodyAudioPlayer();
         this.latestRecordedBlobUrl = null;
+        this.latestRecordedBlob = null;
         this.referenceTtsCache = {};
         this.stream = null;
         this.visualizerSource = null;
@@ -498,6 +499,7 @@ class ProsodyLabRecorder {
         try {
             const wavBlob = await this.convertToWav(new Blob(this.audioChunks, { type: this.mediaRecorder?.mimeType || this.audioChunks[0]?.type }));
             if (this.destroyed) return;
+            this.latestRecordedBlob = wavBlob;
             this.latestRecordedSpeech = await this._measureWavSpeech(wavBlob);
             if (this.destroyed) return;
             if (this.latestRecordedBlobUrl && typeof URL?.revokeObjectURL === 'function') {

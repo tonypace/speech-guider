@@ -758,7 +758,7 @@ class IntercomRecorder {
         this.clearAlert();
         this.disposeTrajectory?.pause?.();
 
-        const captureParity = Boolean(getSettings().parity_trace_enabled);
+        const captureParity = true;
         const formData = new FormData();
         formData.append('audio', wavBlob, filename);
         formData.append('target_text', targetText);
@@ -1198,7 +1198,7 @@ class IntercomRecorder {
 
         const modelVersion = result.integration_meta?.model_version || 'r4';
         const parityStreamId = result.parity_stream_id || null;
-        const parityCaptureEnabled = Boolean(getSettings().parity_trace_enabled && parityStreamId);
+        const parityCaptureEnabled = Boolean(parityStreamId);
         const workspace = document.getElementById('analysis-review');
         this.disposeTrajectory = showAnalysisTrajectory(workspace || feedbackContainer, result.ssl_trajectory, blob, {
             review: Boolean(workspace),
@@ -1239,6 +1239,12 @@ class IntercomRecorder {
         const playbackRate = this.disposeTrajectory?.getPlaybackRate?.() || 1.0;
         const displayTrace = this.disposeTrajectory?.getDisplayTrace?.() || null;
         const parityStreams = [];
+        const reference = this.disposeTrajectory?.getReferenceData?.() || null;
+        if (reference?.parity_stream_id) parityStreams.push({
+            stream_id: reference.parity_stream_id, view: 'Analysis', side: 'reference',
+            displayTrace: this.disposeTrajectory?.getReferenceTrace?.() || null,
+            displayMeta: { reference_source: reference.reference_source },
+        });
         if (res?.parity_stream_id) {
             parityStreams.push({
                 stream_id: res.parity_stream_id,
@@ -1258,6 +1264,7 @@ class IntercomRecorder {
             contact_exaggeration: contactExaggeration,
             playback_rate: playbackRate,
             comparison: this.disposeTrajectory?.getComparisonSnapshot?.() || null,
+            reference,
             audio_quality: res?.audio_quality || null,
             parityStreams,
             parityUnavailableReason: res?.parity_trace_unavailable_reason || null,
