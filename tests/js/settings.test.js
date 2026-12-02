@@ -504,4 +504,83 @@ describe('settings panel behavior', () => {
             speed_down: '',
         });
     });
+
+    it('auto-saves mic and articulation changes sequentially and surfaces auto-save errors', async () => {
+        renderSettingsDom();
+        // Add articulation hinter inputs to DOM matching app/templates/index.html
+        const form = document.getElementById('settings-form');
+        form.insertAdjacentHTML('beforeend', `
+            <input id="settings-lip" type="checkbox" checked>
+            <input id="settings-calibrate" type="checkbox" checked>
+            <input id="settings-labiodental" type="checkbox" checked>
+            <input id="settings-dental" type="checkbox">
+            <select id="settings-silence-mode"><option value="reviewed">reviewed</option><option value="expanded">expanded</option></select>
+        `);
+        window.__SPEECH_GUIDER_SETTINGS__ = {
+            contact_enabled: false,
+            lip_enabled: true,
+            calibrate_enabled: true,
+            labiodental_enabled: true,
+            dental_enabled: false,
+            silence_mode: 'reviewed',
+            microphone_enabled: true,
+            microphone_device_id: '',
+            microphone_label: '',
+            remote_enabled: true,
+            remote_record_mode: 'toggle',
+            remote_bindings: { record: '', play_pause: '', speed_up: '', speed_down: '' },
+        };
+        const stop = vi.fn();
+        Object.defineProperty(navigator, 'mediaDevices', {
+            configurable: true,
+            writable: true,
+            value: {
+                enumerateDevices: vi.fn().mockResolvedValue([{ kind: 'audioinput', deviceId: 'mic-2', label: 'Desk Mic' }]),
+                getUserMedia: vi.fn().mockResolvedValue({ getTracks: () => [{ stop }], getAudioTracks: () => [] }),
+            },
+        });
+        document.dispatchEvent(new Event('DOMContentLoaded'));
+        await vi.waitFor(() => expect(navigator.mediaDevices.enumerateDevices).toHaveBeenCalled());
+
+        // Hold first PUT open to verify sequential serialization of overlapping auto-saves.
+        let releaseFirst;
+        const sentPayloads = [];
+        const fetchMock = vi.spyOn(globalThis, 'fetch').mockImplementation((_url, init) => {
+            const parsed = JSON.parse(init.body);
+            sentPayloads.push(parsed);
+            if (sentPayloads.length === 1) {
+                return new Promise((resolve) => {
+                    releaseFirst = () => resolve({ ok: true, json: async () => parsed });
+                });
+            }
+            return Promise.resolve({ ok: true, json: async () => parsed });
+        });
+
+        const contact = document.getElementById('settings-contact');
+        const lip = document.getElementById('settings-lip');
+        contact.checked = true;
+        contact.dispatchEvent(new Event('change'));
+        lip.checked = false;
+        lip.dispatchEvent(new Event('change'));
+
+        // Second request must wait until first resolves so older state cannot overwrite newer state.
+        await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1));
+        expect(sentPayloads[0].contact_enabled).toBe(true);
+        expect(sentPayloads[0].lip_enabled).toBe(true);
+        releaseFirst();
+        await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(2));
+        expect(sentPayloads[1].lip_enabled).toBe(false);
+        await vi.waitFor(() => {
+            expect(document.getElementById('settings-save-status').textContent).toBe('Settings saved.');
+        });
+
+        // Verify device change auto-saves and surfaces errors.
+        fetchMock.mockResolvedValueOnce({ ok: false, status: 500 });
+        const micSelect = document.getElementById('settings-mic-device');
+        micSelect.value = 'mic-2';
+        micSelect.dispatchEvent(new Event('change'));
+        await vi.waitFor(() => {
+            expect(document.getElementById('settings-save-status').textContent).toBe('Could not save settings.');
+        });
+    });
 });

@@ -130,4 +130,44 @@ describe('classroom report controls', () => {
         expect(document.getElementById('dev-feedback-note').value).toBe('Keep this observation');
         expect(document.getElementById('dev-feedback-submit').disabled).toBe(false);
     });
+
+    it('surfaces non-JSON HTTP 500 errors cleanly and avoids bricking when preferences is null', async () => {
+        await open();
+        fetchMock.mockImplementationOnce(async () => ({
+            ok: false,
+            status: 500,
+            json: async () => { throw new SyntaxError('Unexpected token I'); },
+        }));
+        document.getElementById('dev-feedback-form').requestSubmit();
+        await vi.waitFor(() => expect(document.getElementById('dev-feedback-status').textContent).toContain('Server error (HTTP 500)'));
+        expect(document.getElementById('dev-feedback-submit').disabled).toBe(false);
+
+        fetchMock.mockImplementationOnce(async () => ({
+            ok: true,
+            json: async () => ({ success: true, preferences: null }),
+        }));
+        document.getElementById('dev-feedback-form').requestSubmit();
+        await vi.waitFor(() => expect(document.getElementById('dev-feedback-status').textContent).toContain('Saved spk_001'));
+    });
+
+    it('supports keyboard arrow-key change events on judgment radios and prevents duplicate controls on re-init', async () => {
+        await open();
+        const weak = input('judgment', 'weak');
+        const strong = input('judgment', 'strong');
+
+        // Simulate keyboard arrow selection firing 'change' without 'click'
+        weak.checked = true;
+        weak.dispatchEvent(new Event('change', { bubbles: true }));
+        expect(readSelections(fields()).finals).toEqual(['td', 'k', 's', 'r']);
+        expect(readSelections(fields()).fluency).toEqual(['hesitation', 'pause', 'repeat']);
+
+        strong.checked = true;
+        strong.dispatchEvent(new Event('change', { bubbles: true }));
+        expect(readSelections(fields()).finals).toEqual([]);
+        expect(readSelections(fields()).fluency).toEqual([]);
+
+        // Re-initializing feedback export must not duplicate radio/checkbox controls
+        initFeedbackExport();
+        expect(fields().querySelectorAll('select')).toHaveLength(1);
+    });
 });

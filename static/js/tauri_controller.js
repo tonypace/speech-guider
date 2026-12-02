@@ -132,7 +132,15 @@ class TauriController {
    */
     setupClickerInput() {
         document.addEventListener('keydown', (event) => {
-            if (event.defaultPrevented || !this.currentMode || window.currentTab === 'comparison' || window.currentTab === 'settings') return;
+            if (
+                event.defaultPrevented
+                || !this.currentMode
+                || window.currentTab === 'comparison'
+                || window.currentTab === 'settings'
+                || document.body?.classList?.contains('feedback-open')
+            ) {
+                return;
+            }
             if (this.shouldIgnoreKeyEvent(event)) return;
 
             switch (event.key) {

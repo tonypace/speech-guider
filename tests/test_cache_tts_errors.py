@@ -1,9 +1,11 @@
 """Regression tests for comparison_cache and reference_tts error paths."""
 
 import os
+import subprocess
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
+import numpy as np
 import pytest
 
 
@@ -250,6 +252,33 @@ class TestOmniVoiceTTSErrorPaths:
         assert result.sample_rate == 8000
         assert result.duration_seconds > 0
         assert result.format == "ogg"
+
+    def test_synthesize_rejects_ultra_short_or_empty_audio(self, tmp_path):
+        """Reference synthesis should fail cleanly on ultra-short (<50 ms) output."""
+        from src.audio.reference_tts import OmniVoiceTTSProvider
+
+        self._touch(tmp_path / "omnivoice-tts")
+        self._touch(tmp_path / "model.gguf")
+        self._touch(tmp_path / "codec.gguf")
+        os.chmod(tmp_path / "omnivoice-tts", 0o755)
+
+        provider = OmniVoiceTTSProvider(
+            tts_path=str(tmp_path / "omnivoice-tts"),
+            model_path=str(tmp_path / "model.gguf"),
+            codec_path=str(tmp_path / "codec.gguf"),
+        )
+        short_samples = np.zeros(80, dtype=np.float32)  # 10 ms @ 8 kHz
+        with (
+            patch(
+                "src.audio.reference_tts.run_command",
+                return_value=subprocess.CompletedProcess(
+                    ["omnivoice-tts"], 0, stdout="", stderr=""
+                ),
+            ),
+            patch("soundfile.read", return_value=(short_samples, 8000)),
+            pytest.raises(ValueError, match="too short"),
+        ):
+            provider.synthesize("Hi")
 
 
 class TestReferenceTTSFactory:

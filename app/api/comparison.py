@@ -5,7 +5,7 @@ import io
 import json
 import logging
 from functools import lru_cache
-from typing import Any
+from typing import Any, Literal
 
 import torch
 from fastapi import APIRouter, HTTPException
@@ -47,6 +47,9 @@ class ReferenceAnimationRequest(BaseModel):
     capture_parity: bool | None = Field(
         default=None, description="Override automatic reference decoder capture"
     )
+    view: Literal["Comparison", "Analysis"] = Field(
+        default="Comparison", description="Originating view for parity stream attribution"
+    )
 
 
 class AnimationFrame(BaseModel):
@@ -61,6 +64,8 @@ class AnimationFrame(BaseModel):
     tongue_body_constriction_location: float
     tongue_body_constriction_degree: float
     glottal_aperture: float
+    labiodental_retraction: float = 0.0
+    sibilance: float = 0.0
 
 
 class ReferenceAnimationResponse(BaseModel):
@@ -215,7 +220,11 @@ def _generate_reference_asset(
     trajectory = prediction["tvs"]
     labiodental_tensor = prediction.get("labiodental_retraction")
     labiodental_array = labiodental_tensor.numpy() if labiodental_tensor is not None else None
-    frames = r4_trajectory_to_canonical_frames(trajectory.numpy(), labiodental_array)
+    sibilance_tensor = prediction.get("sibilance")
+    sibilance_array = sibilance_tensor.numpy() if sibilance_tensor is not None else None
+    frames = r4_trajectory_to_canonical_frames(
+        trajectory.numpy(), labiodental_array, sibilance=sibilance_array
+    )
 
     asset = cache.put(
         text=text,
@@ -315,13 +324,14 @@ async def generate_reference_animation(
         parity_unavailable_reason: str | None = parity_out.get("unavailable_reason")
         if capture_parity and isinstance(parity_out.get("capture"), dict):
             parity_capture = parity_out["capture"]
-            parity_stream_id = allocate_stream_id("Comparison", "reference")
+            stream_view = request.view
+            parity_stream_id = allocate_stream_id(stream_view, "reference")
             packets = parity_capture["packets"]
             build_meta: dict[str, Any] = {
                 "app_version": get_app_version(),
                 "app_commit": get_app_commit(),
                 "renderer_sha256": get_renderer_sha256(),
-                "view": "Comparison",
+                "view": stream_view,
                 "side": "reference",
                 "audio_sha256": parity_out.get("audio_sha256", ""),
                 "trunk_sha256": parity_capture.get("trunk_sha256"),
@@ -342,7 +352,7 @@ async def generate_reference_animation(
             parity_trace_store.put(
                 ParityCaptureRecord(
                     stream_id=parity_stream_id,
-                    view="Comparison",
+                    view=stream_view,
                     side="reference",
                     build=build_meta,
                     input_pcm=parity_capture["input_pcm"],
@@ -353,7 +363,7 @@ async def generate_reference_animation(
             )
             parity_trace_summary = {
                 "stream_id": parity_stream_id,
-                "view": "Comparison",
+                "view": stream_view,
                 "side": "reference",
                 "hops": len(packets),
                 "valid_frames": sum(sum(1 for v in p["valid"] if v) for p in packets),

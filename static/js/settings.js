@@ -98,51 +98,77 @@ function initializeSettings() {
         };
         window.__SPEECH_GUIDER_SETTINGS__ = next;
         window.dispatchEvent(new CustomEvent('speechguider:settingschange', { detail: { previous, next } }));
-        return next;
+        return { previous, next };
     };
 
-    let remotePersistSeq = 0;
-    const persistRemoteSettings = async (savedMessage = '', fallbackMessage = '') => {
-        const next = applyRemoteSettingsLive();
-        const seq = ++remotePersistSeq;
+    let persistSeq = 0;
+    let inFlightPersist = null;
+    let pendingPersist = null;
+
+    const sendPersist = async ({ seq, payload, savedMessage, fallbackMessage, previousOverride }) => {
         if (typeof fetch !== 'function') {
             if (remoteStatus && fallbackMessage) remoteStatus.textContent = fallbackMessage;
             return;
         }
+        const previous = previousOverride || getSettings();
+        if (saveStatus) saveStatus.textContent = 'Saving…';
         try {
-            const payload = {
-                contact_enabled: next.contact_enabled !== false,
-                lip_enabled: next.lip_enabled !== false,
-                calibrate_enabled: next.calibrate_enabled !== false,
-                labiodental_enabled: next.labiodental_enabled !== false,
-                dental_enabled: Boolean(next.dental_enabled),
-                silence_mode: ['off', 'reviewed', 'expanded'].includes(next.silence_mode)
-                    ? next.silence_mode
-                    : 'reviewed',
-                microphone_enabled: next.microphone_enabled !== false,
-                microphone_device_id: next.microphone_device_id || '',
-                microphone_label: next.microphone_label || '',
-                remote_enabled: next.remote_enabled !== false,
-                remote_record_mode: next.remote_record_mode === 'hold' ? 'hold' : 'toggle',
-                remote_bindings: { ...remoteBindings },
-                parity_trace_enabled: Boolean(next.parity_trace_enabled),
-            };
             const response = await fetch('/api/settings', {
                 method: 'PUT',
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify(payload),
             });
-            if (!response.ok) throw new Error('Could not save settings.');
-            const persisted = await response.json();
-            if (seq === remotePersistSeq) {
-                window.__SPEECH_GUIDER_SETTINGS__ = persisted;
+            if (!response || !response.ok) throw new Error('Could not save settings.');
+            const next = await response.json();
+            if (seq === persistSeq) {
+                window.__SPEECH_GUIDER_SETTINGS__ = next;
+                window.dispatchEvent(new CustomEvent('speechguider:settingschange', { detail: { previous, next } }));
+                if (previous?.parity_trace_enabled && !next?.parity_trace_enabled) {
+                    void Promise.resolve(fetch('/api/parity-trace/clear', {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify({}),
+                    })).catch(() => {});
+                }
+                if (saveStatus) saveStatus.textContent = 'Settings saved.';
                 if (remoteStatus && savedMessage) remoteStatus.textContent = savedMessage;
             }
-        } catch {
-            if (seq === remotePersistSeq && remoteStatus && fallbackMessage) {
-                remoteStatus.textContent = fallbackMessage;
+        } catch (error) {
+            if (seq === persistSeq) {
+                if (previousOverride) window.__SPEECH_GUIDER_SETTINGS__ = previousOverride;
+                const message = error?.message || 'Could not save settings.';
+                if (saveStatus) saveStatus.textContent = message;
+                if (remoteStatus && (fallbackMessage || savedMessage)) {
+                    remoteStatus.textContent = fallbackMessage || message;
+                }
             }
         }
+    };
+
+    const runPersistLoop = async (initialRequest) => {
+        let current = initialRequest;
+        while (current) {
+            await sendPersist(current);
+            current = pendingPersist;
+            pendingPersist = null;
+        }
+        inFlightPersist = null;
+    };
+
+    const persistSettings = ({ savedMessage = '', fallbackMessage = '', previousOverride = null } = {}) => {
+        const seq = ++persistSeq;
+        const request = { seq, payload: draft(), savedMessage, fallbackMessage, previousOverride };
+        if (inFlightPersist) {
+            pendingPersist = request;
+            return inFlightPersist;
+        }
+        inFlightPersist = runPersistLoop(request);
+        return inFlightPersist;
+    };
+
+    const persistRemoteSettings = (savedMessage = '', fallbackMessage = '') => {
+        const { previous } = applyRemoteSettingsLive();
+        return persistSettings({ savedMessage, fallbackMessage, previousOverride: previous });
     };
 
     const applyLearnedKey = (action, result) => {
@@ -340,8 +366,12 @@ function initializeSettings() {
     enabled.addEventListener('change', () => {
         if (!enabled.checked) closeTest();
         updateMicrophoneControls();
+        void persistSettings();
     });
-    devices.addEventListener('change', closeTest);
+    devices.addEventListener('change', () => {
+        closeTest();
+        void persistSettings();
+    });
     let refreshInFlight = false;
     async function refreshMicrophones() {
         if (!enabled.checked || refreshInFlight) return;
@@ -441,26 +471,8 @@ function initializeSettings() {
         if (save.disabled) return;
         closeTest();
         save.disabled = true;
-        saveStatus.textContent = 'Saving…';
         try {
-            const previous = getSettings();
-            const response = await fetch('/api/settings', {
-                method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(draft()),
-            });
-            if (!response.ok) throw new Error('Could not save settings.');
-            const next = await response.json();
-            window.__SPEECH_GUIDER_SETTINGS__ = next;
-            window.dispatchEvent(new CustomEvent('speechguider:settingschange', { detail: { previous, next } }));
-            if (previous?.parity_trace_enabled && !next?.parity_trace_enabled && typeof fetch === 'function') {
-                void Promise.resolve(fetch('/api/parity-trace/clear', {
-                    method: 'POST',
-                    headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({}),
-                })).catch(() => {});
-            }
-            saveStatus.textContent = 'Settings saved.';
-        } catch (error) {
-            saveStatus.textContent = error.message;
+            await persistSettings();
         } finally {
             save.disabled = false;
         }
@@ -474,10 +486,18 @@ function initializeSettings() {
         if (dental) dental.disabled = disabled;
         if (silenceMode) silenceMode.disabled = disabled;
     };
-    contact.addEventListener('change', updateArticulationControls);
+    contact.addEventListener('change', () => {
+        updateArticulationControls();
+        void persistSettings();
+    });
+    for (const control of [lip, calibrate, labiodental, dental, silenceMode]) {
+        control?.addEventListener('change', () => {
+            void persistSettings();
+        });
+    }
 
     const settings = getSettings();
-    contact.checked = settings.contact_enabled !== false;
+    contact.checked = Boolean(settings.contact_enabled);
     if (lip) lip.checked = settings.lip_enabled !== false;
     if (calibrate) calibrate.checked = settings.calibrate_enabled !== false;
     if (labiodental) labiodental.checked = settings.labiodental_enabled !== false;

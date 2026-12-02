@@ -352,4 +352,27 @@ describe('reference failure explanation', () => {
 
         lab.destroy();
     });
+
+    it('reports specific short-clip guidance when timing match is unavailable due to < 0.35s speech', () => {
+        document.body.innerHTML = `
+            <input type="checkbox" id="comparison-match-duration">
+            <span id="comparison-match-status"></span>
+        `;
+        const lab = new ComparisonLab();
+        lab.controller = {
+            durationMatching: false,
+            getMatchRate: () => null,
+            tracks: {
+                reference: { speech: { span: 1.4 } },
+                student: { speech: { span: 0.2 } },
+            },
+            clear: vi.fn(),
+            destroy: vi.fn(),
+        };
+        lab.referenceLoaded = true;
+        lab.studentLoaded = true;
+        lab.updateDurationMatching();
+        expect(document.getElementById('comparison-match-status').textContent).toContain('too short (< 0.35 s');
+        lab.destroy();
+    });
 });

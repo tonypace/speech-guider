@@ -373,11 +373,22 @@ class R5AAIPredictor:
 
             raw_9 = raw_11[:, : self.NUM_TVS]
             outside = (raw_9 < 0.0) | (raw_9 > 1.0)
+            if bypass_43.shape == (frame_count, self.BYPASS_DIM) and frame_count > 0:
+                log_rms = bypass_43[:, 40]
+                hf_fric = bypass_43[:, 41]
+                zcr = bypass_43[:, 42]
+                energy = torch.clamp((log_rms + 8.0) / 3.0, 0.0, 1.0)
+                hf_score = torch.clamp((hf_fric - 0.15) / 0.50, 0.0, 1.0)
+                zcr_score = torch.clamp((zcr - 0.15) / 0.25, 0.0, 1.0)
+                sibilance = energy * torch.sqrt(hf_score * zcr_score)
+            else:
+                sibilance = torch.zeros(frame_count, dtype=torch.float32)
             result: dict[str, Any] = {
                 "tvs": raw_9.clamp(0.0, 1.0),
                 "tvs_raw": raw_9,
                 "tvs_11ch": raw_11,
                 "bypass_43d": bypass_43,
+                "sibilance": sibilance,
                 "labiodental_retraction": torch.zeros(frame_count, dtype=torch.float32),
                 "center_samples": torch.arange(frame_count) * self.STRIDE_SAMPLES + 160,
                 "metadata": {

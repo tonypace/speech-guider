@@ -78,28 +78,15 @@ test.describe('Analysis — Real Backend Smoke', () => {
         await expect(page.locator('#analyze-form')).toBeVisible();
     });
 
-    test('if errors exist, clicking one mounts healthy left/right renderers and updates labels', async ({ page }) => {
+    test('if errors exist, legacy articulatory-section stays absent while currentErrors is populated', async ({ page }) => {
         await disableMicrophone(page);
         await openHome(page);
-        await uploadFixtureAudio(page, 'The weather is very hot today.');
+        const response = await uploadFixtureAudio(page, 'The weather is very hot today.');
+        const payload = await response.json();
 
-        const errorButtons = page.locator('#error-list button');
-        if (await errorButtons.count() === 0) return;
-
-        const leftLabelBefore = await page.locator('#left-phoneme').textContent();
-        const rightLabelBefore = await page.locator('#right-phoneme').textContent();
-
-        await errorButtons.first().click();
-        await expect(page.locator('#svg-articulatory-left svg')).toBeAttached();
-        await expect(page.locator('#svg-articulatory-right svg')).toBeAttached();
-        await expectSvgHealthy(page, 'left');
-        await expectSvgHealthy(page, 'right');
-
-        const leftLabel = await page.locator('#left-phoneme').textContent();
-        const rightLabel = await page.locator('#right-phoneme').textContent();
-        expect(leftLabel.trim()).not.toBe('-');
-        expect(rightLabel.trim()).not.toBe('-');
-        expect(leftLabel !== leftLabelBefore || rightLabel !== rightLabelBefore).toBe(true);
+        await expect(page.locator('#articulatory-section')).toHaveCount(0);
+        const stored = await page.evaluate(() => window.currentErrors?.length || 0);
+        expect(stored).toBe(payload.errors?.length || 0);
     });
 
 });

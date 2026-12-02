@@ -899,6 +899,11 @@ export class ProsodyAudioPlayer {
         this.activeAudioEl = null;
     }
 
+    get isPlaying() {
+        if (this.activeNodes.length > 0) return true;
+        return Boolean(this.activeAudioEl && !this.activeAudioEl.paused && !this.activeAudioEl.ended);
+    }
+
     _ensureCtx() {
         const AudioCtx = window.AudioContext || window.webkitAudioContext;
         if (!AudioCtx) return null;
@@ -960,6 +965,9 @@ export class ProsodyAudioPlayer {
         if (!base64 || typeof Audio === 'undefined') return false;
         try {
             const audio = new Audio(`data:${mimeType};base64,${base64}`);
+            audio.addEventListener('ended', () => {
+                if (this.activeAudioEl === audio) this.activeAudioEl = null;
+            }, { once: true });
             this.activeAudioEl = audio;
             void audio.play().catch(() => {});
             return true;
@@ -992,9 +1000,13 @@ export class ProsodyAudioPlayer {
                 audio.addEventListener('timeupdate', () => {
                     if (audio.currentTime >= trimEnd) {
                         audio.pause();
+                        if (this.activeAudioEl === audio) this.activeAudioEl = null;
                     }
                 });
             }
+            audio.addEventListener('ended', () => {
+                if (this.activeAudioEl === audio) this.activeAudioEl = null;
+            }, { once: true });
             this.activeAudioEl = audio;
             void audio.play().catch(() => {});
             return true;

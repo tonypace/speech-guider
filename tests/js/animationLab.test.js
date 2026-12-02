@@ -36,9 +36,9 @@ describe('SvgArticulatoryRenderer', () => {
             expect(renderer.$(id).getAttribute('opacity')).toBe('1');
             expect(Number.isFinite(Number(renderer.$(id).getAttribute('cx')))).toBe(true);
         }
-        renderer.setState({ tongue_tip_constriction_degree: .15, tongue_body_constriction_degree: .8, lip_aperture: .25 });
+        renderer.setState({ tongue_tip_constriction_location: 0.48, tongue_tip_constriction_degree: .15, tongue_body_constriction_degree: .8, lip_aperture: .25 });
         expect(renderer.$('tip-contact-glow').getAttribute('opacity')).toBe('0');
-        expect(renderer.$('tip-contact-glow').style.transition).toContain('1100ms');
+        expect(renderer.$('tip-contact-glow').style.transition).toContain('550ms');
         expect(renderer.$('constriction-airflow').getAttribute('opacity')).toBe('0.9');
         renderer.setState({ tongue_tip_constriction_degree: 0 });
         expect(renderer.$('constriction-airflow').getAttribute('opacity')).toBe('0');
@@ -329,5 +329,68 @@ describe('clamp (via renderer behavior)', () => {
         r.mount();
         expect(() => r.setState({ glottal_aperture: -50 })).not.toThrow();
         expect(r.state.glottal_aperture).toBe(0);
+    });
+
+    it('fires base contact glows at R5 thresholds, fades along timeline, and resets on seek/reset', async () => {
+        document.body.innerHTML = '<div id="c"></div>';
+        const mod = await import('../../static/js/svg_articulatory_renderer.js');
+        const r = new mod.SvgArticulatoryRenderer(document.getElementById('c'), { prefix: 'r5' });
+        r.mount();
+        expect(r.contactExaggeration.showContactHighlight).toBe(false);
+
+        // R5-like near-closure values (not 0.00, but clearly closed in R5 space)
+        r.setState({
+            tongue_tip_constriction_degree: 0.08,
+            tongue_body_constriction_degree: 0.35,
+            lip_aperture: 0.07,
+        }, { timeS: 1.0 });
+        expect(r.$('tip-contact-glow').getAttribute('opacity')).toBe('1');
+        expect(r.$('upper-lip-contact-glow').getAttribute('opacity')).toBe('1');
+        expect(r.$('body-contact-glow').getAttribute('opacity')).toBe('0');
+
+        // Linear timeline decay halfway through 0.55s window
+        r.setState({
+            tongue_tip_constriction_degree: 0.45,
+            tongue_body_constriction_degree: 0.14,
+            lip_aperture: 0.3,
+        }, { timeS: 1.275 });
+        const decayed = Number(r.$('tip-contact-glow').getAttribute('opacity'));
+        expect(decayed).toBeCloseTo(0.5, 2);
+        expect(r.$('body-contact-glow').getAttribute('opacity')).toBe('1');
+
+        // Seeking backwards clears prior glow state so no stale glow remains
+        r.setState({
+            tongue_tip_constriction_degree: 0.45,
+            tongue_body_constriction_degree: 0.5,
+            lip_aperture: 0.3,
+        }, { timeS: 0.2 });
+        expect(r.$('tip-contact-glow').getAttribute('opacity')).toBe('0');
+        expect(r.$('body-contact-glow').getAttribute('opacity')).toBe('0');
+        expect(r.$('upper-lip-contact-glow').getAttribute('opacity')).toBe('0');
+    });
+
+    it('shows labiodental contact glow and keeps acoustic sibilant airflow inside SVG viewBox', async () => {
+        document.body.innerHTML = '<div id="c"></div>';
+        const mod = await import('../../static/js/svg_articulatory_renderer.js');
+        const r = new mod.SvgArticulatoryRenderer(document.getElementById('c'), { prefix: 'sib' });
+        r.mount();
+
+        r.setState({ labiodental_retraction: 0.8, lip_aperture: 0.1, sibilance: 0.0 });
+        expect(r.$('labiodental-contact-glow').getAttribute('opacity')).toBe('1');
+        expect(r.$('upper-lip-contact-glow').getAttribute('opacity')).toBe('0');
+
+        // Acoustic sibilance drives constriction-airflow even when raw TTCD > 0.16, and keeps x >= 0
+        r.setState({
+            labiodental_retraction: 0,
+            lip_aperture: 0.2,
+            lip_protrusion: 1.0,
+            tongue_tip_constriction_degree: 0.25,
+            tongue_body_constriction_degree: 0.3,
+            sibilance: 0.85,
+        });
+        const air = r.$('constriction-airflow');
+        expect(Number(air.getAttribute('opacity'))).toBeGreaterThan(0.7);
+        const coords = air.getAttribute('d').match(/-?\d+(?:\.\d+)?/g).map(Number);
+        expect(Math.min(...coords)).toBeGreaterThanOrEqual(0);
     });
 });

@@ -70,3 +70,38 @@ def test_mismatched_build_version_stops_without_partial_updates(version_project:
     assert result.returncode != 0
     assert "version sources disagree" in result.stderr
     assert json.loads((version_project / "package.json").read_text())["version"] == "0.6.0"
+
+
+def test_health_exposes_version_and_commit_without_invoking_git_when_frozen(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from app.services import parity_trace
+
+    parity_trace.get_app_commit.cache_clear()
+    monkeypatch.setenv("SPEECH_GUIDER_VERSION", "1.2.3")
+    monkeypatch.setenv("SPEECH_GUIDER_COMMIT", "deadbeef")
+    client = TestClient(app)
+    health = client.get("/health")
+    assert health.status_code == 200
+    assert health.json() == {
+        "status": "ok",
+        "service": "pronunciation-evaluator",
+        "version": "1.2.3",
+        "commit": "deadbeef",
+    }
+
+    parity_trace.get_app_commit.cache_clear()
+    monkeypatch.delenv("SPEECH_GUIDER_COMMIT", raising=False)
+    monkeypatch.setattr(parity_trace.sys, "frozen", True, raising=False)
+
+    def fail_git(*_args: object, **_kwargs: object) -> object:
+        raise AssertionError("git should not be executed in frozen builds")
+
+    monkeypatch.setattr(parity_trace, "run_command", fail_git)
+    assert parity_trace.get_app_commit() == "unknown"
+
+    parity_trace.get_app_commit.cache_clear()
+    monkeypatch.setattr(parity_trace.sys, "frozen", False, raising=False)
+    monkeypatch.setattr(parity_trace, "PROJECT_ROOT", tmp_path)
+    assert parity_trace.get_app_commit() == "unknown"
+    parity_trace.get_app_commit.cache_clear()

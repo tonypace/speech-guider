@@ -96,13 +96,29 @@ def test_viterbi_ctc_align_monotonic_boundaries_and_gop_monotonicity() -> None:
     assert len(sent_clean.words) == 1
     assert sent_clean.overall_score == pytest.approx(0.0, abs=1e-4)
 
-    # Substitution case: target "b æ t", spoken with "ɛ" instead of "æ" in middle
+    # Mild variation case (GOP = -1.5 > DEFAULT_GOP_ERROR_THRESHOLD = -2.0):
+    # should mark syllable yellow (< -1.1) without flagging an error.
+    lp_mild = lp_clean.copy()
+    ipa_to_id_sub = {**ipa_to_id, "ɛ": 36}
+    id_to_ipa_sub = {**id_to_ipa, 36: "ɛ"}
+    lp_mild[10:18, 29] = -1.6
+    lp_mild[10:18, 36] = -0.1
+    head_mild = _FakeHead(lp_mild)
+    head_mild.ipa_to_id = ipa_to_id_sub
+    head_mild.id_to_ipa = id_to_ipa_sub
+    aligner_mild = ForcedAligner(
+        encoder=_FakeEncoder(),
+        ctc_head=head_mild,
+        g2p=OfflineEnglishG2P(cmudict_path="/nonexistent/cmudict.json"),
+    )
+    errs_mild, sent_mild = aligner_mild.analyze_pronunciation(audio, "bat", 16000)
+    assert errs_mild == []
+    assert sent_mild.words[0].syllables[0].severity == "yellow"
+
+    # Strong substitution case: target "b æ t", spoken with "ɛ" instead of "æ" in middle
     lp_sub = lp_clean.copy()
     lp_sub[10:18, 29] = -4.5  # weak æ
     lp_sub[10:18, 0] = -5.0
-    # Add ɛ at id 36
-    ipa_to_id_sub = {**ipa_to_id, "ɛ": 36}
-    id_to_ipa_sub = {**id_to_ipa, 36: "ɛ"}
     lp_sub[10:18, 36] = -0.1
 
     head_sub = _FakeHead(lp_sub)

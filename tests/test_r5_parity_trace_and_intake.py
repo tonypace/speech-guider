@@ -453,3 +453,100 @@ def test_r5_fixed_fixture_parity_export_matches_apple_viewer_contract(
     assert len(viewer_capture["frames"]) == 161
     assert len(viewer_capture["display_frames_9ch"]) == 161
     assert viewer_capture["display_contact_exaggeration"]["enabled"] is False
+
+
+def test_r6_intake_rejects_corrupt_audio_with_400_and_oversize_with_413(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("SPEECH_GUIDER_R6_INTAKE_DIR", str(tmp_path / "r6"))
+    client = TestClient(app)
+
+    corrupt = client.post(
+        "/api/r6-intake",
+        data={"speaker_id": "spk_001"},
+        files={"audio": ("bad.webm", b"not-valid-audio-data", "audio/webm")},
+    )
+    assert corrupt.status_code == 400
+    assert "Could not decode uploaded audio" in corrupt.json()["detail"]
+
+    monkeypatch.setattr("app.api.feedback_export.MAX_AUDIO_UPLOAD_BYTES", 16)
+    oversize = client.post(
+        "/api/r6-intake",
+        data={"speaker_id": "spk_001"},
+        files={"audio": ("big.wav", b"x" * 17, "audio/wav")},
+    )
+    assert oversize.status_code == 413
+
+
+def test_export_feedback_cleans_up_packet_and_skips_intake_manifest_on_failure(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    feedback_dir = tmp_path / "feedback"
+    intake_dir = tmp_path / "r6"
+    monkeypatch.setenv("SPEECH_GUIDER_FEEDBACK_DIR", str(feedback_dir))
+    monkeypatch.setenv("SPEECH_GUIDER_R6_INTAKE_DIR", str(intake_dir))
+
+    wav_bytes = _make_pcm16_wav_bytes(np.zeros(1600, dtype=np.float32))
+    stream_id = allocate_stream_id("Analysis", "student")
+    # Invalid raw_windows shape inside ParityCaptureRecord causes _attach_parity_streams to fail
+    parity_trace_store.put(
+        ParityCaptureRecord(
+            stream_id=stream_id,
+            view="Analysis",
+            side="student",
+            build={"view": "Analysis", "side": "student"},
+            input_pcm=np.zeros(1600, dtype=np.float32),
+            raw_windows=np.zeros((1, 10), dtype=np.float32),
+            committed_11ch=np.zeros((1, 5, 11), dtype=np.float32),
+            packets=build_packet_index(1, 1600),
+        )
+    )
+    try:
+        resp = TestClient(app).post(
+            "/api/export-feedback",
+            data={
+                "tab": "analysis",
+                "include_parity_trace": "true",
+                "parity_streams_json": json.dumps([{"stream_id": stream_id}]),
+                "intake_json": json.dumps({"enabled": True, "speaker_id": "spk_999"}),
+            },
+            files={"audio": ("take.wav", wav_bytes, "audio/wav")},
+        )
+    finally:
+        parity_trace_store.clear_all()
+
+    assert resp.status_code == 400
+    assert not feedback_dir.exists() or not list(feedback_dir.iterdir())
+    manifest = intake_dir / "manifest.jsonl"
+    assert not manifest.exists() or manifest.read_text(encoding="utf-8").strip() == ""
+
+
+def test_write_decoder_attachments_matches_in_memory_serialization(tmp_path: Path) -> None:
+    from app.services.parity_trace import write_decoder_attachments
+
+    pcm = np.linspace(-0.2, 0.2, 1600, dtype=np.float32)
+    windows = np.zeros((1, 19200), dtype=np.float32)
+    committed = np.ones((1, 5, 11), dtype=np.float32)
+    packets = build_packet_index(1, 1600)
+    build = {"view": "Analysis", "side": "student"}
+
+    mem_files = decoder_attachments(
+        stream_id="analysis-student-eq",
+        build=build,
+        input_pcm=pcm,
+        raw_windows=windows,
+        committed_11ch=committed,
+        packets=packets,
+    )
+    written_rel = write_decoder_attachments(
+        tmp_path,
+        stream_id="analysis-student-eq",
+        build=build,
+        input_pcm=pcm,
+        raw_windows=windows,
+        committed_11ch=committed,
+        packets=packets,
+    )
+    assert set(written_rel) == set(mem_files.keys())
+    for rel, expected_bytes in mem_files.items():
+        assert (tmp_path / rel).read_bytes() == expected_bytes

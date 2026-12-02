@@ -156,4 +156,47 @@ describe('R5 parity telemetry & R6 intake frontend', () => {
         recorder.destroy();
     });
 
+    it('supports up to 3000 parity frames, deduplicates repeated trajectory renders, and hides parity controls in review mode', () => {
+        expect(() => createDisplayTrace({
+            streamId: 'analysis-student-cap',
+            view: 'Analysis',
+            side: 'student',
+            maxFrames: 3000,
+        })).not.toThrow();
+        expect(() => createDisplayTrace({
+            streamId: 'analysis-student-over',
+            view: 'Analysis',
+            side: 'student',
+            maxFrames: 3001,
+        })).toThrow(/Invalid diagnostic stream ID or frame limit/);
+
+        const container = document.createElement('div');
+        const dispose = showAnalysisTrajectory(
+            container,
+            {
+                frame_rate: 50,
+                center_samples: [160, 480],
+                frames: [
+                    { lip_aperture: 0.1, tongue_tip_constriction_degree: 0.35 },
+                    { lip_aperture: 0.4, tongue_tip_constriction_degree: 0.5 },
+                ],
+            },
+            null,
+            {
+                review: true,
+                modelVersion: 'r5',
+                parityStreamId: 'analysis-student-dedup',
+                parityCaptureEnabled: true,
+            },
+        );
+        expect(container.querySelector('[data-parity-sweep]')).toBeNull();
+        expect(dispose.getDisplayTrace().count()).toBe(1);
+        // Repeated slider input on frame 0 should not duplicate trace entry
+        const slider = container.querySelector('input');
+        slider.value = '0';
+        slider.dispatchEvent(new Event('input'));
+        expect(dispose.getDisplayTrace().count()).toBe(1);
+        dispose();
+    });
+
 });

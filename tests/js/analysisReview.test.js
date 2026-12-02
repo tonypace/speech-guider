@@ -71,6 +71,19 @@ describe('Analysis contextual timing', () => {
         wrong.words[3].word = 'different';
         expect(() => referenceTimeMap(alignment(), wrong, context)).toThrow(/could not be matched/);
     });
+
+    it('handles tight TTS tails where reference total_duration equals the final word end', () => {
+        const stu = alignment();
+        const ref = alignment(.6);
+        // Reference audio ends immediately at final word boundary without tail padding
+        const lastWord = ref.words[3];
+        ref.total_duration = lastWord.end_time;
+        const context = selectContext(stu, 1.1, 1.3, 'work', 'k');
+        const anchors = referenceTimeMap(stu, ref, context);
+        expect(anchors[0].time).toBeCloseTo(context.start);
+        expect(anchors.at(-1).time).toBeCloseTo(context.end);
+        expect(anchors.at(-1).referenceTime).toBeCloseTo(ref.total_duration);
+    });
 });
 
 describe('Analysis reference ownership', () => {
@@ -209,6 +222,52 @@ describe('Analysis reference ownership', () => {
         await loading;
         expect(current.audio.play).not.toHaveBeenCalled();
         expect(current.animation).toBeNull();
+    });
+
+    it('restores studentUrl on reset, deduplicates identical sync frames, and protects activeClip from LRU eviction', async () => {
+        document.body.innerHTML = `<section><audio src="blob:student-full"></audio>
+            <select><option value="0.5">0.5</option></select><button data-reference-tract></button>
+            <button data-review-play></button><button data-review-voice="silent"></button><button data-review-voice="you"></button><button data-review-voice="reference"></button>
+            <p data-review-context></p><p data-review-cue></p><p data-review-target></p><p data-review-heard></p><p data-review-moment></p><p data-review-status></p></section>`;
+        const section = document.querySelector('section');
+        section.querySelectorAll('audio').forEach(media);
+        player = new AnalysisReferencePlayer(section, section.querySelector('audio'), section.querySelector('select'), {
+            targetText: 'I walk to work now. Next.',
+            studentBlob: new Blob(['test']),
+            studentUrl: 'blob:student-full',
+            alignment: alignment(),
+            contactExaggeration: { enabled: false },
+        });
+        window.OfflineAudioContext = class {};
+        vi.spyOn(player, 'loadStudent').mockResolvedValue(tone(2.6));
+        vi.spyOn(player, 'decodeReference').mockResolvedValue(tone(1.56));
+        let urlCounter = 0;
+        vi.spyOn(URL, 'createObjectURL').mockImplementation(() => `blob:clip-${++urlCounter}`);
+        const revokeSpy = vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {});
+        vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ ok: true, json: async () => reference() }));
+
+        await player.playContext(1.1, 1.3, 'work');
+        const initialCount = player.displayTrace.count();
+        // Repeated sync() at identical playback position must not log duplicate parity frames
+        player.sync();
+        player.sync();
+        expect(player.displayTrace.count()).toBe(initialCount);
+
+        // Prepare 13 other clips while activeClip is kept; activeClip must not be evicted/revoked
+        const pinnedClip = player.activeClip;
+        for (let idx = 1; idx <= 13; idx += 1) {
+            player.prepareClip(tone(2.6), tone(1.56), [
+                { time: 0.1 + idx * 0.01, referenceTime: 0.05 },
+                { time: 0.5 + idx * 0.01, referenceTime: 0.35 },
+            ]);
+        }
+        expect([...player.clips.values()]).toContain(pinnedClip);
+        expect(revokeSpy).not.toHaveBeenCalledWith(pinnedClip.you);
+
+        player.reset();
+        expect(player.audio.getAttribute('src')).toBe('blob:student-full');
+        expect(player.activeClip).toBeNull();
+        expect(player.section.querySelector('[data-review-voice="reference"]').disabled).toBe(true);
     });
 });
 

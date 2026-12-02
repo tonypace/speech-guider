@@ -17,7 +17,7 @@ from src.models.mhubert_encoder import DEFAULT_MHUBERT_BUNDLE, MHuBERTEncoder
 logger = logging.getLogger(__name__)
 
 FRAME_STEP_SECONDS = 0.02  # 50 Hz (320-sample stride @ 16 kHz)
-DEFAULT_GOP_ERROR_THRESHOLD = -1.25
+DEFAULT_GOP_ERROR_THRESHOLD = -2.0
 
 
 @dataclass
@@ -294,9 +294,9 @@ def syllabify_word_phonemes(phonemes: list[PhonemeAlignment]) -> list[SyllableAl
             continue
         min_score = min(p.score for p in grp)
         has_err = any(p.is_error for p in grp)
-        if has_err or min_score < -1.25:
+        if has_err or min_score < -2.0:
             severity = "red"
-        elif min_score < -0.5:
+        elif min_score < -1.1:
             severity = "yellow"
         else:
             severity = "clear"
@@ -365,27 +365,37 @@ def viterbi_ctc_align(
         if expanded[s] != expanded[s - 2]:
             can_skip[s] = True
 
+    emit = log_probs[:, expanded]
     s_idx = np.arange(state_len)
+    s_minus_1 = s_idx - 1
+    s_minus_2 = s_idx - 2
+    best_prev = np.empty(state_len, dtype=np.float64)
+    best_src = np.empty(state_len, dtype=np.int64)
+    cand1 = np.empty(state_len, dtype=np.float64)
+    cand2 = np.empty(state_len, dtype=np.float64)
+    cand1[0] = neg_inf
+    cand2[:2] = neg_inf
+    take1 = np.empty(state_len, dtype=bool)
+    take2 = np.empty(state_len, dtype=bool)
     for t in range(1, n_frames):
         prev = dp[t - 1]
-        best_prev = prev.copy()
-        best_src = s_idx.copy()
+        np.copyto(best_prev, prev)
+        np.copyto(best_src, s_idx)
 
         # Transition from s - 1
-        cand1 = np.full(state_len, neg_inf, dtype=np.float64)
         cand1[1:] = prev[:-1]
-        take1 = cand1 > best_prev
-        best_prev = np.where(take1, cand1, best_prev)
-        best_src = np.where(take1, s_idx - 1, best_src)
+        np.greater(cand1, best_prev, out=take1)
+        np.copyto(best_prev, cand1, where=take1)
+        np.copyto(best_src, s_minus_1, where=take1)
 
         # Skip blank from s - 2 when adjacent tokens differ
-        cand2 = np.full(state_len, neg_inf, dtype=np.float64)
         cand2[2:] = prev[:-2]
-        take2 = can_skip & (cand2 > best_prev)
-        best_prev = np.where(take2, cand2, best_prev)
-        best_src = np.where(take2, s_idx - 2, best_src)
+        np.greater(cand2, best_prev, out=take2)
+        np.logical_and(take2, can_skip, out=take2)
+        np.copyto(best_prev, cand2, where=take2)
+        np.copyto(best_src, s_minus_2, where=take2)
 
-        dp[t] = best_prev + log_probs[t, expanded]
+        np.add(best_prev, emit[t], out=dp[t])
         back[t] = best_src
 
     cur = state_len - 1 if dp[-1, state_len - 1] >= dp[-1, state_len - 2] else state_len - 2
@@ -494,21 +504,29 @@ class ForcedAligner:
         if self.g2p is None:
             self.g2p = OfflineEnglishG2P(cmudict_path=self.bundle_path / "cmudict_ipa.json")
 
-    def align_with_posteriors(
+    def extract_log_probs(
         self,
         audio_tensor: torch.Tensor,
-        target_text: str,
         sample_rate: int = 16000,
+    ) -> np.ndarray:
+        """Extract `(T, 46)` CTC frame log-posteriors once for reuse across detection/alignment."""
+        self._ensure_loaded()
+        assert self.encoder is not None and self.ctc_head is not None
+        hidden = self.encoder.extract_features(audio_tensor, sample_rate=sample_rate)
+        return np.asarray(self.ctc_head.predict_log_probs(hidden), dtype=np.float32)
+
+    def align_from_log_probs(
+        self,
+        log_probs: np.ndarray,
+        target_text: str,
+        total_duration: float,
         *,
         allow_partial: bool = True,
     ) -> AlignmentResult:
-        """Align `target_text` to `audio_tensor` and return posteriors + GOP scores."""
+        """Align `target_text` against precomputed CTC `log_probs` and compute GOP scores."""
         self._ensure_loaded()
-        assert self.encoder is not None and self.ctc_head is not None and self.g2p is not None
+        assert self.ctc_head is not None and self.g2p is not None
 
-        total_duration = float(audio_tensor.reshape(-1).numel()) / float(sample_rate)
-        hidden = self.encoder.extract_features(audio_tensor, sample_rate=sample_rate)
-        log_probs = self.ctc_head.predict_log_probs(hidden)
         ipa_to_id: dict[str, int] = dict(self.ctc_head.ipa_to_id)
         id_to_ipa: dict[int, str] = dict(self.ctc_head.id_to_ipa)
         blank_id = int(self.ctc_head.blank_id)
@@ -635,6 +653,21 @@ class ForcedAligner:
             log_probs=log_probs,
             ipa_to_id=ipa_to_id,
             id_to_ipa=id_to_ipa,
+        )
+
+    def align_with_posteriors(
+        self,
+        audio_tensor: torch.Tensor,
+        target_text: str,
+        sample_rate: int = 16000,
+        *,
+        allow_partial: bool = True,
+    ) -> AlignmentResult:
+        """Align `target_text` to `audio_tensor` and return posteriors + GOP scores."""
+        total_duration = float(audio_tensor.reshape(-1).numel()) / float(sample_rate)
+        log_probs = self.extract_log_probs(audio_tensor, sample_rate=sample_rate)
+        return self.align_from_log_probs(
+            log_probs, target_text, total_duration, allow_partial=allow_partial
         )
 
     def analyze_pronunciation(

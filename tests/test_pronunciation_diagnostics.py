@@ -150,6 +150,48 @@ def test_six_category_diagnostics_flags_each_weakness_neutrally() -> None:
     sound = _make_vowel_sound(duration_s=1.05)
     tvs_11 = np.full((52, 11), 0.4, dtype=np.float32)
 
+    # Mild competing margin (-0.9 > -1.2) should NOT be over-flagged
+    mild_lp = np.full((n_frames, 46), -6.0, dtype=np.float32)
+    mild_lp[:, blank_id] = -2.0
+    mild_lp[0:4, ipa_map["θ"]] = -1.1
+    mild_lp[0:4, ipa_map["s"]] = -0.2
+    mild_ar = AlignmentResult(
+        errors=[],
+        alignment=SentenceAlignment(
+            text="thick", words=[words[0]], total_duration=0.2, overall_score=-0.9
+        ),
+        log_probs=mild_lp,
+        ipa_to_id=ipa_map,
+        id_to_ipa={v: k for k, v in ipa_map.items()},
+    )
+    mild_diag, mild_errs = evaluate_pronunciation_diagnostics(mild_ar)
+    assert mild_diag["flagged_count"] == 0
+    assert mild_errs == []
+
+    # R5 sealed_unreleased coda badge suppresses false deletion on blank-dominated final /k/
+    from src.models.r5_badges import BadgeEvaluation
+
+    fake_badges = MagicMock()
+    fake_badges.badges = {"coda_kp_del": object()}
+    fake_badges.evaluate_badge.return_value = BadgeEvaluation(
+        badge_id="coda_kp_del",
+        probability=0.2,
+        status="sealed_unreleased",
+        oral_seal_min=-0.9,
+        oral_seal_reached=True,
+    )
+    bypass_43 = np.zeros((52, 43), dtype=np.float32)
+    diag_suppressed, _ = evaluate_pronunciation_diagnostics(
+        ar,
+        praat_sound=sound,
+        tvs_11ch=tvs_11,
+        bypass_43d=bypass_43,
+        r5_badges=fake_badges,
+    )
+    assert {c["id"]: c for c in diag_suppressed["categories"]}["final_clusters"][
+        "flagged_count"
+    ] == 0
+
     diag, errs = evaluate_pronunciation_diagnostics(
         ar,
         praat_sound=sound,
@@ -168,7 +210,7 @@ def test_six_category_diagnostics_flags_each_weakness_neutrally() -> None:
     ):
         assert by_id[cid]["flagged_count"] >= 1
         assert by_id[cid]["status"] in {"watch", "needs_focus"}
-    # Ensure vowel acoustics (duration + F1/F2) and neutral wording are present
+    # Ensure vowel acoustics (duration + F1/F2) and student-readable wording without raw jargon
     vowel_item = by_id["vowel_pairs"]["flagged_words"][0]
     assert vowel_item["acoustics"]["duration_ms"] > 0
     assert "not a grade" in diag["disclaimer"].lower()
@@ -176,6 +218,8 @@ def test_six_category_diagnostics_flags_each_weakness_neutrally() -> None:
     assert "'think' and 'sink'" in by_id["voiceless_dental"]["description"]
     assert "'vest' and 'west'" in by_id["labiodental_glide"]["description"]
     assert "Listen again" in vowel_item["student_feedback"]
+    assert "LP=" not in errs[0]["evidence_summary"]
+    assert "F1=" not in vowel_item["evidence_summary"]
     assert vowel_item["evidence_summary"]
     assert all("animation_left" in err for err in errs)
 

@@ -6,6 +6,7 @@ import json
 import logging
 import os
 import re
+import shutil
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
@@ -24,13 +25,13 @@ from app.services.feedback_preferences import (
     save_selections,
 )
 from app.services.parity_trace import (
-    decoder_attachments,
     get_app_commit,
     get_app_version,
     get_renderer_sha256,
     parity_trace_store,
     sha256_bytes,
     validate_display_trace_text,
+    write_decoder_attachments,
 )
 from app.services.r6_intake import write_intake_capture
 
@@ -41,6 +42,8 @@ DEFAULT_BUILDS_FEEDBACK_DIR = Path.home() / "Builds and Artifacts" / "speech-gui
 _SAFE_SEGMENT_RE = re.compile(r"[^a-z0-9_-]+")
 MAX_PARITY_UPLOAD_BYTES = 32 * 1024 * 1024
 MAX_PAYLOAD_UPLOAD_BYTES = 64 * 1024 * 1024
+MAX_AUDIO_UPLOAD_BYTES = 50 * 1024 * 1024
+MAX_NOTE_LENGTH = 12000
 
 
 @router.get("/api/feedback-preferences")
@@ -109,7 +112,8 @@ def _attach_parity_streams(
         if audio_sha256 and build.get("audio_sha256") in ("", "unavailable", None):
             build["audio_sha256"] = audio_sha256
 
-        files = decoder_attachments(
+        written_files = write_decoder_attachments(
+            packet_dir,
             stream_id=record.stream_id,
             build=build,
             input_pcm=record.input_pcm,
@@ -117,11 +121,7 @@ def _attach_parity_streams(
             committed_11ch=record.committed_11ch,
             packets=record.packets,
         )
-        for rel_path, data in files.items():
-            dest = packet_dir / rel_path
-            dest.parent.mkdir(parents=True, exist_ok=True)
-            dest.write_bytes(data)
-            parity_status["attached_files"].append(rel_path)
+        parity_status["attached_files"].extend(written_files)
 
         raw_display = entry.get("display_trace_json")
         if isinstance(raw_display, str) and raw_display.strip():
@@ -160,46 +160,8 @@ def _write_feedback_packet(
     safe_tab = _SAFE_SEGMENT_RE.sub("-", tab.lower()).strip("-") or "app"
     audio_sha256 = sha256_bytes(audio_bytes) if audio_bytes else None
 
-    if isinstance(intake_config, dict) and intake_config.get("enabled"):
-        if not audio_bytes:
-            raise ValueError("Recorded audio is required when saving to R6 intake.")
-        committed_11ch = None
-        for entry in parity_streams or []:
-            sid = str(entry.get("stream_id") or "").strip() if isinstance(entry, dict) else ""
-            rec = parity_trace_store.get(sid) if sid else None
-            if rec is not None and rec.side.lower() == "student":
-                committed_11ch = rec.committed_11ch
-                break
-        if committed_11ch is None:
-            latest_rec = parity_trace_store.latest(safe_tab, "student")
-            if latest_rec is not None and latest_rec.build.get("audio_sha256") == audio_sha256:
-                committed_11ch = latest_rec.committed_11ch
-
-        intake_result = write_intake_capture(
-            task_id=str(intake_config.get("task_id") or "G2"),
-            speaker_id=str(intake_config.get("speaker_id") or ""),
-            l1_background=str(intake_config.get("l1_background") or "unspecified"),
-            mic_profile=str(intake_config.get("mic_profile") or "device_builtin"),
-            prompt_id=str(intake_config.get("prompt_id") or "custom"),
-            prompt_text=target_text,
-            permission_review=bool(intake_config.get("permission_review", False)),
-            permission_training=bool(intake_config.get("permission_training", False)),
-            audio_bytes=audio_bytes,
-            committed_11ch=committed_11ch,
-            listener_judgment=intake_config.get("listener_judgment") or None,
-            heard_realization=intake_config.get("heard_realization") or None,
-            animation_flag=intake_config.get("animation_flag") or None,
-            listener_note=note,
-            mic_device_label=str(payload.get("mic_label") or "") or None,
-            audio_quality=payload.get("audio_quality")
-            if isinstance(payload.get("audio_quality"), dict)
-            else None,
-            contact_exaggeration=payload.get("contact_exaggeration")
-            if isinstance(payload.get("contact_exaggeration"), dict)
-            else None,
-            renderer_sha256=get_renderer_sha256(),
-            report_labels=report_labels,
-        )
+    if isinstance(intake_config, dict) and intake_config.get("enabled") and not audio_bytes:
+        raise ValueError("Recorded audio is required when saving to R6 intake.")
 
     root = resolve_feedback_export_dir()
     root.mkdir(parents=True, exist_ok=True)
@@ -207,70 +169,157 @@ def _write_feedback_packet(
     packet_dir = root / f"{ts}_{safe_tab}_{uuid.uuid4().hex[:6]}"
     packet_dir.mkdir(parents=True, exist_ok=True)
 
-    if audio_bytes:
-        ext = Path(audio_filename or "audio.wav").suffix.lower()
-        if ext not in {".wav", ".ogg", ".webm", ".mp3", ".m4a"}:
-            ext = ".wav"
-        (packet_dir / f"audio{ext}").write_bytes(audio_bytes)
+    try:
+        if audio_bytes:
+            ext = Path(audio_filename or "audio.wav").suffix.lower()
+            if ext not in {".wav", ".ogg", ".webm", ".mp3", ".m4a"}:
+                ext = ".wav"
+            (packet_dir / f"audio{ext}").write_bytes(audio_bytes)
 
-    if include_parity_trace:
-        parity_status = _attach_parity_streams(packet_dir, parity_streams or [], audio_sha256)
-    else:
-        parity_status = {
-            "requested": False,
-            "attached_streams": [],
-            "attached_files": [],
-            "missing_reasons": [],
+        if include_parity_trace:
+            parity_status = _attach_parity_streams(packet_dir, parity_streams or [], audio_sha256)
+        else:
+            parity_status = {
+                "requested": False,
+                "attached_streams": [],
+                "attached_files": [],
+                "missing_reasons": [],
+            }
+
+        if isinstance(intake_config, dict) and intake_config.get("enabled"):
+            assert audio_bytes is not None
+            committed_11ch = None
+            for entry in parity_streams or []:
+                sid = str(entry.get("stream_id") or "").strip() if isinstance(entry, dict) else ""
+                rec = parity_trace_store.get(sid) if sid else None
+                if rec is not None and rec.side.lower() == "student":
+                    committed_11ch = rec.committed_11ch
+                    break
+            if committed_11ch is None:
+                latest_rec = parity_trace_store.latest(safe_tab, "student")
+                if latest_rec is not None and latest_rec.build.get("audio_sha256") == audio_sha256:
+                    committed_11ch = latest_rec.committed_11ch
+
+            intake_result = write_intake_capture(
+                task_id=str(intake_config.get("task_id") or "G2"),
+                speaker_id=str(intake_config.get("speaker_id") or ""),
+                l1_background=str(intake_config.get("l1_background") or "unspecified"),
+                mic_profile=str(intake_config.get("mic_profile") or "device_builtin"),
+                prompt_id=str(intake_config.get("prompt_id") or "custom"),
+                prompt_text=target_text,
+                permission_review=bool(intake_config.get("permission_review", False)),
+                permission_training=bool(intake_config.get("permission_training", False)),
+                audio_bytes=audio_bytes,
+                committed_11ch=committed_11ch,
+                listener_judgment=intake_config.get("listener_judgment") or None,
+                heard_realization=intake_config.get("heard_realization") or None,
+                animation_flag=intake_config.get("animation_flag") or None,
+                listener_note=note,
+                mic_device_label=str(payload.get("mic_label") or "") or None,
+                audio_quality=payload.get("audio_quality")
+                if isinstance(payload.get("audio_quality"), dict)
+                else None,
+                contact_exaggeration=payload.get("contact_exaggeration")
+                if isinstance(payload.get("contact_exaggeration"), dict)
+                else None,
+                renderer_sha256=get_renderer_sha256(),
+                report_labels=report_labels,
+            )
+
+        telemetry_doc: dict[str, Any] = {
+            "app_version": get_app_version(),
+            "app_commit": get_app_commit(),
+            "renderer_sha256": get_renderer_sha256(),
+            "audio_sha256": audio_sha256,
+            "contact_exaggeration": payload.get("contact_exaggeration"),
+            "playback_rate": payload.get("playback_rate"),
+            "parity_trace": parity_status,
         }
 
-    telemetry_doc: dict[str, Any] = {
-        "app_version": get_app_version(),
-        "app_commit": get_app_commit(),
-        "renderer_sha256": get_renderer_sha256(),
-        "audio_sha256": audio_sha256,
-        "contact_exaggeration": payload.get("contact_exaggeration"),
-        "playback_rate": payload.get("playback_rate"),
-        "parity_trace": parity_status,
-    }
+        interaction_doc: dict[str, Any] = {
+            "exported_at_utc": datetime.now(timezone.utc).isoformat(),
+            "tab": safe_tab,
+            "categories": categories,
+            "note": note,
+            "target_text": target_text,
+            "telemetry": telemetry_doc,
+            "payload": payload,
+        }
+        if intake_result is not None:
+            interaction_doc["r6_intake"] = intake_result
+        if report_labels is not None:
+            interaction_doc["report_labels"] = report_labels
+            interaction_doc["permission_review"] = True
+            interaction_doc["permission_training"] = not report_labels["not_for_training"]
 
-    interaction_doc: dict[str, Any] = {
-        "exported_at_utc": datetime.now(timezone.utc).isoformat(),
-        "tab": safe_tab,
-        "categories": categories,
-        "note": note,
-        "target_text": target_text,
-        "telemetry": telemetry_doc,
-        "payload": payload,
-    }
-    if intake_result is not None:
-        interaction_doc["r6_intake"] = intake_result
-    if report_labels is not None:
-        interaction_doc["report_labels"] = report_labels
-        interaction_doc["permission_review"] = True
-        interaction_doc["permission_training"] = not report_labels["not_for_training"]
+        (packet_dir / "interaction.json").write_text(
+            json.dumps(interaction_doc, indent=2, ensure_ascii=False), encoding="utf-8"
+        )
+        note_lines = [
+            f"Exported: {interaction_doc['exported_at_utc']}",
+            f"Tab: {safe_tab}",
+            f"Categories: {', '.join(categories) if categories else '(none)'}",
+            f"Target Text: {target_text}",
+        ]
+        if report_labels is not None:
+            spk = report_labels.get("speaker") or {}
+            traits = [name for name in ("mask", "shy", "distant") if spk.get(name)]
+            speech_parts: list[str] = []
+            if report_labels.get("judgment"):
+                speech_parts.append(f"judgment={report_labels['judgment']}")
+            if report_labels.get("atonal"):
+                speech_parts.append("atonal")
+            if report_labels.get("metronome"):
+                speech_parts.append("metronome")
+            if report_labels.get("finals"):
+                speech_parts.append("finals=" + ",".join(report_labels["finals"]))
+            if report_labels.get("sounds"):
+                speech_parts.append("sounds=" + ",".join(report_labels["sounds"]))
+            if report_labels.get("fluency"):
+                speech_parts.append("fluency=" + ",".join(report_labels["fluency"]))
+            anim_parts: list[str] = []
+            if report_labels.get("missed_contacts"):
+                anim_parts.append("missed=" + ",".join(report_labels["missed_contacts"]))
+            if report_labels.get("spurious_contacts"):
+                anim_parts.append("spurious=" + ",".join(report_labels["spurious_contacts"]))
+            if report_labels.get("lat_flutter"):
+                anim_parts.append("lat_flutter")
+            if report_labels.get("animation_other"):
+                anim_parts.append("other")
+            if report_labels.get("animation_note"):
+                anim_parts.append(f"note={report_labels['animation_note']}")
+            note_lines.extend(
+                [
+                    "",
+                    "Classroom Report:",
+                    f"Class: grade={report_labels.get('grade') or '(none)'} level={report_labels.get('level') or '(none)'} chatty={bool(report_labels.get('chatty'))}",
+                    f"Speaker: {report_labels.get('speaker_id')} gender={spk.get('gender') or '(none)'} l1={spk.get('l1') or 'mandarin'} traits={','.join(traits) or '(none)'}",
+                    f"Speech: {'; '.join(speech_parts) or '(none)'}",
+                    f"Mic: {report_labels.get('mic')}",
+                    f"Animation: {'; '.join(anim_parts) or '(none)'}",
+                    f"Training: {'excluded' if report_labels.get('not_for_training', True) else 'allowed'}",
+                ]
+            )
+        note_lines.extend(
+            [
+                "",
+                "Note:",
+                note.strip() or "(none)",
+            ]
+        )
+        if include_parity_trace:
+            note_lines.extend(["", "R5 Parity Trace:"])
+            if parity_status["attached_files"]:
+                note_lines.append("Attached: " + ", ".join(parity_status["attached_files"]))
+            if parity_status["missing_reasons"]:
+                note_lines.append("Unavailable: " + "; ".join(parity_status["missing_reasons"]))
+        if intake_result is not None:
+            note_lines.extend(["", f"R6 Intake Recording ID: {intake_result['recording_id']}"])
 
-    (packet_dir / "interaction.json").write_text(
-        json.dumps(interaction_doc, indent=2, ensure_ascii=False), encoding="utf-8"
-    )
-    note_lines = [
-        f"Exported: {interaction_doc['exported_at_utc']}",
-        f"Tab: {safe_tab}",
-        f"Categories: {', '.join(categories) if categories else '(none)'}",
-        f"Target Text: {target_text}",
-        "",
-        "Note:",
-        note.strip() or "(none)",
-    ]
-    if include_parity_trace:
-        note_lines.extend(["", "R5 Parity Trace:"])
-        if parity_status["attached_files"]:
-            note_lines.append("Attached: " + ", ".join(parity_status["attached_files"]))
-        if parity_status["missing_reasons"]:
-            note_lines.append("Unavailable: " + "; ".join(parity_status["missing_reasons"]))
-    if intake_result is not None:
-        note_lines.extend(["", f"R6 Intake Recording ID: {intake_result['recording_id']}"])
-
-    (packet_dir / "note.txt").write_text("\n".join(note_lines) + "\n", encoding="utf-8")
+        (packet_dir / "note.txt").write_text("\n".join(note_lines) + "\n", encoding="utf-8")
+    except Exception:
+        shutil.rmtree(packet_dir, ignore_errors=True)
+        raise
     return packet_dir, parity_status, intake_result
 
 
@@ -290,6 +339,10 @@ async def export_developer_feedback(
     payload_file: UploadFile | None = File(default=None),
 ) -> JSONResponse:
     """Save an interaction packet (audio + JSON + note + optional parity/intake) to Builds."""
+    if len(note) > MAX_NOTE_LENGTH:
+        raise HTTPException(
+            status_code=400, detail=f"Note exceeds the {MAX_NOTE_LENGTH}-character limit."
+        )
     if parity_streams_file is not None:
         raw_streams = await parity_streams_file.read(MAX_PARITY_UPLOAD_BYTES + 1)
         if len(raw_streams) > MAX_PARITY_UPLOAD_BYTES:
@@ -351,7 +404,9 @@ async def export_developer_feedback(
     audio_bytes: bytes | None = None
     audio_filename: str | None = None
     if audio is not None and audio.filename:
-        audio_bytes = await audio.read()
+        audio_bytes = await audio.read(MAX_AUDIO_UPLOAD_BYTES + 1)
+        if len(audio_bytes) > MAX_AUDIO_UPLOAD_BYTES:
+            raise HTTPException(status_code=413, detail="Audio recording exceeds the 50 MB limit.")
         audio_filename = audio.filename
 
     if report is not None:
@@ -421,7 +476,9 @@ async def export_r6_intake(
     stream_id: str = Form(default=""),
 ) -> JSONResponse:
     """Save one standardized R6 intake sample and append to `manifest.jsonl`."""
-    audio_bytes = await audio.read()
+    audio_bytes = await audio.read(MAX_AUDIO_UPLOAD_BYTES + 1)
+    if len(audio_bytes) > MAX_AUDIO_UPLOAD_BYTES:
+        raise HTTPException(status_code=413, detail="Uploaded audio exceeds the 50 MB limit.")
     if not audio_bytes:
         raise HTTPException(status_code=400, detail="Uploaded audio is empty.")
 

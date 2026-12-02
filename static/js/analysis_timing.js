@@ -76,7 +76,7 @@ export function referenceTimeMap(student, reference, context) {
     const last = referenceWord(context.lastWord);
     const refStart = Math.max(0, first.start_time - LEAD_PADDING);
     const refEnd = Math.min(Number(reference.total_duration) || last.end_time, last.end_time + TAIL_PADDING);
-    const points = new Map([[context.start, refStart], [context.end, refEnd]]);
+    const points = new Map();
     for (let index = context.first.wordIndex; index <= context.lastWord; index++) {
         const word = student.words[index];
         const ref = referenceWord(index);
@@ -94,13 +94,18 @@ export function referenceTimeMap(student, reference, context) {
             points.set(context.errorEnd, refPhone.end_time);
         }
     }
-    const anchors = [];
+    const anchors = [{ time: context.start, referenceTime: refStart }];
     for (const [time, referenceTime] of [...points].sort((a, b) => a[0] - b[0])) {
-        if (time < context.start || time > context.end || referenceTime < refStart || referenceTime > refEnd) continue;
+        if (time <= context.start + 0.001 || time >= context.end - 0.001) continue;
+        if (referenceTime <= refStart + 0.001 || referenceTime >= refEnd - 0.001) continue;
         const previous = anchors.at(-1);
-        if (!previous || (time > previous.time + 0.001 && referenceTime > previous.referenceTime + 0.001)) {
+        if (time > previous.time + 0.001 && referenceTime > previous.referenceTime + 0.001) {
             anchors.push({ time, referenceTime });
         }
+    }
+    const lastAnchor = anchors.at(-1);
+    if (context.end > lastAnchor.time + 0.001 && refEnd > lastAnchor.referenceTime + 0.001) {
+        anchors.push({ time: context.end, referenceTime: refEnd });
     }
     if (anchors.length < 2 || anchors[0].time !== context.start || anchors.at(-1).time !== context.end) {
         throw new Error('Reference timing could not be matched safely. Try another word.');

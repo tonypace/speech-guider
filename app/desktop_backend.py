@@ -84,6 +84,22 @@ async def _watch_parent(server: uvicorn.Server, parent_pid: int | None) -> None:
         await asyncio.sleep(0.25)
 
 
+async def _prewarm_models() -> None:
+    """Warm SSL and forced-alignment models in the background after desktop startup."""
+    from src.services.model_cache import get_forced_aligner, get_ssl_predictor
+
+    for loader, label in (
+        (get_ssl_predictor, "SSL predictor"),
+        (get_forced_aligner, "mHuBERT forced aligner"),
+    ):
+        try:
+            await asyncio.to_thread(loader)
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            logger.debug("Skipping background prewarm for %s: %s", label, exc)
+
+
 async def _serve(listener: socket.socket, ready_file: Path, parent_pid: int | None) -> int:
     os.environ["SPEECH_GUIDER_DESKTOP"] = "1"
     from app.main import app
@@ -106,6 +122,7 @@ async def _serve(listener: socket.socket, ready_file: Path, parent_pid: int | No
     )
     watcher = asyncio.create_task(_watch_parent(server, parent_pid))
     worker = asyncio.create_task(server.serve(sockets=[listener]))
+    prewarm_task: asyncio.Task[None] | None = None
     published = False
     try:
         while not worker.done() and not server.started and not server.should_exit:
@@ -113,9 +130,14 @@ async def _serve(listener: socket.socket, ready_file: Path, parent_pid: int | No
         if server.started and not server.should_exit:
             _publish_ready(ready_file, port)
             published = True
+            if os.environ.get("SPEECH_GUIDER_SKIP_PREWARM") != "1":
+                prewarm_task = asyncio.create_task(_prewarm_models())
         await worker
         return 0 if published else 1
     finally:
+        if prewarm_task is not None:
+            prewarm_task.cancel()
+            await asyncio.gather(prewarm_task, return_exceptions=True)
         if not worker.done():
             server.should_exit = True
             await worker

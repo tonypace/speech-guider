@@ -20,7 +20,7 @@
         <header class="app-header mb-8">
             <div class="flex flex-wrap items-baseline justify-between gap-3 mb-2">
                 <h1 class="text-4xl font-bold text-gray-900">Pronunciation & Prosody Evaluator</h1>
-                <p id="app-version" class="app-version">Version {{ telemetry_meta.app_version }}</p>
+                <p title="Build {{ telemetry_meta.app_version }} ({{ telemetry_meta.app_commit }})" id="app-version" class="app-version">Version {{ telemetry_meta.app_version }}</p>
             </div>
             <p class="text-gray-600">Record yourself reading the target sentence and receive instant feedback on pronunciation and intonation.</p>
         </header>
@@ -43,7 +43,7 @@
                     aria-selected="true"
                     aria-controls="tab-panel-analysis"
                     onclick="switchTab('analysis')"
-                    class="tab-btn tab-btn-active px-6 py-3 font-medium text-blue-600 border-b-2 border-blue-600 -mb-px">
+                    class="tab-btn tab-btn-active px-3 sm:px-6 py-3 text-base sm:text-lg font-medium text-blue-600 border-b-2 border-blue-600 -mb-px">
                 Analysis
             </button>
             <button id="tab-btn-prosody"
@@ -52,7 +52,7 @@
                     aria-selected="false"
                     aria-controls="tab-panel-prosody"
                     onclick="switchTab('prosody')"
-                    class="tab-btn px-6 py-3 font-medium text-gray-500 hover:text-gray-700">
+                    class="tab-btn px-3 sm:px-6 py-3 text-base sm:text-lg font-medium text-gray-500 hover:text-gray-700">
                 Prosody Lab
             </button>
             <button id="tab-btn-comparison"
@@ -61,7 +61,7 @@
                     aria-selected="false"
                     aria-controls="tab-panel-comparison"
                     onclick="switchTab('comparison')"
-                    class="tab-btn px-6 py-3 font-medium text-gray-500 hover:text-gray-700">
+                    class="tab-btn px-3 sm:px-6 py-3 text-base sm:text-lg font-medium text-gray-500 hover:text-gray-700">
                 Comparison Lab
             </button>
             <button id="tab-btn-settings"
@@ -70,7 +70,7 @@
                     aria-selected="false"
                     aria-controls="tab-panel-settings"
                     onclick="switchTab('settings')"
-                    class="tab-btn px-6 py-3 font-medium text-gray-500 hover:text-gray-700">Settings</button>
+                    class="tab-btn px-3 sm:px-6 py-3 text-base sm:text-lg font-medium text-gray-500 hover:text-gray-700">Settings</button>
         </div>
 
         <!-- Tab Panels -->
@@ -93,9 +93,10 @@
                 <!-- Diagnostic Passage Selector -->
                 <div class="mb-3 flex flex-wrap items-center justify-between gap-2 bg-slate-50 border border-slate-200 rounded-md px-3 py-2">
                     <div class="flex flex-wrap items-center gap-2">
-                        <label for="diagnostic-passage-select" class="text-xs font-semibold text-slate-700 flex items-center gap-2">
+                        <label for="diagnostic-passage-select" class="text-sm font-semibold text-slate-700 flex flex-wrap items-center gap-2">
                             Practice text:
-                            <select id="diagnostic-passage-select" class="text-xs font-normal border border-gray-300 rounded px-2.5 py-1.5 bg-white text-gray-800 focus:ring-2 focus:ring-blue-500">
+                            <select id="diagnostic-passage-select" class="text-sm font-normal border border-gray-300 rounded px-2.5 py-1.5 bg-white text-gray-800 focus:ring-2 focus:ring-blue-500">
+                                <option value="auto">Auto-detect passage from audio</option>
                                 <optgroup label="Sound checks">
                                     {% for passage in diagnostic_passages %}
                                     <option value="{{ passage.id }}"{% if loop.first %} selected{% endif %}>{{ passage.title }}</option>
@@ -109,21 +110,21 @@
                                 <option value="custom">Custom text…</option>
                             </select>
                         </label>
-                        <button type="button" id="play-reference-btn" class="inline-flex items-center gap-1 rounded border border-blue-300 bg-white px-2.5 py-1 text-xs font-medium text-blue-700 hover:bg-blue-50 disabled:opacity-50 transition">
+                        <button type="button" id="play-reference-btn" class="inline-flex items-center gap-1 rounded border border-blue-300 bg-white px-3 py-1.5 text-sm font-medium text-blue-700 hover:bg-blue-50 disabled:opacity-50 transition">
                             ▶ Play Reference
                         </button>
                         <audio id="analysis-reference-audio" class="hidden" preload="none"></audio>
                     </div>
-                    <div id="diagnostic-passage-badges" class="flex flex-wrap items-center gap-1.5 text-[11px]">
+                    <div id="diagnostic-passage-badges" class="flex flex-wrap items-center gap-1.5 text-xs sm:text-sm">
                         {% for contrast in diagnostic_passages[0].target_contrasts %}
-                        <span class="rounded-full bg-blue-50 border border-blue-200 px-2 py-0.5 text-blue-700 font-medium">{{ contrast }}</span>
+                        <span class="rounded-full bg-blue-50 border border-blue-200 px-2.5 py-0.5 text-blue-700 font-medium">{{ contrast }}</span>
                         {% endfor %}
                     </div>
                 </div>
 
                 <!-- Target Text -->
                 <div class="mb-4">
-                    <label for="target_text" class="block text-sm font-medium text-gray-700 mb-1">Target Sentence</label>
+                    <label for="target_text" class="block text-base font-medium text-gray-700 mb-1">Target Sentence</label>
                     <textarea id="target_text"
                               name="target_text"
                               rows="1"
@@ -146,11 +147,11 @@
                         <span class="text-sm btn-text">{% if settings.remote_record_mode == 'hold' %}Hold to Record{% else %}Press to Record{% endif %}</span>
                     </button>
                     
-                    <div class="mt-3 text-sm text-gray-500">
+                    <div class="mt-3 text-base text-gray-600">
                         or press <kbd class="bg-gray-100 px-2 py-1 rounded border border-gray-300 font-mono">F5</kbd> to start / stop
                     </div>
                     <div class="mt-2">
-                        <button type="button" id="upload-audio-trigger-btn" class="text-xs text-blue-700 hover:underline font-medium">
+                        <button type="button" id="upload-audio-trigger-btn" class="text-sm text-blue-700 hover:underline font-medium">
                             Upload WAV / Audio…
                         </button>
                     </div>
@@ -158,95 +159,44 @@
 
                 <!-- File Upload Fallback (shown when recorder unavailable) -->
                 <div id="file-upload-section" class="mb-4" style="display: none;">
-                    <label for="audio" class="block text-sm font-medium text-gray-700 mb-1">Or Upload Audio</label>
+                    <label for="audio" class="block text-base font-medium text-gray-700 mb-1">Or Upload Audio</label>
                     <input type="file" 
                            id="audio" 
                            name="audio"
                            accept="audio/*"
                            class="w-full px-4 py-2 border border-gray-300 rounded-md file:mr-4 file:py-2 file:px-4 file:rounded-md file:border-0 file:text-sm file:font-semibold file:bg-blue-50 file:text-blue-700 hover:file:bg-blue-100">
-                    <p class="text-sm text-gray-500 mt-1">Accepts WAV, MP3, or other audio formats</p>
-                </div>
-
-                <!-- Progress Bar -->
-                <div id="progress-container" class="hidden mb-4">
-                    <div class="w-full bg-gray-200 rounded-full h-2.5 mb-2">
-                        <div id="progress-bar" class="bg-blue-600 h-2.5 rounded-full transition-all duration-300" style="width: 0%"></div>
-                    </div>
-                    <p id="progress-text" class="text-sm text-gray-600">Initializing...</p>
+                    <p class="text-sm text-gray-600 mt-1">Accepts WAV, MP3, or other audio formats</p>
                 </div>
             </form>
         </section>
         </details>
+
+        <!-- Progress Bar (kept visible even when input panel collapses) -->
+        <div id="progress-container" class="hidden mb-4 rounded-lg border border-blue-200 bg-white p-4 shadow-sm">
+            <div class="w-full bg-gray-200 rounded-full h-3 mb-2">
+                <div id="progress-bar" class="bg-blue-600 h-3 rounded-full transition-all duration-300" style="width: 0%"></div>
+            </div>
+            <p id="progress-text" class="text-base font-medium text-gray-700">Initializing...</p>
+        </div>
 
         <!-- Feedback Section -->
         <section id="feedback-container" class="mb-8">
             <!-- Feedback will be inserted here -->
         </section>
 
-        <!-- Articulatory Feedback Section -->
-        <section id="articulatory-section" class="hidden bg-white rounded-lg shadow-md p-6 mb-8">
-            <h2 class="text-2xl font-semibold text-gray-800 mb-4">Articulatory Feedback</h2>
-            <p class="text-gray-600 mb-4">Select an error below to see the incorrect pronunciation on the left and the correct pronunciation on the right. Hover over technical terms for explanations.</p>
-            
-            <div class="grid grid-cols-1 lg:grid-cols-3 gap-6">
-                <!-- Error List -->
-                <div class="lg:col-span-1">
-                    <h3 class="text-lg font-medium text-gray-800 mb-2">Detected Errors</h3>
-                    <div id="error-list" class="space-y-2">
-                        <!-- Errors will be populated here -->
-                    </div>
-                </div>
-
-                <!-- Vocal Tract Visualization -->
-                <div class="lg:col-span-2">
-                    <div class="grid grid-cols-2 gap-4">
-                        <!-- Left Panel (Incorrect) -->
-                        <div class="text-center">
-                            <div class="bg-gray-100 rounded-lg p-2 mb-2">
-                                <div class="text-sm font-medium text-gray-700 mb-1">What you're doing</div>
-                                <div id="left-phoneme" class="text-lg font-bold text-red-600">-</div>
-                            </div>
-                            <button type="button" id="svg-articulatory-left" aria-label="Play or pause your sound illustration" class="block p-0 bg-white rounded shadow w-full"></button>
-                            <div id="left-description" class="mt-2 text-sm text-gray-600">
-                                No error selected
-                            </div>
-                            <button onclick="window.animateLeft()" class="mt-2 px-4 py-2 bg-blue-600 text-white rounded hover:bg-blue-700 transition">
-                                Animate
-                            </button>
-                        </div>
-
-                        <!-- Right Panel (Correct) -->
-                        <div class="text-center">
-                            <div class="bg-gray-100 rounded-lg p-2 mb-2">
-                                <div class="text-sm font-medium text-gray-700 mb-1">What you should do</div>
-                                <div id="right-phoneme" class="text-lg font-bold text-green-600">-</div>
-                            </div>
-                            <button type="button" id="svg-articulatory-right" aria-label="Play or pause reference sound illustration" class="block p-0 bg-white rounded shadow w-full"></button>
-                            <div id="right-description" class="mt-2 text-sm text-gray-600">
-                                No error selected
-                            </div>
-                            <button onclick="window.animateRight()" class="mt-2 px-4 py-2 bg-blue-600 text-white rounded hover:bg-blue-700 transition">
-                                Animate
-                            </button>
-                        </div>
-                    </div>
-                </div>
-            </div>
-        </section>
-
         <!-- Instructions (Analysis Tab) -->
         <section class="prose max-w-none">
-            <h2 class="text-xl font-semibold text-gray-800 mb-3">Instructions</h2>
-            <ol class="list-decimal list-inside space-y-1 text-gray-600">
-                <li>Choose a curated diagnostic passage (or listen via Play Reference) or enter your own target sentence</li>
-                <li>Press the microphone button, Space/Enter while focused, or F5 to start recording, then press again to stop and analyze (or upload a WAV/audio file when the recorder is unavailable)</li>
-                <li>Click a marked word or syllable in Speech Diff to compare your recording and the reference here. Both mouths share your timing; choose which voice to hear.</li>
-                <li>Scrub or play your articulatory trajectory at 0.5x slow motion, or click a weakness to load focused training sentences</li>
+            <h2 class="text-2xl font-semibold text-gray-800 mb-3">How it works</h2>
+            <ol class="list-decimal list-inside space-y-1.5 text-base text-gray-700">
+                <li>Pick a practice text (or choose Auto-detect), or listen first with Play Reference</li>
+                <li>Press the microphone button (or F5) to start recording, then press again to finish</li>
+                <li>Click any marked word above to compare your mouth movements side-by-side with the reference</li>
+                <li>Use 0.5× slow motion to watch each sound closely, or pick another practice sentence below</li>
             </ol>
 
             <div class="mt-4 p-4 bg-blue-50 rounded-md">
-                <p class="text-sm text-blue-800">
-                    <strong>Note:</strong> For best results, record in a quiet space and speak clearly at a natural pace.
+                <p class="text-base text-blue-800">
+                    <strong>Tip:</strong> For the clearest results, record in a quiet room and speak at your normal pace.
                 </p>
             </div>
         </section>
@@ -422,15 +372,15 @@
 
                 <!-- Target Text Input -->
                 <form id="comparison-reference-form" class="mb-4">
-                    <label for="comparison-target-text" class="block text-sm font-medium text-gray-700 mb-2">Target Text</label>
+                    <label for="comparison-target-text" class="block text-base font-medium text-gray-700 mb-2">Target Text</label>
                     <div class="flex flex-wrap items-start gap-2">
                         <textarea id="comparison-target-text" rows="1" required
                                   data-text-limit="{{ reference_text_limit }}" aria-describedby="comparison-ref-status"
                                   class="target-text-input flex-1 min-w-[260px] px-3 py-2 border border-gray-300 rounded-md focus:ring-2 focus:ring-blue-500"
                                   placeholder="Enter text to practice..."></textarea>
-                        <button type="submit" id="comparison-generate" class="rounded bg-blue-600 px-3 py-2 font-medium text-white disabled:opacity-50" disabled>Generate reference</button>
+                        <button type="submit" id="comparison-generate" class="rounded bg-blue-600 px-4 py-2.5 text-base font-medium text-white disabled:opacity-50" disabled>Generate reference</button>
                     </div>
-                    <div id="comparison-ref-status" class="mt-2 text-sm text-gray-500" role="status">Enter text to generate a reference.</div>
+                    <div id="comparison-ref-status" class="mt-2 text-base text-gray-600" role="status">Enter text to generate a reference.</div>
                 </form>
 
                 <!-- Side-by-Side Animation View -->
@@ -438,11 +388,11 @@
                     <!-- Reference Animation (Left) -->
                     <div class="min-w-0 bg-gray-50 rounded-lg p-3">
                         <div class="flex items-center justify-between mb-3">
-                            <h3 class="text-lg font-medium text-gray-800">Reference</h3>
-                            <div id="comparison-ref-time" class="text-sm font-mono text-gray-600">0:00.00</div>
+                            <h3 class="text-xl font-medium text-gray-800">Reference</h3>
+                            <div id="comparison-ref-time" class="text-base font-mono text-gray-600">0:00.00</div>
                         </div>
                         
-                        <button type="button" id="comparison-ref-animation" aria-label="Play or pause reference animation" disabled class="comparison-mouth bg-white rounded shadow w-full h-64 mb-3 flex items-center justify-center text-gray-500">
+                        <button type="button" id="comparison-ref-animation" aria-label="Play or pause reference animation" disabled class="comparison-mouth bg-white rounded shadow w-full mb-3 flex items-center justify-center text-base text-gray-500">
                             <span>No reference loaded</span>
                         </button>
 
@@ -466,11 +416,11 @@
                     <!-- Student Animation (Right) -->
                     <div class="min-w-0 bg-gray-50 rounded-lg p-3">
                         <div class="flex items-center justify-between mb-3">
-                            <h3 class="text-lg font-medium text-gray-800">Your Recording</h3>
-                            <div id="comparison-student-time" class="text-sm font-mono text-gray-600">0:00.00</div>
+                            <h3 class="text-xl font-medium text-gray-800">Your Recording</h3>
+                            <div id="comparison-student-time" class="text-base font-mono text-gray-600">0:00.00</div>
                         </div>
                         
-                        <button type="button" id="comparison-student-animation" aria-label="Play or pause your recording animation" disabled class="comparison-mouth bg-white rounded shadow w-full h-64 mb-3 flex items-center justify-center text-gray-500">
+                        <button type="button" id="comparison-student-animation" aria-label="Play or pause your recording animation" disabled class="comparison-mouth bg-white rounded shadow w-full mb-3 flex items-center justify-center text-base text-gray-500">
                             <span>Record to compare</span>
                         </button>
 
@@ -490,7 +440,7 @@
                                    disabled>
                         </div>
 
-                        <div id="comparison-student-status" class="mt-2 text-sm text-gray-500" role="status"></div>
+                        <div id="comparison-student-status" class="mt-2 text-base text-gray-600" role="status"></div>
                     </div>
                 </div>
 
@@ -567,14 +517,14 @@
 
                 <!-- Instructions -->
                 <div class="comparison-help bg-blue-50 rounded-lg p-4">
-                    <h3 class="text-sm font-semibold text-blue-800 mb-2">How to use Comparison Lab</h3>
-                    <ol class="text-sm text-blue-700 space-y-1 list-decimal list-inside">
+                    <h3 class="text-base font-semibold text-blue-800 mb-2">How to use Comparison Lab</h3>
+                    <ol class="text-base text-blue-700 space-y-1 list-decimal list-inside">
                         <li>Enter your target text and choose Generate reference</li>
                         <li>Click Record, speak the text, then click Stop</li>
-                        <li>Scrub or play to compare articulatory movements side-by-side</li>
-                        <li>Use "Link Playheads" to synchronize timelines</li>
+                        <li>Scrub or play to compare mouth movements side-by-side</li>
+                        <li>Use "Link Playheads" to keep both mouths in sync</li>
                         <li>Adjust speed to inspect details</li>
-                        <li>Set loop region to repeat difficult sections</li>
+                        <li>Set loop markers to repeat difficult parts</li>
                     </ol>
                 </div>
             </section>
@@ -607,7 +557,7 @@
                 <fieldset class="space-y-3">
                     <legend class="text-lg font-semibold mb-2">Articulation</legend>
                     <label class="flex items-center gap-2 font-medium">
-                        <input id="settings-contact" type="checkbox" checked>
+                        <input id="settings-contact" type="checkbox">
                         Enhance articulatory animation (Model A tongue contact &amp; hinters)
                     </label>
                     <p class="text-sm text-gray-600">Enables Model A tongue-palate contact and selected articulatory hinters for new Analysis and Comparison Lab results. Turn off to use baseline R4.</p>

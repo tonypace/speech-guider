@@ -47,7 +47,7 @@ DIAGNOSTIC_PASSAGES: tuple[DiagnosticPassage, ...] = (
     DiagnosticPassage(
         id="full_diagnostic",
         title="Long sound check",
-        subtitle="Balanced 5-sentence screening across dentals, /v/-/w/, /r/-/l/, final clusters, and front vowel pairs",
+        subtitle="Five everyday sentences checking TH, V/W, R/L, word endings, and vowel pairs.",
         focus_categories=(
             "voiceless_dental",
             "voiced_dental",
@@ -61,8 +61,8 @@ DIAGNOSTIC_PASSAGES: tuple[DiagnosticPassage, ...] = (
             "/ð/",
             "/v/ vs /w/",
             "/r/ vs /l/",
-            "Final clusters",
-            "/ɪ/ vs /iː/, /æ/ vs /ɛ/",
+            "Word endings",
+            "ship / sheep, bat / bet",
         ),
         text=(
             "Every Thursday morning, Ruth and Phil drive their silver van past the busy harbor. "
@@ -75,9 +75,9 @@ DIAGNOSTIC_PASSAGES: tuple[DiagnosticPassage, ...] = (
     DiagnosticPassage(
         id="dental_fricatives",
         title="TH sounds: think / this",
-        subtitle="Targets tongue-tip placement between or behind upper teeth without /s, f, t, d, z/ substitution",
+        subtitle="Practice putting your tongue lightly between your front teeth for TH without turning it into S, F, T, D, or Z.",
         focus_categories=("voiceless_dental", "voiced_dental"),
-        target_contrasts=("/θ/ vs /s, f, t/", "/ð/ vs /d, z/"),
+        target_contrasts=("TH as in think", "TH as in this"),
         text=(
             "Ruth thinks those three thick paths lead to the harbor, "
             "though they breathe better in the northern weather on Thursday."
@@ -86,7 +86,7 @@ DIAGNOSTIC_PASSAGES: tuple[DiagnosticPassage, ...] = (
     DiagnosticPassage(
         id="labiodental_glide",
         title="V and W: vest / west",
-        subtitle="Contrasts upper-teeth lower-lip contact (/v/) against rounded bilabial glide (/w/)",
+        subtitle="Practice touching top teeth to your lower lip for V, and rounding both lips for W.",
         focus_categories=("labiodental_glide",),
         target_contrasts=("/v/ vs /w/",),
         text=(
@@ -97,9 +97,9 @@ DIAGNOSTIC_PASSAGES: tuple[DiagnosticPassage, ...] = (
     DiagnosticPassage(
         id="liquid_contrast",
         title="R and L: right / light",
-        subtitle="Contrasts retroflex/bunched /r/ against lateral /l/ in onsets, clusters, and codas",
+        subtitle="Practice keeping R and L sounds clear at the start, middle, and end of words.",
         focus_categories=("liquid_contrast",),
-        target_contrasts=("/r, ɹ̩/ vs /l, l̩/",),
+        target_contrasts=("R and L",),
         text=(
             "Right by the light, Ruth rolls red apples across fresh grass "
             "while Phil smiles and lifts a small silver glass."
@@ -108,9 +108,9 @@ DIAGNOSTIC_PASSAGES: tuple[DiagnosticPassage, ...] = (
     DiagnosticPassage(
         id="final_clusters",
         title="Word endings: back / backs",
-        subtitle="Checks word-final stops and obstruent clusters against deletion or vowel epenthesis",
+        subtitle="Practice keeping final consonant sounds clear at the ends of words.",
         focus_categories=("final_clusters",),
-        target_contrasts=("Coda stops", "Final -ks / -ts / -st / -θs"),
+        target_contrasts=("Word endings", "-ks / -ts / -st / -ths"),
         text=(
             "Phil grabs six crates, checks five desks and wet masks, "
             "and walks past the slick paths before work."
@@ -119,9 +119,9 @@ DIAGNOSTIC_PASSAGES: tuple[DiagnosticPassage, ...] = (
     DiagnosticPassage(
         id="vowel_pairs",
         title="Vowels: ship / sheep and bat / bet",
-        subtitle="Minimal pairs testing /ɪ/ vs /iː/ (ship/sheep) and /æ/ vs /ɛ/ (bat/bet)",
+        subtitle="Short vs. long vowels (ship / sheep) and open vs. mid vowels (bat / bet).",
         focus_categories=("vowel_pairs",),
-        target_contrasts=("/ɪ/ vs /iː/", "/æ/ vs /ɛ/"),
+        target_contrasts=("ship / sheep", "bat / bet"),
         text=(
             "They bet a small bat can reach the big ship before the sheep cross; "
             "please sit in this seat and let the bad bed rest."
@@ -134,23 +134,23 @@ CLASSROOM_DRILL_PASSAGES: tuple[DiagnosticPassage, ...] = (
     DiagnosticPassage(
         id="g2_block_a_codas",
         title="Practice A: word endings /k, p, t/",
-        subtitle="G2 classroom drill for final coda stops and unreleased holds",
+        subtitle="Classroom practice for keeping /k/, /p/, and /t/ word endings distinct.",
         focus_categories=("final_clusters",),
-        target_contrasts=("Coda /k, p, t/", "walk /k/, work /k/, trip /p/"),
+        target_contrasts=("Word endings /k, p, t/", "walk, work, trip"),
         text="I walk to work as it's only a short trip. He took a short cab ride back.",
     ),
     DiagnosticPassage(
         id="g2_block_b_dentals_sibilants",
         title="Practice B: TH, S and SH",
-        subtitle="G2 classroom drill for /θ, ð/ vs. /s, ʃ, t/",
+        subtitle="Classroom practice for keeping TH apart from S and SH.",
         focus_categories=("voiceless_dental", "voiced_dental"),
-        target_contrasts=("/θ, ð/", "/s, ʃ/"),
+        target_contrasts=("TH (/θ, ð/)", "S / SH (/s, ʃ/)"),
         text="Think about this thing. She sees six thin trees.",
     ),
     DiagnosticPassage(
         id="g2_block_c_labiodentals",
         title="Practice C: F, V and W",
-        subtitle="G2 classroom drill for /f, v/ vs. /w/",
+        subtitle="Classroom practice for F and V vs. W.",
         focus_categories=("labiodental_glide",),
         target_contrasts=("/f, v/ vs /w/",),
         text="Five very warm vests.",
@@ -158,9 +158,9 @@ CLASSROOM_DRILL_PASSAGES: tuple[DiagnosticPassage, ...] = (
     DiagnosticPassage(
         id="g2_block_d_diphthongs_rhythm",
         title="Practice D: vowels, R, L and rhythm",
-        subtitle="G2 classroom drill for diphthongs, /r/-/l/, and connected rhythm",
+        subtitle="Classroom practice for vowels, R/L, and smooth connected rhythm.",
         focus_categories=("liquid_contrast", "vowel_pairs"),
-        target_contrasts=("/r/ vs /l/", "Diphthongs & rhythm"),
+        target_contrasts=("/r/ vs /l/", "Vowels and rhythm"),
         text="Wait right here until the cold rain clears.",
     ),
 )
@@ -186,8 +186,13 @@ def list_classroom_drills() -> list[dict[str, Any]]:
     return _serialize_passages(CLASSROOM_DRILL_PASSAGES)
 
 
+def all_known_passages() -> tuple[DiagnosticPassage, ...]:
+    """Return all curated diagnostic passages and G2 classroom drills."""
+    return (*DIAGNOSTIC_PASSAGES, *CLASSROOM_DRILL_PASSAGES)
+
+
 def get_diagnostic_passage(passage_id: str) -> DiagnosticPassage | None:
-    for passage in (*DIAGNOSTIC_PASSAGES, *CLASSROOM_DRILL_PASSAGES):
+    for passage in all_known_passages():
         if passage.id == passage_id:
             return passage
     return None

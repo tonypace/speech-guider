@@ -157,8 +157,10 @@ class OmniVoiceTTSProvider(TTSProvider):
 
             audio_data, orig_rate = sf.read(wav_path, dtype="float32")
             audio_data = resample_audio(to_mono_float32(audio_data), orig_rate, output_sample_rate)
-            compressed = _compress_ogg(audio_data, output_sample_rate)
             duration = len(audio_data) / output_sample_rate
+            if len(audio_data) == 0 or duration < 0.05:
+                raise ValueError("Reference audio was too short; enter a longer word or phrase.")
+            compressed = _compress_ogg(audio_data, output_sample_rate)
 
             return ReferenceAudio(
                 audio_bytes=compressed,

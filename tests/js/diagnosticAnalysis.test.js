@@ -5,7 +5,9 @@ describe('Diagnostic Analysis Tab UI', () => {
 
     beforeEach(async () => {
         document.body.innerHTML = `
+            <details id="analysis-input-panel" open>
             <select id="diagnostic-passage-select">
+                <option value="auto">Auto</option>
                 <option value="full_diagnostic" selected>Full</option>
                 <option value="vowel_pairs">Vowels</option>
                 <option value="custom">Custom</option>
@@ -19,11 +21,9 @@ describe('Diagnostic Analysis Tab UI', () => {
                 <canvas id="waveform"></canvas>
             </div>
             <div id="file-upload-section"><input type="file" id="audio" /></div>
+            </details>
             <div id="progress-container" class="hidden"></div>
             <div id="feedback-container"></div>
-            <section id="articulatory-section" class="hidden">
-                <div id="error-list"></div>
-            </section>
         `;
 
         vi.spyOn(global, 'fetch').mockResolvedValue({
@@ -125,6 +125,8 @@ describe('Diagnostic Analysis Tab UI', () => {
 
         expect(document.getElementById('pronunciation-diagnostics-grid')).not.toBeNull();
         expect(document.getElementById('syllable-diff-card')).not.toBeNull();
+        expect(document.getElementById('articulatory-section')).toBeNull();
+        expect(window.currentErrors).toHaveLength(1);
         expect(document.body.textContent).toContain('R5 audio-based estimate');
 
         const wordBtn = Array.from(document.querySelectorAll('#pronunciation-diagnostics-grid button'))
@@ -235,6 +237,9 @@ describe('Diagnostic Analysis Tab UI', () => {
         const drillBtn = Array.from(summaryCard.querySelectorAll('button')).find((b) => b.textContent.includes('Try a practice sentence'));
         drillBtn.click();
         expect(document.getElementById('target_text').value).toContain('sheep');
+        // Keeps the previous report visible and reopens input controls for the next take.
+        expect(document.getElementById('syllable-diff-card')).not.toBeNull();
+        expect(document.getElementById('analysis-input-panel').open).toBe(true);
     });
 
 });

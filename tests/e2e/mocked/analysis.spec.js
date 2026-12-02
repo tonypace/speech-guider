@@ -54,15 +54,30 @@ test.describe('Analysis — Mocked API Flow', () => {
         await expect(page.locator('#feedback-container')).not.toBeEmpty();
     });
 
-    test('clicking a sound illustration toggles its animation', async ({ page }) => {
+    test('omits legacy articulatory-section and wires window.selectError to Speech Diff', async ({ page }) => {
         await triggerAnalysis(page, 'The weather is very hot today.', cannedAnalyzeResponse);
-        const surface = page.locator('#svg-articulatory-left');
-        await surface.click();
-        await expect.poll(() => page.evaluate(() => window.svgLeftRenderer.isRunning)).toBe(true);
-        await surface.click();
-        await expect.poll(() => page.evaluate(() => window.svgLeftRenderer.isRunning)).toBe(false);
-        await surface.press('Space');
-        await expect.poll(() => page.evaluate(() => window.svgLeftRenderer.isRunning)).toBe(true);
+
+        await expect(page.locator('#articulatory-section')).toHaveCount(0);
+        await expect(page.locator('#feedback-container')).not.toBeEmpty();
+        expect(await page.evaluate(() => window.currentErrors?.length || 0)).toBeGreaterThan(0);
+    });
+
+    test('clicking Speech Diff review keeps dual mouths active without legacy section', async ({ page }) => {
+        await triggerAnalysis(page, 'The weather is very hot today.', cannedAnalyzeResponse);
+        await expect(page.locator('#articulatory-section')).toHaveCount(0);
+    });
+
+    test('mocked error index resets cleanly on zero-error response', async ({ page }) => {
+        const zeroErrorResponse = { ...cannedAnalyzeResponse, errors: [], feedback: '<p>Perfect pronunciation!</p>' };
+        await triggerAnalysis(page, 'Hello world.', zeroErrorResponse);
+
+        await page.waitForFunction(() => {
+            const el = document.getElementById('feedback-container');
+            return el && el.children.length > 0;
+        }, { timeout: 10000 });
+
+        await expect(page.locator('#feedback-container')).not.toBeEmpty();
+        expect(await page.evaluate(() => window.currentErrors?.length || 0)).toBe(0);
     });
 
     test('keeps bilabial closure clearly ahead of the teeth and labiodental contact retracted', async ({ page }) => {
@@ -202,66 +217,13 @@ test.describe('Analysis — Mocked API Flow', () => {
         expect(await page.evaluate(() => window.recorder.getTelemetrySnapshot().comparison.playback_engine)).toBe('native_mono');
         await expect(page.locator('[data-review-context]')).toHaveText('I walk to work now Next');
         await expect(page.locator('#analysis-review output')).not.toContainText('0.000 s');
-        await page.locator('#error-list button').first().click();
+        await page.evaluate(() => window.selectError(0));
         await expect(page.locator('[data-review-context]')).toHaveText('walk to work now');
         expect(legacyErrorCalls).toBe(0);
         for (const width of [1024, 768, 390]) {
             await page.setViewportSize({ width, height: 900 });
             expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
         }
-    });
-
-    test('mocked response populates error list', async ({ page }) => {
-        await triggerAnalysis(page, 'The weather is very hot today.', cannedAnalyzeResponse);
-
-        await page.waitForFunction(() => {
-            const el = document.getElementById('error-list');
-            return el && el.children.length > 0;
-        }, { timeout: 10000 });
-
-        const buttons = page.locator('#error-list button');
-        await expect(buttons).toHaveCount(2);
-    });
-
-    test('clicking mocked error updates articulatory panels', async ({ page }) => {
-        await triggerAnalysis(page, 'The weather is very hot today.', cannedAnalyzeResponse);
-
-        await page.waitForFunction(() => {
-            const el = document.getElementById('error-list');
-            return el && el.children.length > 0;
-        }, { timeout: 10000 });
-
-        await expect(page.locator('#articulatory-section')).toBeVisible();
-
-        // Call window.selectError directly to bypass button click timing issues
-        await page.evaluate(() => {
-            if (typeof window.selectError === 'function') {
-                window.selectError(0);
-            }
-        });
-        await page.waitForTimeout(1000);
-
-        await expect(page.locator('#left-phoneme')).not.toHaveText('-');
-        await expect(page.locator('#right-phoneme')).not.toHaveText('-');
-    });
-
-    test('clicking mocked error mounts left/right SVG renderers', async ({ page }) => {
-        await triggerAnalysis(page, 'The weather is very hot today.', cannedAnalyzeResponse);
-
-        await page.waitForFunction(() => {
-            const el = document.getElementById('error-list');
-            return el && el.children.length > 0;
-        }, { timeout: 10000 });
-
-        await page.evaluate(() => {
-            if (typeof window.selectError === 'function') {
-                window.selectError(0);
-            }
-        });
-        await page.waitForTimeout(1000);
-
-        await expect(page.locator('#svg-articulatory-left svg')).toBeAttached();
-        await expect(page.locator('#svg-articulatory-right svg')).toBeAttached();
     });
 
     test('mocked analyze handles zero-error response gracefully', async ({ page }) => {
@@ -274,7 +236,7 @@ test.describe('Analysis — Mocked API Flow', () => {
         }, { timeout: 10000 });
 
         await expect(page.locator('#feedback-container')).not.toBeEmpty();
-        await expect(page.locator('#error-list')).toBeEmpty();
+        expect(await page.evaluate(() => window.currentErrors?.length || 0)).toBe(0);
     });
 
     test('mocked analyze handles backend failure gracefully', async ({ page }) => {

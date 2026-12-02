@@ -25,7 +25,7 @@ class RemoteBindings(BaseModel):
 
 
 class AppSettings(BaseModel):
-    contact_enabled: bool = True
+    contact_enabled: bool = False
     lip_enabled: bool = True
     calibrate_enabled: bool = True
     labiodental_enabled: bool = True

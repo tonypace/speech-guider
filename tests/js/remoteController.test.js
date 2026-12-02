@@ -287,4 +287,41 @@ describe('PresenterRemoteController', () => {
         document.dispatchEvent(settingsEvent);
         expect(settingsEvent.defaultPrevented).toBe(false);
     });
+
+    it('yields presenter keys while feedback modal is open, routes Analysis play_pause to review play, and stops active Prosody playback', () => {
+        const analysisRec = {
+            isRecording: false,
+            startRecording: vi.fn(),
+            stopRecording: vi.fn(),
+        };
+        window.recorder = analysisRec;
+
+        // While feedback modal is open, Tab must not start recording.
+        document.body.classList.add('feedback-open');
+        const modalTab = new KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true });
+        document.dispatchEvent(modalTab);
+        expect(analysisRec.startRecording).not.toHaveBeenCalled();
+        expect(modalTab.defaultPrevented).toBe(false);
+        document.body.classList.remove('feedback-open');
+
+        // Analysis review mode routes play_pause to [data-review-play] instead of raw audio.play().
+        const reviewBtn = document.createElement('button');
+        reviewBtn.setAttribute('data-review-play', '');
+        const reviewClick = vi.fn();
+        reviewBtn.addEventListener('click', reviewClick);
+        document.getElementById('feedback-container').appendChild(reviewBtn);
+
+        document.dispatchEvent(new KeyboardEvent('keydown', { key: 'PageUp', cancelable: true }));
+        expect(reviewClick).toHaveBeenCalledOnce();
+
+        // Prosody Timing Review stops active audioPlayer when isPlaying is true.
+        window.currentTab = 'prosody';
+        const stopAllAudio = vi.fn();
+        window.prosodyLabRecorder = {
+            audioPlayer: { isPlaying: true },
+            stopAllAudio,
+        };
+        document.dispatchEvent(new KeyboardEvent('keydown', { key: 'PageUp', cancelable: true }));
+        expect(stopAllAudio).toHaveBeenCalledOnce();
+    });
 });

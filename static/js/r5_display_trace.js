@@ -12,13 +12,13 @@ export const SVG_INPUT_KEYS = [
     'lateral_tongue_drop',
 ];
 
-export function createDisplayTrace({ streamId, view, side, maxFrames = 1200 }) {
+export function createDisplayTrace({ streamId, view, side, maxFrames = 3000 }) {
     if (
         typeof streamId !== 'string' ||
         !/^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/.test(streamId) ||
         !Number.isSafeInteger(maxFrames) ||
         maxFrames < 1 ||
-        maxFrames > 1200
+        maxFrames > 3000
     ) {
         throw new Error('Invalid diagnostic stream ID or frame limit');
     }

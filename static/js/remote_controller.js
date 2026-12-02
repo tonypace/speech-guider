@@ -232,7 +232,7 @@ export class PresenterRemoteController {
     }
 
     _handleDomKey(event, type) {
-        if (this.destroyed) return;
+        if (this.destroyed || document.body?.classList?.contains('feedback-open')) return;
         const key = normalizeRemoteKey(event);
         if (!key) return;
 
@@ -261,7 +261,7 @@ export class PresenterRemoteController {
     }
 
     _handleMediaKey(event) {
-        if (this.destroyed) return;
+        if (this.destroyed || document.body?.classList?.contains('feedback-open')) return;
         const detail = event?.detail || {};
         const key = normalizeRemoteKey(detail.key);
         const type = detail.type === 'keyup' ? 'keyup' : 'keydown';
@@ -363,6 +363,11 @@ export class PresenterRemoteController {
     triggerPlayPause() {
         const tab = this._activeTab();
         if (tab === 'analysis') {
+            const reviewPlayBtn = document.querySelector('#feedback-container [data-review-play]');
+            if (reviewPlayBtn) {
+                reviewPlayBtn.click();
+                return;
+            }
             const audio = document.querySelector('#feedback-container audio');
             if (!audio || !(audio.src || audio.getAttribute('src'))) return;
             if (audio.paused || audio.ended) {

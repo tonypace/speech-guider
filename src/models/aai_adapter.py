@@ -439,6 +439,7 @@ SPEAKER_Z_METADATA = AAIConversionMetadata(normalization="speaker_z_normalized")
 def r4_trajectory_to_canonical_frames(
     tvs_array: np.ndarray,
     labiodental_retraction: np.ndarray | Sequence[float] | None = None,
+    sibilance: np.ndarray | Sequence[float] | None = None,
 ) -> list[dict[str, float]]:
     """Convert an R4/R5 speaker-Z trajectory array (T, 9 or 11) into canonical renderer frames."""
     if tvs_array.ndim == 2 and tvs_array.shape[1] == 11:
@@ -452,6 +453,14 @@ def r4_trajectory_to_canonical_frames(
             )
         for frame, ret in zip(frames, ret_values):
             frame["labiodental_retraction"] = clamp_unit(float(ret))
+    if sibilance is not None:
+        sib_values = np.asarray(sibilance, dtype=np.float32)
+        if len(sib_values) != len(frames):
+            raise ValueError(
+                f"sibilance length ({len(sib_values)}) does not match frames ({len(frames)})"
+            )
+        for frame, sib in zip(frames, sib_values):
+            frame["sibilance"] = clamp_unit(float(sib))
     return frames
 
 

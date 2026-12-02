@@ -128,11 +128,18 @@ export function initFeedbackExport() {
     let closeTimer = null;
     let noteTimer = null;
     let busy = false;
+    let opening = false;
 
     const api = async (url, options) => {
         const response = await fetch(url, options);
-        const data = await response.json();
-        if (!response.ok) throw new Error(typeof data.detail === 'string' ? data.detail : 'Could not save report.');
+        let data;
+        try {
+            data = await response.json();
+        } catch {
+            if (!response.ok) throw new Error(`Server error (HTTP ${response.status}).`);
+            throw new Error('Unexpected response from server.');
+        }
+        if (!response.ok) throw new Error(typeof data?.detail === 'string' ? data.detail : 'Could not save report.');
         return data;
     };
     const close = () => {
@@ -153,12 +160,11 @@ export function initFeedbackExport() {
         })).catch(() => { status.textContent = 'Selections could not be retained. Saving the report will retry.'; });
     };
     fields.addEventListener('change', event => {
-        if (event.target.name === 'judgment') return;
         applyReportChange(fields, event.target, preferences);
         retain();
     });
     fields.addEventListener('click', event => {
-        if (event.target.name !== 'judgment') return;
+        if (event.target.name !== 'judgment' || preferences?.selections?.judgment !== event.target.value) return;
         applyReportChange(fields, event.target, preferences);
         retain();
     });
@@ -168,6 +174,8 @@ export function initFeedbackExport() {
         noteTimer = setTimeout(retain, 350);
     });
     const open = async button => {
+        if (opening) return;
+        opening = true;
         clearTimeout(closeTimer);
         opener = button;
         activeTab = button.getAttribute('data-dev-export-tab') || window.currentTab || 'analysis';
@@ -188,6 +196,8 @@ export function initFeedbackExport() {
             fields.querySelector('input')?.focus();
         } catch (error) {
             status.textContent = `${error.message} Close and reopen to retry.`;
+        } finally {
+            opening = false;
         }
     };
     const openHandler = event => {
@@ -243,10 +253,13 @@ export function initFeedbackExport() {
             body.append('parity_streams_file', new Blob([JSON.stringify(streams)], { type: 'application/json' }), 'parity_streams.json');
             if (context.audioBlob) body.append('audio', context.audioBlob, context.audioFilename);
             const result = await api('/api/export-feedback', { method: 'POST', body });
-            preferences = result.preferences;
-            renderSelections(fields, preferences);
+            if (result.preferences) {
+                preferences = result.preferences;
+                renderSelections(fields, preferences);
+            }
             note.value = '';
-            status.textContent = `Saved ${selections.speaker_id}. Next: ${preferences.selections.speaker_id}.`;
+            const nextId = preferences?.selections?.speaker_id || selections.speaker_id;
+            status.textContent = `Saved ${selections.speaker_id}. Next: ${nextId}.`;
             success = true;
             closeTimer = setTimeout(close, 900);
         } catch (error) {
