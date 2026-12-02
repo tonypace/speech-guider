@@ -1,15 +1,14 @@
 """Main analysis endpoints for pronunciation evaluation."""
 
+from __future__ import annotations
+
 import asyncio
 import logging
 import math
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import numpy as np
-import parselmouth
-import soundfile as sf
-import torch
 from fastapi import APIRouter, File, Form, HTTPException, UploadFile
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel
@@ -34,8 +33,6 @@ from app.utils.audio import (
     load_audio_tensor,
     save_upload_to_temp,
 )
-from src.audio import processor
-from src.audio.prosody_lab import detect_syllables_and_pcenters
 from src.models.aai_adapter import (
     SPEAKER_Z_METADATA,
     aai_to_canonical_state,
@@ -44,14 +41,17 @@ from src.models.aai_adapter import (
     representative_aai_pose,
 )
 from src.models.diagnostic_passages import list_classroom_drills, list_diagnostic_passages
-from src.models.pronunciation_diagnostics import evaluate_pronunciation_diagnostics
-from src.models.r5_predictor import R5AAIPredictor
 from src.models.ssl_common import (
     DEFAULT_SSL_FEATURE_CONFIG,
     clear_torch_device_cache,
     get_best_torch_device,
 )
 from src.services.model_cache import get_forced_aligner, get_ssl_predictor
+
+if TYPE_CHECKING:
+    import torch
+
+    from src.audio import processor
 
 router = APIRouter()
 logger = logging.getLogger(__name__)
@@ -92,6 +92,8 @@ def _ssl_aai_to_animation_state(
         raise SSLAnalysisError(f"SSL predictor could not be loaded: {e}") from e
 
     metadata = SPEAKER_Z_METADATA
+    from src.models.r5_predictor import R5AAIPredictor
+
     try:
         if isinstance(predictor, R5AAIPredictor):
             prediction = predictor.predict_with_metadata(
@@ -206,6 +208,10 @@ def _load_and_preprocess_audio(
     audio_source: str | processor.AudioContext,
 ) -> tuple[torch.Tensor, int]:
     """Load and preprocess audio for SSL analysis, reusing an existing AudioContext."""
+    import torch
+
+    from src.audio import processor
+
     if isinstance(audio_source, processor.AudioContext):
         return (
             torch.from_numpy(audio_source.get_downsampled_tensor()).float(),
@@ -220,6 +226,10 @@ def _extract_acoustic_vowel_intervals(
     praat_sound: Any = None,
 ) -> list[tuple[float, float]]:
     """Estimate non-overlapping acoustic vowel (onset, offset) intervals via P-center detection."""
+    import parselmouth
+
+    from src.audio.prosody_lab import detect_syllables_and_pcenters
+
     samples = np.asarray(audio_tensor.detach().cpu().numpy(), dtype=np.float64).reshape(-1)
     if samples.size == 0 or sample_rate <= 0:
         return []
@@ -254,6 +264,8 @@ def _inspect_audio_file_meta(audio_path: str, fallback_sr: int) -> tuple[str, di
             "trim_offset_samples": 0,
         }
     audio_sha256 = sha256_file(path)
+    import soundfile as sf
+
     try:
         info = sf.info(str(path))
         source_sr = int(info.samplerate)
@@ -295,6 +307,9 @@ async def _run_analysis_pipeline(
         Exception: For other unexpected errors (propagated)
     """
     # Step 1: Load audio
+    from src.audio import processor
+    from src.models.pronunciation_diagnostics import evaluate_pronunciation_diagnostics
+
     await send_progress_update(job_id, 0.1, "Loading audio file...", "load_audio")
 
     audio_context = await run_blocking(processor.AudioContext, audio_path)

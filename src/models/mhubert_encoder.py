@@ -10,7 +10,6 @@ from typing import Any, cast
 
 import numpy as np
 import torch
-from transformers import AutoFeatureExtractor, AutoModel  # type: ignore[import-untyped]
 
 from src.models.ssl_common import clear_torch_device_cache, get_best_torch_device
 
@@ -85,6 +84,8 @@ class MHuBERTEncoder:
 
             if self.verify_checksums:
                 verify_mhubert_checksums(self.bundle_path, tuple(required))
+
+            from transformers import AutoFeatureExtractor, AutoModel  # type: ignore[import-untyped]
 
             extractor = AutoFeatureExtractor.from_pretrained(encoder_dir, local_files_only=True)
             model = AutoModel.from_pretrained(encoder_dir, local_files_only=True)

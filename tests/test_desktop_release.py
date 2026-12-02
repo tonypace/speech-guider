@@ -1,8 +1,12 @@
 """Desktop asset discovery, local origin, and persistence contracts."""
 
 import asyncio
+import inspect
 import json
 import os
+import re
+import subprocess
+import sys
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -157,3 +161,33 @@ def test_desktop_watch_parent_triggers_shutdown_on_parent_exit(
 
     asyncio.run(_watch_parent(server, parent_pid=99999))
     assert server.should_exit is True
+
+
+def test_app_main_lazy_loads_heavy_modules_and_extends_startup_timeout() -> None:
+    repo_root = Path(__file__).resolve().parents[1]
+    probe = (
+        "import json, sys; "
+        "import app.main; "
+        "heavy = [m for m in ('torch', 'transformers', 'sklearn', 'scipy', 'parselmouth', 'soundfile', 'pyclts') if m in sys.modules]; "
+        "print(json.dumps(heavy))"
+    )
+    completed = subprocess.run(
+        [sys.executable, "-c", probe],
+        cwd=repo_root,
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    assert json.loads(completed.stdout.strip()) == []
+
+    from scripts.smoke_desktop_backend import _wait_for_ready
+
+    default_timeout = inspect.signature(_wait_for_ready).parameters["timeout_seconds"].default
+    assert float(default_timeout) >= 120.0
+
+    backend_rs = (repo_root / "src-tauri" / "src" / "backend.rs").read_text(encoding="utf-8")
+    match = re.search(
+        r"const STARTUP_TIMEOUT:\s*Duration\s*=\s*Duration::from_secs\((\d+)\);", backend_rs
+    )
+    assert match is not None
+    assert int(match.group(1)) >= 120

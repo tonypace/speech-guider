@@ -493,6 +493,27 @@ function alignSyllablesMonotonicDP(natSyls, stuSyls) {
     return mapping;
 }
 
+export function normalizePhraseText(text) {
+    return String(text || '')
+        .replace(/^\d+\.\s*/, '')
+        .replace(/["'“”]/g, '')
+        .replace(/\.\.\./g, ' ')
+        .replace(/[^a-zA-Z0-9\s]/g, ' ')
+        .replace(/\s+/g, ' ')
+        .trim()
+        .toLowerCase();
+}
+
+export function recordMatchesPhrase(record, phraseId, phraseTitle = '') {
+    if (!record) return false;
+    if (!record.phrase_id) return true;
+    if (record.phrase_id !== phraseId) return false;
+    if (phraseId === 'custom' && record.phrase_text && phraseTitle) {
+        return normalizePhraseText(record.phrase_text) === normalizePhraseText(phraseTitle);
+    }
+    return true;
+}
+
 export function alignRecordPairToTetherItems(teacherRecord, studentRecord, phraseId = 'prepared', profileKey = undefined) {
     const base = getPhraseById(phraseId);
     const wantsRecorded = profileKey === 'recorded_take' || profileKey === undefined || profileKey === null || profileKey === '';
@@ -520,6 +541,24 @@ export function alignRecordPairToTetherItems(teacherRecord, studentRecord, phras
         pre: base.syllables[idx]?.pre ?? s.pre ?? '',
         vowel: base.syllables[idx]?.vowel || s.vowel || `S${idx + 1}`,
     }));
+
+    const phraseMismatch = Boolean(
+        studentRecord && !hasExplicitTeacher && !recordMatchesPhrase(studentRecord, phraseId, base.title),
+    );
+    if (phraseMismatch) {
+        return {
+            phrase: base,
+            natSyls,
+            lrnSyls: [],
+            sourceMode: 'awaiting_recording',
+            hasExplicitTeacher: false,
+            phraseMismatch: true,
+            prosodyMetrics: { stressContrast: null, pitchRangeST: null, npvi: null },
+            studentPitchTrack: null,
+            studentMeanMidi: null,
+            activeWindowSec: null,
+        };
+    }
 
     const hasStudentSyllables = Boolean(
         studentRecord &&
@@ -643,19 +682,13 @@ export function alignRecordPairToTetherItems(teacherRecord, studentRecord, phras
         }
         : null;
 
-    const phraseMismatch = Boolean(
-        studentRecord?.phrase_id &&
-        studentRecord.phrase_id !== phraseId &&
-        !(phraseId === 'custom' && studentRecord.phrase_id === 'custom'),
-    );
-
     return {
         phrase: base,
         natSyls,
         lrnSyls,
         sourceMode: hasExplicitTeacher ? 'recorded_pair' : 'recorded_vs_phrase',
         hasExplicitTeacher,
-        phraseMismatch,
+        phraseMismatch: false,
         prosodyMetrics,
         studentPitchTrack: Array.isArray(studentRecord?.pitch_track) ? studentRecord.pitch_track : null,
         studentMeanMidi: Number.isFinite(Number(studentRecord?.summary?.mean_midi))
@@ -815,7 +848,7 @@ export function renderVocAlignTetherDiagnosticSVG({
     const lrnTrackY = 216;
     const lrnTrackH = 130;
     const topLabel = hasExplicitTeacher ? 'TEACHER TAKE' : 'REFERENCE';
-    const learnerLabel = phraseMismatch ? 'LEARNER TAKE (recorded for another phrase)' : 'LEARNER TAKE';
+    const learnerLabel = 'LEARNER TAKE';
 
     let svg = `
     <svg data-prosody-tether-svg="true" data-source-mode="${escapeHtml(sourceMode)}" viewBox="0 0 960 376" class="w-full h-auto rounded-lg bg-slate-950 shadow-inner">
@@ -937,9 +970,12 @@ export function renderVocAlignTetherDiagnosticSVG({
     });
 
     if (!hasLearnerTake) {
+        const emptyHint = phraseMismatch
+            ? 'No recording for this phrase yet — hold Record or use Live Flow Guide'
+            : 'Hold Record (or use Live Flow Guide) to capture your take — or choose a Demo profile above';
         svg += `
           <text x="480" y="${lrnTrackY + 72}" text-anchor="middle" fill="#94a3b8" font-size="12" font-weight="600">
-            Hold Record (or use Live Flow Guide) to capture your take — or choose a Demo profile above
+            ${emptyHint}
           </text>
         `;
     }
@@ -1149,7 +1185,8 @@ function computeFlowBallPosition(syls, clampedBeat) {
 export function buildFlowPerformerTrails(phrase, performer = 'bot_native', liveRecord = null) {
     const syls = phrase?.syllables || [];
     if (performer === 'recorded_take') {
-        const recordedItems = liveRecord ? recordToSyllableItems(liveRecord, 4.0) : [];
+        if (!liveRecord || !recordMatchesPhrase(liveRecord, phrase?.id, phrase?.title)) return [];
+        const recordedItems = recordToSyllableItems(liveRecord, 4.0);
         if (recordedItems.length === 0) return [];
         const matched = alignSyllablesMonotonicDP(syls, recordedItems);
         return syls.map((s, idx) => {
@@ -1219,8 +1256,10 @@ export function buildFlowPerformerTrails(phrase, performer = 'bot_native', liveR
     });
 }
 
-function formatFlowBar2Label(performer, isAutoRecording = false) {
-    if (isAutoRecording) return 'BAR 2: LIVE RESPONSE (RECORDING…)';
+function formatFlowBar2Label(performer, isAutoRecording = false, isAnalyzing = false, hasCapturedTake = false) {
+    if (isAutoRecording) return 'BAR 2: LIVE RESPONSE (● RECORDING — SPEAK NOW)';
+    if (isAnalyzing) return 'BAR 2: LIVE RESPONSE (ANALYZING CAPTURE…)';
+    if (performer === 'recorded_take' && hasCapturedTake) return 'BAR 2: LIVE RESPONSE (✓ TAKE CAPTURED)';
     const labels = {
         recorded_take: 'LIVE MIC TAKE',
         bot_native: 'DEMO: FLUENT',
@@ -1236,6 +1275,8 @@ export function updateFlowMatrixFrame(stageEl, {
     isResponseBar = false,
     performer = 'recorded_take',
     isAutoRecording = false,
+    isAnalyzing = false,
+    hasCapturedTake = false,
 } = {}) {
     const svg = stageEl?.querySelector?.('[data-prosody-flow-svg="true"]');
     if (!svg) return false;
@@ -1262,23 +1303,23 @@ export function updateFlowMatrixFrame(stageEl, {
         bar1Label.setAttribute('fill', !isResponseBar ? '#7dd3fc' : '#94a3b8');
         bar1Label.textContent = `BAR 1: NATIVE MODEL CALL ${!isResponseBar && clampedBeat >= 3.35 ? '· 🌬️ INHALE PICKUP!' : `(Beat ${(clampedBeat + 1).toFixed(1)})`}`;
     }
-    const bar2Stroke = isAutoRecording ? '#ef4444' : (isResponseBar ? '#10b981' : '#475569');
+    const bar2Stroke = isAutoRecording ? '#ef4444' : (isAnalyzing ? '#f59e0b' : ((isResponseBar || hasCapturedTake) ? '#10b981' : '#475569'));
     if (bar2Box) {
         bar2Box.setAttribute('stroke', bar2Stroke);
-        bar2Box.setAttribute('stroke-width', isResponseBar ? '1.8' : '1');
+        bar2Box.setAttribute('stroke-width', (isResponseBar || isAnalyzing || hasCapturedTake) ? '1.8' : '1');
     }
     if (bar2Fill) {
         bar2Fill.setAttribute('width', String(isResponseBar ? (476 * clampedBeat) / 4.0 : 0));
-        bar2Fill.setAttribute('fill', isAutoRecording ? 'rgba(239, 68, 68, 0.28)' : 'rgba(16, 185, 129, 0.25)');
+        bar2Fill.setAttribute('fill', isAutoRecording ? 'rgba(239, 68, 68, 0.28)' : (isAnalyzing ? 'rgba(245, 158, 11, 0.22)' : 'rgba(16, 185, 129, 0.25)'));
     }
     if (bar2Label) {
-        bar2Label.setAttribute('fill', isAutoRecording ? '#fca5a5' : (isResponseBar ? '#6ee7b7' : '#94a3b8'));
-        bar2Label.textContent = formatFlowBar2Label(performer, isAutoRecording);
+        bar2Label.setAttribute('fill', isAutoRecording ? '#fca5a5' : (isAnalyzing ? '#fcd34d' : ((isResponseBar || hasCapturedTake) ? '#6ee7b7' : '#94a3b8')));
+        bar2Label.textContent = formatFlowBar2Label(performer, isAutoRecording, isAnalyzing, hasCapturedTake);
     }
 
     const laneBox = svg.querySelector('[data-flow-lane-box]');
     if (laneBox) {
-        laneBox.setAttribute('stroke', isAutoRecording ? '#ef4444' : (isResponseBar ? '#10b981' : 'rgba(148, 163, 184, 0.25)'));
+        laneBox.setAttribute('stroke', isAutoRecording ? '#ef4444' : (isAnalyzing ? '#f59e0b' : ((isResponseBar || hasCapturedTake) ? '#10b981' : 'rgba(148, 163, 184, 0.25)')));
     }
 
     const arcEl = svg.querySelector('[data-flow-arc]');
@@ -1340,6 +1381,7 @@ export function renderFlowMatrixTrainerSVG({
     performer = 'recorded_take',
     liveRecord = null,
     isAutoRecording = false,
+    isAnalyzing = false,
 } = {}) {
     const phrase = getPhraseById(phraseId);
     const syls = phrase.syllables;
@@ -1350,10 +1392,11 @@ export function renderFlowMatrixTrainerSVG({
     const beatToX = (b) => leftX + (Math.max(0, Math.min(4.0, b)) / 4.0) * width;
     const subLabels = ['1', 'e', '&', 'a', '2', 'e', '&', 'a', '3', 'e', '&', 'a', '4', 'e', '&', 'a'];
     const perfTrails = buildFlowPerformerTrails(phrase, performer, liveRecord);
+    const hasCapturedTake = performer === 'recorded_take' && perfTrails.length > 0;
 
-    const bar2Stroke = isAutoRecording ? '#ef4444' : (isResponseBar ? '#10b981' : '#475569');
-    const bar2FillColor = isAutoRecording ? 'rgba(239, 68, 68, 0.28)' : 'rgba(16, 185, 129, 0.25)';
-    const bar2TextColor = isAutoRecording ? '#fca5a5' : (isResponseBar ? '#6ee7b7' : '#94a3b8');
+    const bar2Stroke = isAutoRecording ? '#ef4444' : (isAnalyzing ? '#f59e0b' : ((isResponseBar || hasCapturedTake) ? '#10b981' : '#475569'));
+    const bar2FillColor = isAutoRecording ? 'rgba(239, 68, 68, 0.28)' : (isAnalyzing ? 'rgba(245, 158, 11, 0.22)' : 'rgba(16, 185, 129, 0.25)');
+    const bar2TextColor = isAutoRecording ? '#fca5a5' : (isAnalyzing ? '#fcd34d' : ((isResponseBar || hasCapturedTake) ? '#6ee7b7' : '#94a3b8'));
 
     let svg = `
     <svg data-prosody-flow-svg="true" data-performer="${escapeHtml(performer)}" viewBox="0 0 960 356" class="w-full h-auto rounded-lg bg-slate-950 shadow-inner">
@@ -1383,10 +1426,10 @@ export function renderFlowMatrixTrainerSVG({
         BAR 1: NATIVE MODEL CALL ${!isResponseBar && clampedBeat >= 3.35 ? '· 🌬️ INHALE PICKUP!' : `(Beat ${(clampedBeat + 1).toFixed(1)})`}
       </text>
 
-      <rect data-flow-bar2-box="true" x="468" y="6" width="476" height="22" rx="5" fill="rgba(15, 23, 42, 0.92)" stroke="${bar2Stroke}" stroke-width="${isResponseBar ? 1.8 : 1}" />
+      <rect data-flow-bar2-box="true" x="468" y="6" width="476" height="22" rx="5" fill="rgba(15, 23, 42, 0.92)" stroke="${bar2Stroke}" stroke-width="${(isResponseBar || isAnalyzing || hasCapturedTake) ? 1.8 : 1}" />
       <rect data-flow-bar2-fill="true" x="468" y="6" width="${isResponseBar ? (476 * clampedBeat) / 4.0 : 0}" height="22" rx="5" fill="${bar2FillColor}" />
       <text data-flow-bar2-label="true" x="478" y="21" fill="${bar2TextColor}" font-size="10" font-weight="800" font-family="monospace">
-        ${escapeHtml(formatFlowBar2Label(performer, isAutoRecording))}
+        ${escapeHtml(formatFlowBar2Label(performer, isAutoRecording, isAnalyzing, hasCapturedTake))}
       </text>
     `;
 
@@ -1486,10 +1529,16 @@ export function renderFlowMatrixTrainerSVG({
     // Bar 2 Live Performer Ghost Trail Lane
     const laneY = 262;
     const laneH = 42;
+    const laneStroke = isAutoRecording ? '#ef4444' : (isAnalyzing ? '#f59e0b' : ((isResponseBar || hasCapturedTake) ? '#10b981' : 'rgba(148, 163, 184, 0.25)'));
+    const matchedCount = perfTrails.filter((t) => !t.isMissing).length;
+    const laneTitle = hasCapturedTake
+        ? `BAR 2 GHOST TRAIL · ✓ YOUR CAPTURED TAKE (${matchedCount}/${syls.length} syllables)`
+        : 'BAR 2 GHOST TRAIL';
+    const laneTitleColor = hasCapturedTake ? '#6ee7b7' : '#cbd5e1';
     svg += `
-      <rect data-flow-lane-box="true" x="${leftX - 8}" y="${laneY}" width="${width + 16}" height="${laneH}" rx="7" fill="rgba(15, 23, 42, 0.94)" stroke="${isAutoRecording ? '#ef4444' : (isResponseBar ? '#10b981' : 'rgba(148, 163, 184, 0.25)')}" />
-      <text x="${leftX}" y="${laneY + 13}" fill="#cbd5e1" font-size="9" font-family="monospace" font-weight="800">
-        BAR 2 GHOST TRAIL
+      <rect data-flow-lane-box="true" x="${leftX - 8}" y="${laneY}" width="${width + 16}" height="${laneH}" rx="7" fill="rgba(15, 23, 42, 0.94)" stroke="${laneStroke}" />
+      <text x="${leftX}" y="${laneY + 13}" fill="${laneTitleColor}" font-size="9" font-family="monospace" font-weight="800">
+        ${escapeHtml(laneTitle)}
       </text>
     `;
 
@@ -1499,9 +1548,13 @@ export function renderFlowMatrixTrainerSVG({
             const tw = Math.min(Math.max(22, (s.dur / 4.0) * width), Math.max(22, rightX - tx));
             svg += `<rect x="${tx}" y="${laneY + 18}" width="${tw}" height="18" rx="4" fill="none" stroke="rgba(148, 163, 184, 0.25)" stroke-dasharray="3 2" />`;
         });
+        const laneEmptyText = isAnalyzing
+            ? 'Analyzing your Bar 2 capture…'
+            : 'Click Listen & Speak (2-Bar) to auto-record in Bar 2 — or hold Record';
+        const laneEmptyColor = isAnalyzing ? '#fcd34d' : '#94a3b8';
         svg += `
-          <text x="${leftX + width / 2}" y="${laneY + 31}" text-anchor="middle" fill="#94a3b8" font-size="10" font-weight="600">
-            Start 2-Bar Loop to speak in Bar 2 — or hold Record to capture your timing trail
+          <text x="${leftX + width / 2}" y="${laneY + 31}" text-anchor="middle" fill="${laneEmptyColor}" font-size="10" font-weight="600">
+            ${escapeHtml(laneEmptyText)}
           </text>
         `;
     } else {
@@ -1657,6 +1710,7 @@ export class ProsodyAudioPlayer {
         const gen = this.playGen;
         try {
             const audio = new Audio(blobUrl);
+            audio.preload = 'auto';
             if ('preservesPitch' in audio) audio.preservesPitch = true;
             if ('mozPreservesPitch' in audio) audio.mozPreservesPitch = true;
             if ('webkitPreservesPitch' in audio) audio.webkitPreservesPitch = true;
@@ -1716,6 +1770,7 @@ export class ProsodyAudioPlayer {
                 beginPlayback();
             } else {
                 audio.addEventListener('loadedmetadata', beginPlayback, { once: true });
+                audio.load?.();
             }
             return true;
         } catch {

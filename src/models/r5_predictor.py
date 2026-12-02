@@ -17,10 +17,9 @@ import torch
 from app.services.parity_trace import artifact_manifest, build_packet_index
 from src.models.r5_badges import R5_CHANNELS_11, R5Stage5Badges
 from src.models.ssl_common import clear_torch_device_cache
+from src.services.desktop_assets import DEFAULT_R5_BUNDLE as DEFAULT_R5_BUNDLE
 
 logger = logging.getLogger(__name__)
-
-DEFAULT_R5_BUNDLE = Path(__file__).resolve().parents[2] / "external" / "R5_CoreML_Export_v1"
 
 
 def _sha256_file(path: Path) -> str:

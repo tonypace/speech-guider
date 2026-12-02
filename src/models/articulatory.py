@@ -4,13 +4,18 @@ Maps phoneme features (place, manner, voicing) to visual parameters for
 vocal tract animation. Provides technical descriptions and friendly tooltips.
 """
 
+from __future__ import annotations
+
 import logging
 from dataclasses import dataclass
-from typing import Mapping, Optional
-
-import pyclts
+from typing import TYPE_CHECKING, Any, Mapping, Optional, cast
 
 from src.models.articulatory_calibration import clamp_unit
+
+if TYPE_CHECKING:
+    import pyclts as _pyclts_types
+
+pyclts: Any = None
 
 logger = logging.getLogger(__name__)
 
@@ -453,17 +458,25 @@ class ArticulatoryMapper:
 
     def __init__(self) -> None:
         """Initialize articulatory mapper with pyclts."""
-        self._bipa = None
+        self._bipa: Optional[_pyclts_types.TranscriptionSystem] = None
         self._tooltip_definitions = self._build_tooltip_definitions()
 
-    def _get_bipa(self) -> pyclts.TranscriptionSystem:
+    def _get_bipa(self) -> _pyclts_types.TranscriptionSystem:
         """Lazy load CLTS BIPA system.
 
         Returns:
             CLTS BIPA transcription system
         """
         if self._bipa is None:
-            self._bipa = pyclts.TranscriptionSystem("bipa")  # type: ignore[call-arg, assignment]
+            global pyclts
+            if pyclts is None:
+                import pyclts as _pyclts
+
+                pyclts = _pyclts
+
+            self._bipa = cast(
+                "_pyclts_types.TranscriptionSystem", pyclts.TranscriptionSystem("bipa")
+            )
         return self._bipa
 
     def _build_tooltip_definitions(self) -> dict[str, str]:

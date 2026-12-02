@@ -14,11 +14,9 @@ from threading import RLock
 from typing import Any
 
 import numpy as np
-import soundfile as sf
 
 from app.services import state
 from app.services.parity_trace import npy_bytes, sha256_bytes, sha256_file
-from src.audio.processor import resample_audio, to_mono_float32
 
 DEFAULT_R6_INTAKE_DIR = Path.home() / "Builds and Artifacts" / "r6_data_intake_v1"
 INTAKE_SUBDIRS = (
@@ -111,6 +109,10 @@ def _ensure_16k_mono_pcm16_wav(audio_bytes: bytes) -> bytes:
                 return audio_bytes
     except (wave.Error, EOFError):
         pass
+
+    import soundfile as sf
+
+    from src.audio.processor import resample_audio, to_mono_float32
 
     audio_data, sample_rate = sf.read(BytesIO(audio_bytes), dtype="float32")
     mono = to_mono_float32(audio_data)

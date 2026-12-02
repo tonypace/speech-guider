@@ -8,17 +8,19 @@ from pathlib import Path
 from threading import Lock
 from typing import TYPE_CHECKING, Any, Literal, cast
 
-from src.models.r5_predictor import DEFAULT_R5_BUNDLE, R5AAIPredictor
-from src.models.ssl_aai_predictor import DEFAULT_R4_BUNDLE, SSLAAIPredictor
-from src.services.desktop_assets import asset_override
+from src.services.desktop_assets import DEFAULT_R4_BUNDLE, DEFAULT_R5_BUNDLE, asset_override
 
 if TYPE_CHECKING:
     from src.models.alignment import ForcedAligner
+    from src.models.r5_predictor import R5AAIPredictor as R5AAIPredictorType
+    from src.models.ssl_aai_predictor import SSLAAIPredictor as SSLAAIPredictorType
 
 logger = logging.getLogger(__name__)
 
-_ORIG_SSL_PREDICTOR_CLS = SSLAAIPredictor
-_cached_ssl_predictor: SSLAAIPredictor | R5AAIPredictor | None = None
+SSLAAIPredictor: Any = None
+R5AAIPredictor: Any = None
+_ORIG_SSL_PREDICTOR_CLS: Any = None
+_cached_ssl_predictor: Any = None
 _cached_ssl_version: Literal["r5", "r4"] | None = None
 _cached_forced_aligner: Any = None
 _model_lock = Lock()
@@ -69,24 +71,38 @@ def reset_model_cache() -> None:
         _cached_forced_aligner = None
 
 
-def get_ssl_predictor() -> SSLAAIPredictor | R5AAIPredictor:
+def get_ssl_predictor() -> SSLAAIPredictorType | R5AAIPredictorType:
     """Get or create cached SSL AAI predictor instance (R5 preferred, R4 fallback)."""
     global _cached_ssl_predictor, _cached_ssl_version
     version = resolve_ssl_model_version()
     with _model_lock:
         if _cached_ssl_predictor is not None and _cached_ssl_version == version:
-            return _cached_ssl_predictor
+            return cast("SSLAAIPredictorType | R5AAIPredictorType", _cached_ssl_predictor)
         if _cached_ssl_predictor is not None:
             _cached_ssl_predictor.cleanup()
             _cached_ssl_predictor = None
         if version == "r5":
-            r5_predictor = R5AAIPredictor(bundle_path=_resolve_r5_bundle_path())
+            if R5AAIPredictor is None:
+                from src.models.r5_predictor import R5AAIPredictor as R5PredictorCls
+
+                r5_cls = R5PredictorCls
+            else:
+                r5_cls = R5AAIPredictor
+
+            r5_predictor = r5_cls(bundle_path=_resolve_r5_bundle_path())
             r5_predictor.load()
             _cached_ssl_predictor = r5_predictor
             _cached_ssl_version = "r5"
             logger.info("[model_cache] R5 predictor initialized and cached.")
-            return _cached_ssl_predictor
-        r4_predictor = SSLAAIPredictor(
+            return cast("R5AAIPredictorType", _cached_ssl_predictor)
+        if SSLAAIPredictor is None:
+            from src.models.ssl_aai_predictor import SSLAAIPredictor as SSLPredictorCls
+
+            r4_cls = SSLPredictorCls
+        else:
+            r4_cls = SSLAAIPredictor
+
+        r4_predictor = r4_cls(
             checkpoint_path=os.getenv("SSL_AAI_CHECKPOINT_PATH"),
             bundle_path=asset_override("SSL_AAI_BUNDLE_PATH", "r4"),
             lip_enabled=os.getenv("SSL_AAI_LIP_ENABLED", "1") == "1",
@@ -99,7 +115,7 @@ def get_ssl_predictor() -> SSLAAIPredictor | R5AAIPredictor:
         _cached_ssl_predictor = r4_predictor
         _cached_ssl_version = "r4"
         logger.info("[model_cache] R4 predictor initialized and cached.")
-        return _cached_ssl_predictor
+        return cast("SSLAAIPredictorType", _cached_ssl_predictor)
 
 
 def get_forced_aligner() -> ForcedAligner:
@@ -132,9 +148,7 @@ def get_ssl_cache_identity(
     version = resolve_ssl_model_version()
     if version == "r5":
         with _model_lock:
-            predictor = (
-                _cached_ssl_predictor if isinstance(_cached_ssl_predictor, R5AAIPredictor) else None
-            )
+            predictor = _cached_ssl_predictor if _cached_ssl_version == "r5" else None
             r5_bundle = (
                 (predictor.bundle_path if predictor else _resolve_r5_bundle_path())
                 .expanduser()
@@ -165,8 +179,7 @@ def get_ssl_cache_identity(
     with _model_lock:
         r4_predictor = (
             _cached_ssl_predictor
-            if _cached_ssl_predictor is not None
-            and not isinstance(_cached_ssl_predictor, R5AAIPredictor)
+            if _cached_ssl_predictor is not None and _cached_ssl_version != "r5"
             else None
         )
         bundle = (

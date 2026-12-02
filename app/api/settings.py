@@ -10,8 +10,7 @@ from pydantic import BaseModel, Field, ValidationError
 from app.services import state
 from app.services.atomic_json import write_json_atomic
 from app.services.concurrency import run_blocking
-from src.models.ssl_aai_predictor import DEFAULT_R4_BUNDLE
-from src.services.desktop_assets import asset_override
+from src.services.desktop_assets import DEFAULT_R4_BUNDLE, asset_override
 
 router = APIRouter()
 logger = logging.getLogger(__name__)

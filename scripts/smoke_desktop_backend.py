@@ -52,8 +52,11 @@ def _wav_upload(target_text: str | None = None) -> bytes:
     )
 
 
-def _wait_for_ready(process: subprocess.Popen[bytes], ready: Path) -> int:
-    deadline = time.monotonic() + 60
+def _wait_for_ready(
+    process: subprocess.Popen[bytes], ready: Path, timeout_seconds: float = 120.0
+) -> int:
+    started = time.monotonic()
+    deadline = started + timeout_seconds
     while time.monotonic() < deadline:
         if process.poll() is not None:
             raise RuntimeError(f"Backend exited before startup: {process.returncode}")
@@ -62,16 +65,20 @@ def _wait_for_ready(process: subprocess.Popen[bytes], ready: Path) -> int:
             port = int(payload["port"])
             if payload["pid"] != process.pid or not 1 <= port <= 65535:
                 raise RuntimeError("Backend published an invalid readiness handshake")
+            print(f"Backend ready in {time.monotonic() - started:.2f}s")
             return port
         time.sleep(0.1)
-    raise TimeoutError("Backend did not become ready within 60 seconds")
+    raise TimeoutError(f"Backend did not become ready within {int(timeout_seconds)} seconds")
 
 
-def _request(base: str, path: str, upload: bytes | None = None) -> bytes:
+def _request(
+    base: str, path: str, upload: bytes | None = None, timeout_seconds: float | None = None
+) -> bytes:
     headers = {"Content-Type": "multipart/form-data; boundary=desktop-smoke"} if upload else {}
     request = Request(f"{base}{path}", data=upload, headers=headers)
     opener = build_opener(ProxyHandler({}))
-    with opener.open(request, timeout=20) as response:
+    timeout = timeout_seconds if timeout_seconds is not None else (120.0 if upload else 20.0)
+    with opener.open(request, timeout=timeout) as response:
         return cast(bytes, response.read())
 
 

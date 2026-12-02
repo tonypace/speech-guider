@@ -89,7 +89,7 @@ describe('Prosody Lab helpers', () => {
             performer: 'recorded_take',
             liveRecord: null,
         });
-        expect(emptyLiveSvg).toContain('Start 2-Bar Loop to speak in Bar 2');
+        expect(emptyLiveSvg).toContain('Listen &amp; Speak (2-Bar) to auto-record in Bar 2');
         expect(emptyLiveSvg).not.toContain('stroke="#10b981"');
     });
 
@@ -523,5 +523,244 @@ describe('Prosody Lab pending audio ownership', () => {
         expect(createUrl).not.toHaveBeenCalled();
         expect(fetch).not.toHaveBeenCalled();
         expect(recorder.latestRecordedBlobUrl).toBeNull();
+    });
+});
+
+describe('Prosody Lab Live Flow UX & phrase scoping', () => {
+    const samplePreparedRecord = {
+        recording_id: 'rec-prep-1',
+        phrase_id: 'prepared',
+        phrase_text: 'We NEED to focus on the CORE PROBLEMs first',
+        source: 'auto',
+        summary: {
+            duration_seconds: 2.2,
+            syllable_count: 11,
+            pause_count: 0,
+            stress_contrast: 0.65,
+            pitch_range_st: 7.2,
+            npvi: 52.0,
+            rhythm_balance: 0.85,
+            speech_rate: 4.5,
+            articulation_rate: 4.9,
+            mean_note: 'C4',
+            mean_f0_hz: 261.6,
+        },
+        pitch_track: [
+            { time: 0.2, midi: 60.0, voiced: true },
+            { time: 1.5, midi: 63.0, voiced: true },
+        ],
+        syllable_onsets: [0.15, 0.35, 0.6, 0.8, 1.0, 1.2, 1.4, 1.6, 1.85, 2.05, 2.2],
+        syllable_details: Array.from({ length: 11 }, (_, idx) => ({
+            index: idx,
+            p_center_time: 0.15 + idx * 0.2,
+            vowel_duration: 0.12,
+            prominence: idx % 2 === 1 ? 0.85 : 0.25,
+            is_stressed: idx % 2 === 1,
+            pitch_st: idx % 2 === 1 ? 2.5 : -1.0,
+        })),
+    };
+
+    function mountFullLiveDom() {
+        document.body.innerHTML = `
+            <select id="prosody-phrase-select">
+                <option value="prepared">1. Prepared</option>
+                <option value="contrastive">3. Contrastive</option>
+                <option value="custom">5. Custom</option>
+            </select>
+            <select id="prosody-audio-mode-select">
+                <option value="real_tts" selected>Real Voice / TTS</option>
+                <option value="synth_beats">Synth + Beats</option>
+            </select>
+            <select id="prosody-profile-select">
+                <option value="recorded_take" selected>Recorded Take</option>
+                <option value="native_expressive">Demo Native</option>
+            </select>
+            <select id="prosody-performer-select">
+                <option value="recorded_take" selected>Live Mic</option>
+                <option value="bot_dysfluent">Demo Dysfluent</option>
+            </select>
+            <button id="prosody-view-tab-review"></button>
+            <button id="prosody-view-tab-live"></button>
+            <div id="prosody-panel-review"></div>
+            <div id="prosody-panel-live" class="hidden"></div>
+            <button id="prosody-record-btn"><span class="btn-text">Hold to Record</span></button>
+            <span id="prosody-rec-timer">00:00</span>
+            <span id="prosody-status"></span>
+            <span id="prosody-current-label">No recording yet</span>
+            <div id="prosody-current-summary"></div>
+            <div id="prosody-feedback"></div>
+            <div id="prosody-history"></div>
+            <div id="prosody-tether-stage"></div>
+            <div id="prosody-flow-stage"></div>
+            <div id="prosody-flow-banner"></div>
+            <button id="prosody-flow-listen-btn">🔊 Listen to Model</button>
+            <button id="prosody-flow-play-btn">▶ Listen &amp; Speak (2-Bar)</button>
+            <button id="prosody-flow-bar2-btn" disabled>▶ Play My Take</button>
+            <button id="prosody-send-to-review-btn">Open Timing Review →</button>
+        `;
+    }
+
+    beforeEach(() => {
+        document.body.innerHTML = '';
+        localStorage.clear();
+    });
+
+    afterEach(() => {
+        vi.restoreAllMocks();
+        vi.unstubAllGlobals();
+    });
+
+    it('isolates takes per phrase and never carries old recordings onto a new phrase in Timing Review', async () => {
+        mountFullLiveDom();
+        const lab = new ProsodyLabRecorder();
+
+        // Defense-in-depth at alignment layer
+        const mismatched = alignRecordPairToTetherItems(null, samplePreparedRecord, 'contrastive', 'recorded_take');
+        expect(mismatched.phraseMismatch).toBe(true);
+        expect(mismatched.sourceMode).toBe('awaiting_recording');
+        expect(mismatched.lrnSyls).toHaveLength(0);
+
+        await lab.storeRecord(samplePreparedRecord);
+        lab.recordedBlobsById.set(samplePreparedRecord.recording_id, { url: 'blob:prep-1', speech: { start: 0.1, end: 2.2, span: 2.1 } });
+        lab.renderFromStorage(samplePreparedRecord.recording_id);
+
+        expect(lab.flowBar2BtnEl.disabled).toBe(false);
+        expect(lab.flowBannerEl.textContent).toContain('Take captured');
+        expect(lab.flowStageEl.innerHTML).toContain('YOUR CAPTURED TAKE');
+        expect(lab.sendToReviewBtnEl.textContent).toContain('Review My Take');
+
+        // Switch to contrastive phrase: old take must not follow into Live Flow, current metrics, or Timing Review
+        lab.phraseSelectEl.value = 'contrastive';
+        lab.phraseSelectEl.dispatchEvent(new Event('change'));
+
+        expect(lab.getStudentRecord(lab.loadHistory())).toBeNull();
+        expect(lab.currentLabelEl.textContent).toBe('No recording for this phrase yet');
+        expect(lab.tetherStageEl.innerHTML).toContain('data-source-mode="awaiting_recording"');
+        expect(lab.tetherStageEl.innerHTML).toContain('Hold Record (or use Live Flow Guide) to capture your take');
+        expect(
+            renderVocAlignTetherDiagnosticSVG({
+                phraseId: 'contrastive',
+                profileKey: 'recorded_take',
+                studentRecord: samplePreparedRecord,
+            }),
+        ).toContain('No recording for this phrase yet');
+        expect(lab.flowStageEl.innerHTML).not.toContain('YOUR CAPTURED TAKE');
+        expect(lab.flowBar2BtnEl.disabled).toBe(true);
+        expect(lab.sendToReviewBtnEl.textContent).toBe('Open Timing Review →');
+
+        // Sending to Timing Review must not leak the prepared recording into contrastive Timing Review
+        lab.sendToReviewBtnEl.click();
+        expect(lab.activeRhythmTab).toBe('review');
+        expect(lab.tetherStageEl.innerHTML).toContain('data-source-mode="awaiting_recording"');
+
+        // Selecting the saved prepared student take in history switches phrase back cleanly
+        await lab.setRole('student', samplePreparedRecord.recording_id);
+        expect(lab.phraseId).toBe('prepared');
+        expect(lab.phraseSelectEl.value).toBe('prepared');
+        expect(lab.tetherStageEl.innerHTML).toContain('data-source-mode="recorded_vs_phrase"');
+        lab.destroy();
+    });
+
+    it('lets user listen to the exemplar model in Bar 1 without starting recording', async () => {
+        mountFullLiveDom();
+        const lab = new ProsodyLabRecorder();
+        lab.referenceTtsCache.prepared = { audioBase64: 'QQQ', mimeType: 'audio/wav', durationSec: 1.5 };
+        const playRefSpy = vi.spyOn(lab.audioPlayer, 'playBase64Audio').mockReturnValue(true);
+        const mediaRec = { state: 'inactive', start: vi.fn(), stop: vi.fn() };
+        lab.mediaRecorder = mediaRec;
+
+        vi.stubGlobal('requestAnimationFrame', vi.fn(() => 1));
+        vi.stubGlobal('cancelAnimationFrame', vi.fn());
+
+        await lab.listenToFlowModel();
+        expect(playRefSpy).toHaveBeenCalledOnce();
+        expect(mediaRec.start).not.toHaveBeenCalled();
+        expect(lab.flowResponseBar).toBe(false);
+        expect(lab.flowPreviewMode).toBe('model');
+        expect(lab.flowListenBtnEl.textContent).toBe('■ Stop Model');
+        expect(lab.flowBannerEl.textContent).toContain('Listening to exemplar');
+
+        // Clicking Listen to Model again stops preview
+        await lab.listenToFlowModel();
+        expect(lab.flowPreviewMode).toBeNull();
+        expect(lab.flowListenBtnEl.textContent).toContain('Listen to Model');
+        lab.destroy();
+    });
+
+    it('enables Play My Take for recorded audio and plays Bar 2 response cleanly', async () => {
+        mountFullLiveDom();
+        const lab = new ProsodyLabRecorder();
+        const playBlobSpy = vi.spyOn(lab.audioPlayer, 'playBlobUrl').mockReturnValue(true);
+        vi.stubGlobal('requestAnimationFrame', vi.fn(() => 1));
+        vi.stubGlobal('cancelAnimationFrame', vi.fn());
+
+        expect(lab.flowBar2BtnEl.disabled).toBe(true);
+        await lab.previewBar2Response();
+        expect(playBlobSpy).not.toHaveBeenCalled();
+        expect(lab.flowBannerEl.textContent).toContain('No recording for this phrase yet');
+
+        await lab.storeRecord(samplePreparedRecord);
+        lab.recordedBlobsById.set(samplePreparedRecord.recording_id, {
+            url: 'blob:student-voice',
+            speech: { start: 0.05, end: 1.9, span: 1.85 },
+        });
+        lab.renderFromStorage(samplePreparedRecord.recording_id);
+        expect(lab.flowBar2BtnEl.disabled).toBe(false);
+
+        await lab.previewBar2Response();
+        expect(playBlobSpy).toHaveBeenCalledOnce();
+        expect(lab.flowResponseBar).toBe(true);
+        expect(lab.flowBar2BtnEl.textContent).toBe('■ Stop Take');
+
+        // Switching performer to demo unlocks Play Demo Bar 2
+        lab.performerSelectEl.value = 'bot_dysfluent';
+        lab.performerSelectEl.dispatchEvent(new Event('change'));
+        expect(lab.flowBar2BtnEl.disabled).toBe(false);
+        expect(lab.flowBar2BtnEl.textContent).toContain('Play Demo Bar 2');
+        lab.destroy();
+    });
+
+    it('shows unmistakable recording and analyzing feedback during Live Flow 2-bar capture', async () => {
+        mountFullLiveDom();
+        const lab = new ProsodyLabRecorder();
+        lab.referenceTtsCache.prepared = { audioBase64: 'AAA', mimeType: 'audio/wav', durationSec: 1.0 };
+        vi.spyOn(lab.audioPlayer, 'playBase64Audio').mockReturnValue(true);
+
+        const mediaRec = {
+            state: 'inactive',
+            mimeType: 'audio/webm',
+            start: vi.fn(() => { mediaRec.state = 'recording'; }),
+            stop: vi.fn(() => { mediaRec.state = 'inactive'; }),
+        };
+        lab.mediaRecorder = mediaRec;
+
+        const rafQueue = [];
+        vi.stubGlobal('requestAnimationFrame', vi.fn((cb) => {
+            rafQueue.push(cb);
+            return rafQueue.length;
+        }));
+        vi.stubGlobal('cancelAnimationFrame', vi.fn());
+        let nowMs = 1000;
+        vi.spyOn(performance, 'now').mockImplementation(() => nowMs);
+
+        await lab.startFlowLoop();
+        rafQueue.shift()(1010); // Bar 1
+        expect(lab.flowBannerEl.textContent).toContain('Bar 1 — Listen to model');
+
+        nowMs = 2450;
+        rafQueue.shift()(2450); // Bar 2 auto-record starts
+        expect(lab.flowAutoRecording).toBe(true);
+        expect(lab.flowBannerEl.textContent).toContain('Recording Bar 2 now');
+        expect(lab.recordBtn.classList.contains('recording')).toBe(true);
+        expect(lab.recordBtn.querySelector('.btn-text').textContent).toBe('Auto-Recording…');
+
+        nowMs = 3850;
+        rafQueue.shift()(3850); // Bar 2 finishes -> enters analyzing state
+        expect(mediaRec.stop).toHaveBeenCalledOnce();
+        expect(lab.flowAnalyzing).toBe(true);
+        expect(lab.flowBannerEl.textContent).toContain('Recording captured — analyzing');
+        expect(lab.flowStageEl.innerHTML).toContain('ANALYZING CAPTURE');
+        expect(lab.recordBtn.classList.contains('recording')).toBe(false);
+        lab.destroy();
     });
 });

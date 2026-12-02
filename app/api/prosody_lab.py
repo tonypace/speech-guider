@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+from typing import Any
 
 from fastapi import APIRouter, File, HTTPException, UploadFile
 from fastapi.responses import JSONResponse
@@ -14,11 +15,17 @@ from app.models.schemas import (
 )
 from app.services.concurrency import run_inference
 from app.utils.audio import AudioConversionError, cleanup_temp_file, save_upload_to_temp
-from src.audio.prosody_lab import analyze_prosody_recording, generate_prosody_reference
 from src.services.prebaked_references import get_prebaked_reference
 
 router = APIRouter()
 logger = logging.getLogger(__name__)
+
+
+def generate_prosody_reference(target_text: str) -> dict[str, Any]:
+    """Lazily load prosody synthesis helper so startup skips Parselmouth/SciPy."""
+    from src.audio.prosody_lab import generate_prosody_reference as _generate_prosody_reference
+
+    return _generate_prosody_reference(target_text)
 
 
 @router.post("/api/prosody-lab/analyze", response_model=ProsodyLabAnalysisResponse)
@@ -26,6 +33,7 @@ async def analyze_prosody_lab(
     audio: UploadFile = File(..., description="Recording to analyze"),
 ) -> JSONResponse:
     """Analyze a short recording for rhythm and intonation feedback."""
+    from src.audio.prosody_lab import analyze_prosody_recording
 
     temp_path: str | None = None
     try:
@@ -55,7 +63,6 @@ async def create_prosody_lab_reference(
     request: ProsodyLabReferenceRequest,
 ) -> JSONResponse:
     """Synthesize a custom reference utterance and build a beat-mapped prosody phrase."""
-
     try:
         prebaked = get_prebaked_reference(request.target_text)
         if prebaked and isinstance(prebaked.get("prosody_reference"), dict):

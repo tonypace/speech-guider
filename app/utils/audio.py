@@ -1,21 +1,23 @@
 """Utility functions for handling audio file uploads."""
 
+from __future__ import annotations
+
 import asyncio
 import logging
 import os
 import subprocess
 import tempfile
 from pathlib import Path
-from typing import BinaryIO
+from typing import TYPE_CHECKING, BinaryIO
 
-import soundfile as sf
-import torch
 from fastapi import UploadFile
 
 from app.services.concurrency import await_owned
-from src.audio.processor import resample_audio, to_mono_float32
 from src.services.commands import run_command
 from src.services.desktop_assets import asset_override
+
+if TYPE_CHECKING:
+    import torch
 
 logger = logging.getLogger(__name__)
 MAX_UPLOAD_BYTES = 50 * 1024 * 1024
@@ -153,6 +155,11 @@ def cleanup_temp_file(filepath: str) -> None:
 
 def load_audio_tensor(source: str | BinaryIO, target_rate: int) -> tuple[torch.Tensor, int]:
     """Decode audio into the mono float tensor shared by both SSL paths."""
+    import soundfile as sf
+    import torch
+
+    from src.audio.processor import resample_audio, to_mono_float32
+
     audio_data, sample_rate = sf.read(source, dtype="float32")
     mono_audio = to_mono_float32(audio_data)
     resampled = resample_audio(mono_audio, int(sample_rate), target_rate)

@@ -9,7 +9,6 @@ from pathlib import Path
 from typing import Any
 
 import joblib  # type: ignore[import-untyped]
-import sklearn  # type: ignore[import-untyped]
 
 from src.models.r4_calibration import OutputCalibrator
 from src.models.r4_contract import StreamingContract
@@ -60,6 +59,8 @@ def load_dental(
 
 
 def load_silence(bundle: Path, mode: str) -> tuple[Any, dict[str, Any], dict[str, int]]:
+    import sklearn  # type: ignore[import-untyped]
+
     provenance = json.loads(verified_asset(bundle, "silence_fit.json").read_text())
     if sklearn.__version__ != provenance["sklearn_version"]:
         raise ValueError(

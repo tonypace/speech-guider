@@ -1,13 +1,14 @@
 """Comparison API endpoints for reference generation and student analysis."""
 
+from __future__ import annotations
+
 import base64
 import io
 import json
 import logging
 from functools import lru_cache
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
-import torch
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, Field
 
@@ -25,11 +26,13 @@ from app.services.parity_trace import (
 from app.utils.audio import load_audio_tensor
 from src.audio.reference_tts import ReferenceAudio, TTSProviderFactory
 from src.models.aai_adapter import r4_trajectory_to_canonical_frames
-from src.models.r5_predictor import R5AAIPredictor
 from src.models.ssl_common import DEFAULT_SSL_FEATURE_CONFIG, clear_torch_device_cache
 from src.services.comparison_cache import ComparisonCache, ReferenceAsset, get_comparison_cache
 from src.services.model_cache import get_forced_aligner, get_ssl_cache_identity, get_ssl_predictor
 from src.services.prebaked_references import get_prebaked_reference
+
+if TYPE_CHECKING:
+    import torch
 
 router = APIRouter()
 logger = logging.getLogger(__name__)
@@ -96,6 +99,8 @@ class ReferenceAnimationResponse(BaseModel):
 @lru_cache(maxsize=16)
 def _align_reference(text: str, audio_bytes: bytes) -> dict[str, Any]:
     """Cache timings for the exact reference waveform, including prebaked speech."""
+    import torch
+
     tensor, sample_rate = load_audio_tensor(io.BytesIO(audio_bytes), 16000)
     try:
         with torch.no_grad():
@@ -181,6 +186,8 @@ def _generate_reference_asset(
 
     audio_tensor = _prepare_reference_audio_tensor(reference_audio)
     predictor = get_ssl_predictor()
+    from src.models.r5_predictor import R5AAIPredictor
+
     try:
         if isinstance(predictor, R5AAIPredictor):
             prediction = predictor.predict_with_metadata(

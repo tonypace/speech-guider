@@ -8,7 +8,6 @@ from typing import Any, cast
 import numpy as np
 import torch
 import yaml
-from transformers import AutoFeatureExtractor, AutoModel  # type: ignore[import-untyped]
 
 from src.models.aai_adapter import AAI_TV_ORDER as AAI_TV_ORDER
 from src.models.r4_calibration import CausalSpeechWeightTracker, OutputCalibrator
@@ -32,11 +31,9 @@ from src.models.ssl_common import (
     clear_torch_device_cache,
     get_best_torch_device,
 )
+from src.services.desktop_assets import DEFAULT_R4_BUNDLE as DEFAULT_R4_BUNDLE
 
 logger = logging.getLogger(__name__)
-DEFAULT_R4_BUNDLE = (
-    Path(__file__).resolve().parents[2] / "external" / "R4 final with hinting models"
-)
 
 
 class SSLAAIPredictor:
@@ -121,6 +118,8 @@ class SSLAAIPredictor:
             encoder_path = self.bundle_path / "weights" / "contentvec"
             if not (encoder_path / "model.safetensors").is_file():
                 raise FileNotFoundError(f"R4 local ContentVec weights not found: {encoder_path}")
+            from transformers import AutoFeatureExtractor, AutoModel  # type: ignore[import-untyped]
+
             decoder, metadata = load_r4_decoder(path, self.device)
             encoder = AutoModel.from_pretrained(encoder_path, local_files_only=True)
             if encoder.config.num_hidden_layers != 7 or encoder.config.hidden_size != 768:

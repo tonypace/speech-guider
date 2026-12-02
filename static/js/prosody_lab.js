@@ -7,6 +7,7 @@ import { escapeHtml } from './ipa_tooltips.js';
 import {
     getPhraseById,
     setCustomPhrase,
+    recordMatchesPhrase,
     alignRecordPairToTetherItems,
     buildFlowPerformerTrails,
     renderVocAlignTetherDiagnosticSVG,
@@ -65,6 +66,11 @@ class ProsodyLabRecorder {
         this.previewAnimationId = null;
         this.flowSessionId = 0;
         this.flowAutoRecording = false;
+        this.flowPreviewMode = null;
+        this.flowAnalyzing = false;
+        this.flowPhase = 'idle';
+        this.flowBannerMessage = '';
+        this.flowBannerIsError = false;
         this.pendingAnalysisSource = 'user';
         this.pendingStayInLiveFlow = false;
         this.playheadRafId = null;
@@ -123,9 +129,11 @@ class ProsodyLabRecorder {
         this.playLearnerBtnEl = document.getElementById('prosody-play-learner-btn');
         this.stopAudioBtnEl = document.getElementById('prosody-stop-audio-btn');
         this.performerSelectEl = document.getElementById('prosody-performer-select');
+        this.flowListenBtnEl = document.getElementById('prosody-flow-listen-btn');
         this.flowPlayBtnEl = document.getElementById('prosody-flow-play-btn');
         this.flowBar2BtnEl = document.getElementById('prosody-flow-bar2-btn');
         this.sendToReviewBtnEl = document.getElementById('prosody-send-to-review-btn');
+        this.flowBannerEl = document.getElementById('prosody-flow-banner');
         this.hotkeyHintEl = document.getElementById('prosody-hotkey-hint');
 
         if (this.phraseSelectEl?.value) this.phraseId = this.phraseSelectEl.value;
@@ -213,6 +221,10 @@ class ProsodyLabRecorder {
                 this.phraseId = this.phraseSelectEl.value || 'prepared';
                 this.flowBeat = 0.0;
                 this.flowResponseBar = false;
+                this.flowPhase = 'idle';
+                this.flowAnalyzing = false;
+                this.flowBannerMessage = '';
+                this.flowBannerIsError = false;
                 this.updateCustomSentenceBarVisibility();
                 const phrase = getPhraseById(this.phraseId);
                 if (this.customTextEl && this.phraseId !== 'custom') {
@@ -221,9 +233,7 @@ class ProsodyLabRecorder {
                 if (this.phraseId === 'custom' && phrase.id !== 'custom') {
                     this.setStatus('Enter a sentence above and click Generate Reference (TTS).');
                 }
-                const history = this.loadHistory();
-                this.renderFeedback(this.getStudentRecord(history) || {});
-                this.renderRhythmViews(history);
+                this.renderFromStorage();
             });
         }
         if (this.audioModeSelectEl) {
@@ -269,8 +279,20 @@ class ProsodyLabRecorder {
         }
         if (this.performerSelectEl) {
             listen(this, this.performerSelectEl, 'change', () => {
-                this.performer = this.performerSelectEl.value || 'bot_native';
-                this.renderRhythmViews(this.loadHistory());
+                this.stopFlowLoop();
+                this.stopAllAudio();
+                this.performer = this.performerSelectEl.value || 'recorded_take';
+                this.flowPhase = 'idle';
+                this.flowBannerMessage = '';
+                this.flowBannerIsError = false;
+                const history = this.loadHistory();
+                this.renderRhythmViews(history);
+                this.updateLiveFlowControls(history);
+            });
+        }
+        if (this.flowListenBtnEl) {
+            listen(this, this.flowListenBtnEl, 'click', () => {
+                void this.listenToFlowModel();
             });
         }
         if (this.flowPlayBtnEl) {
@@ -299,8 +321,10 @@ class ProsodyLabRecorder {
                 if (this.profileSelectEl) {
                     this.profileSelectEl.value = this.profileKey;
                 }
+                const history = this.loadHistory();
                 this.setRhythmTab('review');
-                this.renderRhythmViews(this.loadHistory());
+                this.renderCurrent(this.getStudentRecord(history));
+                this.renderRhythmViews(history);
             });
         }
     }
@@ -458,30 +482,18 @@ class ProsodyLabRecorder {
         this.stopFlowLoop();
         this.stopAllAudio();
         this.pendingAnalysisSource = 'user';
-        this.pendingStayInLiveFlow = false;
+        this.pendingStayInLiveFlow = this.activeRhythmTab === 'live';
         this.flowAutoRecording = false;
+        this.flowAnalyzing = false;
+        this.flowPhase = 'idle';
+        this.flowBannerMessage = '';
+        this.flowBannerIsError = false;
         this.cancelOnStop = false;
         this.isRecording = true;
         this.audioChunks = [];
-        this.startTime = Date.now();
         this.setStatus('Recording... release to analyze.');
-
-        if (this.recordBtn) {
-            this.recordBtn.classList.add('recording');
-            const btnText = this.recordBtn.querySelector('.btn-text');
-            if (btnText) btnText.textContent = 'Recording...';
-        }
         this.mediaRecorder.start(100);
-        this.drawWaveform();
-
-        this.timerInterval = setInterval(() => {
-            const elapsed = Date.now() - this.startTime;
-            const seconds = Math.floor(elapsed / 1000);
-            const minutes = Math.floor(seconds / 60);
-            if (this.recTimer) {
-                this.recTimer.textContent = `${String(minutes).padStart(2, '0')}:${String(seconds % 60).padStart(2, '0')}`;
-            }
-        }, 100);
+        this._startRecordingIndicators('Recording...');
 
         this.recordingTimeout = setTimeout(() => {
             if (this.isRecording) {
@@ -495,18 +507,7 @@ class ProsodyLabRecorder {
         if (!this.isRecording) return;
 
         this.isRecording = false;
-        clearInterval(this.timerInterval);
-        clearTimeout(this.recordingTimeout);
-        if (this.recordBtn) {
-            this.recordBtn.classList.remove('recording');
-            const btnText = this.recordBtn.querySelector('.btn-text');
-            if (btnText) btnText.textContent = 'Hold to Record';
-        }
-
-        if (this.animationId) {
-            cancelAnimationFrame(this.animationId);
-            this.animationId = null;
-        }
+        this._stopRecordingIndicators();
 
         if (this.mediaRecorder && this.mediaRecorder.state !== 'inactive') {
             this.setStatus('Analyzing recording...');
@@ -590,6 +591,16 @@ class ProsodyLabRecorder {
             return;
         }
 
+        const targetPhraseId = this.phraseId;
+        const targetPhraseTitle = getPhraseById(targetPhraseId)?.title || '';
+        this.flowAnalyzing = true;
+        this.flowPhase = 'analyzing';
+        this.flowBannerMessage = '';
+        this.flowBannerIsError = false;
+        if (stayInLiveFlow) {
+            this.updateLiveFlowControls();
+        }
+
         try {
             const wavBlob = await this.convertToWav(new Blob(this.audioChunks, { type: this.mediaRecorder?.mimeType || this.audioChunks[0]?.type }));
             if (this.destroyed) return;
@@ -630,16 +641,22 @@ class ProsodyLabRecorder {
             if (this.performerSelectEl) {
                 this.performerSelectEl.value = 'recorded_take';
             }
-            const activePhrase = getPhraseById(this.phraseId);
             await this.storeRecord({
                 ...result,
-                phrase_id: this.phraseId,
-                phrase_text: activePhrase?.title || '',
+                phrase_id: targetPhraseId,
+                phrase_text: targetPhraseTitle,
                 source,
             });
             if (result?.recording_id) {
                 setRoleId('student', result.recording_id, this.historyStorage);
                 await this.historyStorage?.flush();
+            }
+            this.flowAnalyzing = false;
+            this.flowPhase = 'idle';
+            const sylCount = Number(result?.summary?.syllable_count || 0);
+            if (sylCount === 0) {
+                this.flowBannerMessage = 'No speech detected — try speaking during Bar 2 or holding Record while talking.';
+                this.flowBannerIsError = true;
             }
             this._pruneRecordedBlobs(this.loadHistory());
             if (stayInLiveFlow) {
@@ -647,9 +664,19 @@ class ProsodyLabRecorder {
                 this.flowBeat = 0.0;
             }
             this.renderFromStorage(result.recording_id);
-            this.setStatus(stayInLiveFlow ? 'Bar 2 captured and aligned to Ghost Trail.' : 'Analysis complete.');
+            if (sylCount === 0) {
+                this.setStatus('No speech detected in recording. Speak clearly and try again.', true);
+            } else {
+                this.setStatus(stayInLiveFlow ? 'Bar 2 captured and aligned to Ghost Trail.' : 'Analysis complete.');
+            }
         } catch (error) {
             console.error('Prosody Lab analysis failed:', error);
+            this.flowAnalyzing = false;
+            this.flowPhase = 'error';
+            this.flowBannerMessage = `Analysis failed: ${error.message}`;
+            this.flowBannerIsError = true;
+            this.renderFlowMatrixStage(this.loadHistory());
+            this.updateLiveFlowControls();
             this.setStatus(`Analysis failed: ${error.message}`, true);
         } finally {
             if (this.recTimer) {
@@ -697,10 +724,14 @@ class ProsodyLabRecorder {
             if (this.phraseSelectEl) {
                 this.phraseSelectEl.value = 'custom';
             }
+            this.flowBeat = 0.0;
+            this.flowResponseBar = false;
+            this.flowPhase = 'idle';
+            this.flowAnalyzing = false;
+            this.flowBannerMessage = '';
+            this.flowBannerIsError = false;
             this.updateCustomSentenceBarVisibility();
-            const history = this.loadHistory();
-            this.renderFeedback(this.getStudentRecord(history) || {});
-            this.renderRhythmViews(history);
+            this.renderFromStorage();
             this.setStatus(`Reference ready (${data.phrase?.syllables?.length || 0} syllables).`);
         } catch (error) {
             console.error('Custom reference synthesis failed:', error);
@@ -870,6 +901,7 @@ class ProsodyLabRecorder {
 
     stopAllAudio() {
         this.playbackRequestId += 1;
+        this.flowPreviewMode = null;
         this.audioPlayer.stop();
         if (this.playheadRafId) {
             cancelAnimationFrame(this.playheadRafId);
@@ -882,6 +914,10 @@ class ProsodyLabRecorder {
         const playheadEl = document.getElementById('prosody-tether-playhead');
         if (playheadEl) {
             playheadEl.style.opacity = '0';
+        }
+        if (this.flowPhase === 'listen_model' || this.flowPhase === 'preview_bar2') {
+            this.flowPhase = 'idle';
+            this.updateLiveFlowControls();
         }
     }
 
@@ -910,23 +946,64 @@ class ProsodyLabRecorder {
         return getRoleId('student', this.historyStorage);
     }
 
-    getTeacherRecord(history = []) {
+    getTeacherRecord(history = [], { matchPhrase = true } = {}) {
         const teacherId = this.getTeacherId();
-        return teacherId ? (history.find((item) => item.recording_id === teacherId) || null) : null;
+        const rec = teacherId ? (history.find((item) => item.recording_id === teacherId) || null) : null;
+        if (!rec) return null;
+        if (matchPhrase && !recordMatchesPhrase(rec, this.phraseId, getPhraseById(this.phraseId)?.title || '')) {
+            return null;
+        }
+        return rec;
     }
 
-    getStudentRecord(history = []) {
+    getStudentRecord(history = [], { matchPhrase = true } = {}) {
         const studentId = this.getStudentId();
-        return (studentId && history.find((item) => item.recording_id === studentId)) || history[0] || null;
+        if (!matchPhrase) {
+            return (studentId && history.find((item) => item.recording_id === studentId)) || history[0] || null;
+        }
+        const phraseTitle = getPhraseById(this.phraseId)?.title || '';
+        const assigned = studentId ? history.find((item) => item.recording_id === studentId) : null;
+        if (assigned && recordMatchesPhrase(assigned, this.phraseId, phraseTitle)) {
+            return assigned;
+        }
+        return history.find((item) => recordMatchesPhrase(item, this.phraseId, phraseTitle)) || null;
     }
 
     async setRole(role, recordingId) {
         try {
+            const history = this.loadHistory();
             if (role === 'teacher' && this.getTeacherId() === recordingId) {
                 setRoleId('teacher', '', this.historyStorage);
                 this.setStatus('Reference reset to selected phrase.');
             } else {
                 setRoleId(role, recordingId, this.historyStorage);
+                if (role === 'student') {
+                    const selected = history.find((item) => item.recording_id === recordingId);
+                    if (selected?.phrase_id && selected.phrase_id !== this.phraseId) {
+                        const targetPhraseId = selected.phrase_id;
+                        const canSwitch = targetPhraseId === 'custom'
+                            ? Boolean(
+                                getPhraseById('custom').id === 'custom' &&
+                                recordMatchesPhrase(selected, 'custom', getPhraseById('custom').title),
+                            )
+                            : (!this.phraseSelectEl || Array.from(this.phraseSelectEl.options || []).some((o) => o.value === targetPhraseId));
+                        if (canSwitch) {
+                            this.stopAllAudio();
+                            this.stopFlowLoop();
+                            this.phraseId = targetPhraseId;
+                            if (this.phraseSelectEl) {
+                                this.phraseSelectEl.value = targetPhraseId;
+                            }
+                            this.flowBeat = 0.0;
+                            this.flowResponseBar = false;
+                            this.flowPhase = 'idle';
+                            this.flowAnalyzing = false;
+                            this.flowBannerMessage = '';
+                            this.flowBannerIsError = false;
+                            this.updateCustomSentenceBarVisibility();
+                        }
+                    }
+                }
             }
             this.renderFromStorage();
             await this.historyStorage?.flush();
@@ -937,14 +1014,15 @@ class ProsodyLabRecorder {
 
     renderFromStorage(currentId = '') {
         const history = this.loadHistory();
-        const currentRecord = currentId
-            ? history.find((item) => item.recording_id === currentId)
+        const phraseTitle = getPhraseById(this.phraseId)?.title || '';
+        const byId = currentId ? history.find((item) => item.recording_id === currentId) : null;
+        const currentRecord = (byId && recordMatchesPhrase(byId, this.phraseId, phraseTitle))
+            ? byId
             : this.getStudentRecord(history);
-        if (currentRecord) {
-            this.renderCurrent(currentRecord);
-        }
+        this.renderCurrent(currentRecord);
         this.renderHistory(history);
         this.renderRhythmViews(history);
+        this.updateLiveFlowControls(history);
     }
 
     renderCurrent(record) {
@@ -952,11 +1030,11 @@ class ProsodyLabRecorder {
             const phraseTitle = getPhraseById(this.phraseId)?.title || '';
             this.currentLabelEl.textContent = record
                 ? formatRecordingLabel(record, phraseTitle, 1)
-                : 'Latest recording';
+                : 'No recording for this phrase yet';
         }
 
+        const summary = record?.summary || {};
         if (this.currentSummaryEl) {
-            const summary = record.summary || {};
             this.currentSummaryEl.innerHTML = [
                 ['Syllables', summary.syllable_count],
                 ['Pauses', summary.pause_count],
@@ -976,13 +1054,13 @@ class ProsodyLabRecorder {
                 .join('');
         }
 
-        this.renderFeedback(record);
+        this.renderFeedback(record || {});
     }
 
     renderFeedback(record) {
         if (!this.feedbackEl) return;
 
-        const summary = record.summary || {};
+        const summary = record?.summary || {};
         const phrase = getPhraseById(this.phraseId);
         this.feedbackEl.innerHTML = `
       <p><strong>Phrase focus:</strong> ${escapeHtml(phrase.teacherNote || phrase.title)}</p>
@@ -1012,7 +1090,11 @@ class ProsodyLabRecorder {
                 const isStudent = record.recording_id === studentId;
                 const createdAt = record.created_at ? new Date(record.created_at).toLocaleTimeString() : 'Just now';
                 const recordingId = escapeHtml(record.recording_id || '');
-                const label = formatRecordingLabel(record, getPhraseById(this.phraseId)?.title || '', history.length - index);
+                const label = formatRecordingLabel(
+                    record,
+                    getPhraseById(record.phrase_id || this.phraseId)?.title || '',
+                    history.length - index,
+                );
                 return `
           <div class="rounded-lg border border-gray-200 bg-white p-3 shadow-sm">
             <div class="flex items-start justify-between gap-3">
@@ -1065,6 +1147,7 @@ class ProsodyLabRecorder {
         if (isReview && this.flowPlaying) {
             this.stopFlowLoop();
         }
+        this.updateLiveFlowControls();
     }
 
     renderRhythmViews(history = []) {
@@ -1093,6 +1176,7 @@ class ProsodyLabRecorder {
             performer: this.performer,
             liveRecord: studentRecord,
             isAutoRecording: this.flowAutoRecording,
+            isAnalyzing: this.flowAnalyzing,
         });
     }
 
@@ -1110,6 +1194,147 @@ class ProsodyLabRecorder {
         }));
     }
 
+    _startRecordingIndicators(btnLabel = 'Recording...') {
+        this.startTime = Date.now();
+        if (this.recordBtn) {
+            this.recordBtn.classList.add('recording');
+            const btnText = this.recordBtn.querySelector('.btn-text');
+            if (btnText) btnText.textContent = btnLabel;
+        }
+        clearInterval(this.timerInterval);
+        this.drawWaveform();
+        this.timerInterval = setInterval(() => {
+            const elapsed = Date.now() - this.startTime;
+            const seconds = Math.floor(elapsed / 1000);
+            const minutes = Math.floor(seconds / 60);
+            if (this.recTimer) {
+                this.recTimer.textContent = `${String(minutes).padStart(2, '0')}:${String(seconds % 60).padStart(2, '0')}`;
+            }
+        }, 100);
+    }
+
+    _stopRecordingIndicators({ resetTimer = false } = {}) {
+        clearInterval(this.timerInterval);
+        clearTimeout(this.recordingTimeout);
+        if (this.recordBtn) {
+            this.recordBtn.classList.remove('recording');
+            const btnText = this.recordBtn.querySelector('.btn-text');
+            if (btnText) btnText.textContent = 'Hold to Record';
+        }
+        if (this.animationId) {
+            cancelAnimationFrame(this.animationId);
+            this.animationId = null;
+        }
+        if (resetTimer && this.recTimer) {
+            this.recTimer.textContent = '00:00';
+        }
+    }
+
+    async listenToFlowModel() {
+        if (this.destroyed) return;
+        if (this.flowPreviewMode === 'model') {
+            this.stopAllAudio();
+            return;
+        }
+        this.stopFlowLoop();
+        this.stopAllAudio();
+        const requestId = this.playbackRequestId;
+        const phraseId = this.phraseId;
+        const isCurrent = () => !this.destroyed && requestId === this.playbackRequestId;
+
+        const history = this.loadHistory();
+        const teacherRecord = this.getTeacherRecord(history);
+        const phrase = getPhraseById(phraseId);
+        const bpm = phrase.bpm || 88;
+        const defaultDurMs = Math.round((60 / bpm) * 4.0 * 1000);
+
+        this.flowPreviewMode = 'model';
+        this.flowPhase = 'listen_model';
+        this.flowResponseBar = false;
+        this.flowBeat = 0.0;
+        this.flowBannerMessage = '';
+        this.flowBannerIsError = false;
+        this.renderFlowMatrixStage(history);
+        this.updateLiveFlowControls(history);
+        this.setStatus('Playing exemplar model (Bar 1)...');
+
+        const finishModel = () => {
+            if (!isCurrent()) return;
+            if (this.flowPreviewMode === 'model') this.flowPreviewMode = null;
+            if (this.flowPhase === 'listen_model') this.flowPhase = 'idle';
+            if (this.previewAnimationId) {
+                cancelAnimationFrame(this.previewAnimationId);
+                this.previewAnimationId = null;
+            }
+            this.updateLiveFlowControls(this.loadHistory());
+            this.setStatus('Model finished. Click Listen & Speak (2-Bar) when ready to record.');
+        };
+
+        const animateBar1 = (targetDurMs) => {
+            const startMs = performance.now();
+            const step = (now) => {
+                if (!isCurrent() || this.flowPlaying) return;
+                const frac = Math.min(1, Math.max(0, (now - startMs) / Math.max(400, targetDurMs)));
+                this.flowBeat = frac * 3.98;
+                updateFlowMatrixFrame(this.flowStageEl, {
+                    phraseId: this.phraseId,
+                    beat: this.flowBeat,
+                    isResponseBar: false,
+                    performer: this.performer,
+                    isAutoRecording: false,
+                    isAnalyzing: false,
+                    hasCapturedTake: this.performer === 'recorded_take' && Boolean(this.getStudentRecord(this.loadHistory())),
+                });
+                if (frac < 1) {
+                    this.previewAnimationId = requestAnimationFrame(step);
+                } else {
+                    this.previewAnimationId = null;
+                }
+            };
+            if (this.previewAnimationId) cancelAnimationFrame(this.previewAnimationId);
+            this.previewAnimationId = requestAnimationFrame(step);
+        };
+
+        if (this.audioMode === 'real_tts') {
+            const teacherAudio = teacherRecord ? this._getRecordingAudioEntry(teacherRecord.recording_id) : null;
+            if (teacherAudio?.url) {
+                const speech = teacherAudio.speech;
+                const estDurMs = Math.round(Math.max(0.4, speech?.span || Number(teacherRecord?.summary?.duration_seconds) || (defaultDurMs / 1000)) * 1000);
+                this.audioPlayer.playBlobUrl(teacherAudio.url, {
+                    playbackRate: 1.0,
+                    trimStart: speech?.start ?? 0,
+                    trimEnd: speech?.end ?? null,
+                    onStart: (dur) => {
+                        if (isCurrent() && dur) animateBar1(dur * 1000);
+                    },
+                    onEnd: finishModel,
+                });
+                animateBar1(estDurMs);
+                return;
+            }
+
+            const tts = await this.getReferenceTts(phraseId, isCurrent);
+            if (!isCurrent()) return;
+            if (tts?.audioBase64) {
+                const estDurMs = Math.round((tts.durationSec || (defaultDurMs / 1000)) * 1000);
+                this.audioPlayer.playBase64Audio(tts.audioBase64, tts.mimeType, {
+                    onStart: (dur) => {
+                        if (isCurrent() && dur) animateBar1(dur * 1000);
+                    },
+                    onEnd: finishModel,
+                });
+                animateBar1(estDurMs);
+            } else {
+                const seqMs = this.audioPlayer.playSyllableSequence(phrase.syllables, bpm, false, { onEnd: finishModel }) || defaultDurMs;
+                animateBar1(seqMs);
+            }
+            return;
+        }
+
+        const seqMs = this.audioPlayer.playSyllableSequence(phrase.syllables, bpm, true, { onEnd: finishModel }) || defaultDurMs;
+        animateBar1(seqMs);
+    }
+
     toggleFlowLoop() {
         if (this.flowPlaying) {
             this.stopFlowLoop();
@@ -1125,9 +1350,11 @@ class ProsodyLabRecorder {
         this.flowPlaying = true;
         this.lastLoopBarIndex = -1;
         this.flowAutoRecording = false;
-        if (this.flowPlayBtnEl) {
-            this.flowPlayBtnEl.textContent = '■ Stop 2-Bar Loop';
-        }
+        this.flowAnalyzing = false;
+        this.flowPhase = 'preparing';
+        this.flowBannerMessage = '';
+        this.flowBannerIsError = false;
+        this.updateLiveFlowControls();
         const isCurrent = () => this.flowPlaying && !this.destroyed && sessionId === this.flowSessionId;
 
         let tts = null;
@@ -1141,6 +1368,8 @@ class ProsodyLabRecorder {
             await this.init();
             if (!isCurrent()) return;
             if (!this.mediaRecorder) {
+                this.flowBannerMessage = 'Microphone unavailable — visual guide running without auto-recording.';
+                this.flowBannerIsError = true;
                 this.setStatus('Microphone unavailable — running visual guide without auto-recording.', true);
             }
         }
@@ -1152,6 +1381,7 @@ class ProsodyLabRecorder {
             : Math.round((60 / bpm) * 4.0 * 1000);
         const beatDurMs = barDurMs / 4.0;
         const cachedHistory = this.loadHistory();
+        const hasCapturedTake = this.performer === 'recorded_take' && Boolean(this.getStudentRecord(cachedHistory));
         this.flowStartMs = performance.now();
 
         const step = (now) => {
@@ -1163,9 +1393,17 @@ class ProsodyLabRecorder {
             if (this.performer === 'recorded_take' && barIdx >= 2) {
                 if (this.flowAutoRecording && this.mediaRecorder && this.mediaRecorder.state !== 'inactive') {
                     this.stopFlowLoop({ keepRecording: true });
+                    this._stopRecordingIndicators();
                     this.isRecording = false;
+                    this.flowAutoRecording = false;
+                    this.flowAnalyzing = true;
+                    this.flowPhase = 'analyzing';
+                    this.flowResponseBar = true;
+                    this.flowBeat = 0.0;
                     this.pendingAnalysisSource = 'auto';
                     this.pendingStayInLiveFlow = true;
+                    this.renderFlowMatrixStage(cachedHistory);
+                    this.updateLiveFlowControls(cachedHistory);
                     this.setStatus('Analyzing Bar 2 recording...');
                     this.mediaRecorder.stop();
                 } else {
@@ -1184,6 +1422,7 @@ class ProsodyLabRecorder {
                 const includeBeats = this.audioMode === 'synth_beats';
                 if (!this.flowResponseBar) {
                     this.flowAutoRecording = false;
+                    this.flowPhase = 'bar1_listen';
                     if (this.audioMode === 'real_tts' && tts?.audioBase64) {
                         this.audioPlayer.playBase64Audio(tts.audioBase64, tts.mimeType);
                     } else {
@@ -1198,12 +1437,14 @@ class ProsodyLabRecorder {
                     this.audioPlayer.stop();
                     if (this.mediaRecorder && this.mediaRecorder.state === 'inactive') {
                         this.flowAutoRecording = true;
+                        this.flowPhase = 'bar2_record';
                         this.isRecording = true;
                         this.audioChunks = [];
                         this.cancelOnStop = false;
                         this.pendingAnalysisSource = 'auto';
                         this.pendingStayInLiveFlow = true;
                         this.mediaRecorder.start(100);
+                        this._startRecordingIndicators('Auto-Recording…');
                         this.setStatus('Bar 2: Speak now — auto-recording...');
                     } else if (includeBeats) {
                         for (let b = 0; b < 4; b += 1) {
@@ -1214,11 +1455,13 @@ class ProsodyLabRecorder {
                         }
                     }
                 } else {
+                    this.flowPhase = 'preview_bar2';
                     const botSyls = this._buildBotPerformerSequence(phrase, this.performer);
                     this.audioPlayer.playSyllableSequence(botSyls, bpm, includeBeats);
                     this.setStatus('Bar 2: Playing demo response...');
                 }
                 this.renderFlowMatrixStage(cachedHistory);
+                this.updateLiveFlowControls(cachedHistory);
             } else {
                 const updated = updateFlowMatrixFrame(this.flowStageEl, {
                     phraseId: this.phraseId,
@@ -1226,6 +1469,8 @@ class ProsodyLabRecorder {
                     isResponseBar: this.flowResponseBar,
                     performer: this.performer,
                     isAutoRecording: this.flowAutoRecording,
+                    isAnalyzing: this.flowAnalyzing,
+                    hasCapturedTake,
                 });
                 if (!updated) this.renderFlowMatrixStage(cachedHistory);
             }
@@ -1237,6 +1482,10 @@ class ProsodyLabRecorder {
 
     async previewBar2Response() {
         if (this.destroyed) return;
+        if (this.flowPreviewMode === 'bar2') {
+            this.stopAllAudio();
+            return;
+        }
         this.stopFlowLoop();
         this.stopAllAudio();
         const requestId = this.playbackRequestId;
@@ -1248,11 +1497,18 @@ class ProsodyLabRecorder {
         const bpm = phrase.bpm || 88;
         let durMs = Math.round((60 / bpm) * 4.0 * 1000);
 
-        this.flowResponseBar = true;
-        this.flowBeat = 0.0;
-        this.renderFlowMatrixStage(history);
+        const finishBar2 = () => {
+            if (!isCurrent()) return;
+            if (this.flowPreviewMode === 'bar2') this.flowPreviewMode = null;
+            if (this.flowPhase === 'preview_bar2') this.flowPhase = 'idle';
+            if (this.previewAnimationId) {
+                cancelAnimationFrame(this.previewAnimationId);
+                this.previewAnimationId = null;
+            }
+            this.updateLiveFlowControls(this.loadHistory());
+        };
 
-        const animateBar2 = (targetDurMs) => {
+        const animateBar2 = (targetDurMs, hasCapturedTake = false) => {
             const startMs = performance.now();
             const step = (now) => {
                 if (!isCurrent() || this.flowPlaying) return;
@@ -1264,11 +1520,16 @@ class ProsodyLabRecorder {
                     isResponseBar: true,
                     performer: this.performer,
                     isAutoRecording: false,
+                    isAnalyzing: false,
+                    hasCapturedTake,
                 });
                 if (frac < 1) {
                     this.previewAnimationId = requestAnimationFrame(step);
                 } else {
                     this.previewAnimationId = null;
+                    if (this.performer !== 'recorded_take') {
+                        finishBar2();
+                    }
                 }
             };
             if (this.previewAnimationId) cancelAnimationFrame(this.previewAnimationId);
@@ -1278,14 +1539,25 @@ class ProsodyLabRecorder {
         if (this.performer === 'recorded_take') {
             const studentAudio = this._getRecordingAudioEntry(studentRecord?.recording_id);
             if (!studentAudio?.url) {
-                this.setStatus(
-                    studentRecord
-                        ? 'Audio for older saved takes is not kept across reloads. Start 2-Bar Loop or Hold to Record.'
-                        : 'Record a take first (or pick a Demo performer) to preview Bar 2.',
-                    !studentRecord,
-                );
+                const msg = studentRecord
+                    ? 'Audio for older saved takes is not kept across reloads. Click Listen & Speak (2-Bar) or Hold to Record again.'
+                    : 'No recording for this phrase yet — click Listen & Speak (2-Bar) or Hold to Record first.';
+                this.flowBannerMessage = msg;
+                this.flowBannerIsError = !studentRecord;
+                this.setStatus(msg, !studentRecord);
+                this.updateLiveFlowControls(history);
                 return;
             }
+            this.flowPreviewMode = 'bar2';
+            this.flowPhase = 'preview_bar2';
+            this.flowResponseBar = true;
+            this.flowBeat = 0.0;
+            this.flowBannerMessage = '';
+            this.flowBannerIsError = false;
+            this.renderFlowMatrixStage(history);
+            this.updateLiveFlowControls(history);
+            this.setStatus('Playing your Bar 2 take...');
+
             const speech = studentAudio.speech;
             durMs = Math.round(Math.max(0.4, speech?.span || Number(studentRecord?.summary?.duration_seconds) || (durMs / 1000)) * 1000);
             this.audioPlayer.playBlobUrl(studentAudio.url, {
@@ -1293,17 +1565,26 @@ class ProsodyLabRecorder {
                 trimStart: speech?.start ?? 0,
                 trimEnd: speech?.end ?? null,
                 onStart: (actualDur) => {
-                    if (isCurrent() && actualDur) animateBar2(actualDur * 1000);
+                    if (isCurrent() && actualDur) animateBar2(actualDur * 1000, true);
                 },
+                onEnd: finishBar2,
             });
-            animateBar2(durMs);
+            animateBar2(durMs, true);
             return;
         }
 
+        this.flowPreviewMode = 'bar2';
+        this.flowPhase = 'preview_bar2';
+        this.flowResponseBar = true;
+        this.flowBeat = 0.0;
+        this.flowBannerMessage = '';
+        this.flowBannerIsError = false;
+        this.renderFlowMatrixStage(history);
+        this.updateLiveFlowControls(history);
         const botSyls = this._buildBotPerformerSequence(phrase, this.performer);
         const includeBeats = this.audioMode === 'synth_beats';
-        const seqMs = this.audioPlayer.playSyllableSequence(botSyls, bpm, includeBeats) || durMs;
-        animateBar2(seqMs);
+        const seqMs = this.audioPlayer.playSyllableSequence(botSyls, bpm, includeBeats, { onEnd: finishBar2 }) || durMs;
+        animateBar2(seqMs, false);
     }
 
     stopFlowLoop({ keepRecording = false } = {}) {
@@ -1321,6 +1602,7 @@ class ProsodyLabRecorder {
             this.cancelOnStop = true;
             this.isRecording = false;
             this.flowAutoRecording = false;
+            this._stopRecordingIndicators({ resetTimer: true });
             if (this.mediaRecorder && this.mediaRecorder.state !== 'inactive') {
                 this.mediaRecorder.stop();
             }
@@ -1328,9 +1610,108 @@ class ProsodyLabRecorder {
             this.flowAutoRecording = false;
         }
         this.audioPlayer.stop();
-        if (this.flowPlayBtnEl) {
-            this.flowPlayBtnEl.textContent = '▶ Start 2-Bar Loop';
+        if (!keepRecording && this.flowPhase !== 'listen_model' && this.flowPhase !== 'preview_bar2') {
+            this.flowPhase = 'idle';
+        } else if (keepRecording) {
+            this.flowPhase = 'analyzing';
         }
+        this.updateLiveFlowControls();
+    }
+
+    updateLiveFlowControls(history = this.loadHistory()) {
+        const studentRecord = this.getStudentRecord(history);
+        const isLiveMic = this.performer === 'recorded_take';
+        const hasAudio = Boolean(studentRecord && this._getRecordingAudioEntry(studentRecord.recording_id)?.url);
+
+        if (this.flowListenBtnEl) {
+            this.flowListenBtnEl.textContent = this.flowPreviewMode === 'model' ? '■ Stop Model' : '🔊 Listen to Model';
+        }
+        if (this.flowPlayBtnEl) {
+            if (this.flowPlaying) {
+                this.flowPlayBtnEl.textContent = '■ Stop';
+            } else {
+                this.flowPlayBtnEl.textContent = isLiveMic ? '▶ Listen & Speak (2-Bar)' : '▶ Start 2-Bar Loop';
+            }
+        }
+        if (this.flowBar2BtnEl) {
+            if (isLiveMic) {
+                const isPreviewing = this.flowPreviewMode === 'bar2';
+                const disabled = !hasAudio && !isPreviewing;
+                this.flowBar2BtnEl.disabled = disabled;
+                this.flowBar2BtnEl.textContent = isPreviewing ? '■ Stop Take' : '▶ Play My Take';
+                this.flowBar2BtnEl.classList.toggle('opacity-50', disabled);
+                this.flowBar2BtnEl.classList.toggle('cursor-not-allowed', disabled);
+                this.flowBar2BtnEl.title = disabled
+                    ? (studentRecord
+                        ? 'Audio for older saved takes is not kept across reloads.'
+                        : 'Record a take first with Listen & Speak (2-Bar) or Hold to Record.')
+                    : 'Play back your recorded Bar 2 take';
+            } else {
+                this.flowBar2BtnEl.disabled = false;
+                this.flowBar2BtnEl.textContent = this.flowPreviewMode === 'bar2' ? '■ Stop Demo' : '▶ Play Demo Bar 2';
+                this.flowBar2BtnEl.classList.remove('opacity-50', 'cursor-not-allowed');
+                this.flowBar2BtnEl.title = 'Play only the selected demo performer Bar 2 response';
+            }
+        }
+        if (this.sendToReviewBtnEl) {
+            if (isLiveMic && studentRecord) {
+                this.sendToReviewBtnEl.textContent = 'Review My Take in Timing Review →';
+                this.sendToReviewBtnEl.className = 'rounded-md bg-emerald-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-emerald-700 transition';
+            } else if (isLiveMic) {
+                this.sendToReviewBtnEl.textContent = 'Open Timing Review →';
+                this.sendToReviewBtnEl.className = 'rounded-md bg-gray-100 px-3 py-1.5 text-xs font-semibold text-gray-700 hover:bg-gray-200 transition';
+            } else {
+                this.sendToReviewBtnEl.textContent = 'Review Demo in Timing Review →';
+                this.sendToReviewBtnEl.className = 'rounded-md bg-gray-100 px-3 py-1.5 text-xs font-semibold text-gray-700 hover:bg-gray-200 transition';
+            }
+        }
+        if (!this.flowBannerEl) return;
+
+        let toneClass;
+        let html;
+
+        if (this.flowAutoRecording || this.flowPhase === 'bar2_record') {
+            toneClass = 'border-red-300 bg-red-50 text-red-900';
+            html = '<span class="inline-block w-2 h-2 rounded-full bg-red-600 animate-pulse mr-1.5 align-middle"></span><strong>Recording Bar 2 now — speak!</strong> Auto-stops when Bar 2 ends (no need to hold Record).';
+        } else if (this.flowAnalyzing || this.flowPhase === 'analyzing') {
+            toneClass = 'border-amber-300 bg-amber-50 text-amber-900';
+            html = '<strong>Recording captured — analyzing timing, stress, and melody…</strong>';
+        } else if (this.flowPhase === 'listen_model') {
+            toneClass = 'border-sky-200 bg-sky-50 text-sky-900';
+            html = '<strong>Listening to exemplar (Bar 1)…</strong> Notice where the beat markers and stressed syllables land.';
+        } else if (this.flowPhase === 'preparing' || this.flowPhase === 'bar1_listen') {
+            toneClass = 'border-sky-200 bg-sky-50 text-sky-900';
+            html = isLiveMic
+                ? '<strong>Bar 1 — Listen to model…</strong> Get ready to speak automatically when Bar 2 begins.'
+                : '<strong>Bar 1 — Model Call…</strong> Demo response follows in Bar 2.';
+        } else if (this.flowPhase === 'preview_bar2') {
+            toneClass = 'border-emerald-200 bg-emerald-50 text-emerald-900';
+            html = isLiveMic
+                ? '<strong>Playing your Bar 2 take…</strong> Watch how your captured syllables line up against the Ghost Trail.'
+                : '<strong>Playing Demo Bar 2 response…</strong>';
+        } else if (this.flowBannerMessage) {
+            toneClass = this.flowBannerIsError
+                ? 'border-red-200 bg-red-50 text-red-900'
+                : 'border-amber-200 bg-amber-50 text-amber-900';
+            html = escapeHtml(this.flowBannerMessage);
+        } else if (isLiveMic && studentRecord) {
+            const phrase = getPhraseById(this.phraseId);
+            const sum = studentRecord.summary || {};
+            const matchedCount = buildFlowPerformerTrails(phrase, 'recorded_take', studentRecord).filter((t) => !t.isMissing).length;
+            const stressLabel = formatStressContrastLabel(sum.stress_contrast);
+            const npviText = formatMetricValue(sum.npvi);
+            toneClass = 'border-emerald-200 bg-emerald-50 text-emerald-900';
+            html = `<strong>✓ Take captured (${matchedCount}/${phrase.syllables.length} syllables aligned · Stress: ${escapeHtml(stressLabel)} · nPVI ${escapeHtml(npviText)}).</strong> ${hasAudio ? 'Click <strong>Play My Take</strong> to hear yourself, or ' : ''}click <strong>Review My Take in Timing Review →</strong> for the full comparison.`;
+        } else if (isLiveMic) {
+            toneClass = 'border-indigo-200 bg-indigo-50 text-indigo-900';
+            html = '1. Click <strong>Listen to Model</strong> to hear the exemplar. 2. Click <strong>Listen &amp; Speak (2-Bar)</strong> — Bar 1 plays the model, then Bar 2 auto-records hands-free (no need to hold Record).';
+        } else {
+            toneClass = 'border-slate-200 bg-slate-50 text-slate-800';
+            html = '<strong>Demo Performer Mode:</strong> Click <strong>Listen to Model</strong>, <strong>Start 2-Bar Loop</strong>, or <strong>Play Demo Bar 2</strong> to inspect how this timing pattern sounds.';
+        }
+
+        this.flowBannerEl.className = `rounded-lg border px-3.5 py-2.5 text-xs ${toneClass}`;
+        this.flowBannerEl.innerHTML = html;
     }
 }
 

@@ -18,7 +18,7 @@ use std::{
 #[cfg(unix)]
 use std::os::unix::{fs::DirBuilderExt, process::CommandExt};
 
-const STARTUP_TIMEOUT: Duration = Duration::from_secs(60);
+const STARTUP_TIMEOUT: Duration = Duration::from_secs(120);
 const POLL_INTERVAL: Duration = Duration::from_millis(100);
 const HEALTH_TIMEOUT: Duration = Duration::from_millis(300);
 const STOP_TIMEOUT: Duration = Duration::from_secs(2);

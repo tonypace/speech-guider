@@ -3,6 +3,11 @@
 import os
 from pathlib import Path
 
+DEFAULT_R4_BUNDLE = (
+    Path(__file__).resolve().parents[2] / "external" / "R4 final with hinting models"
+)
+DEFAULT_R5_BUNDLE = Path(__file__).resolve().parents[2] / "external" / "R5_CoreML_Export_v1"
+
 
 def desktop_asset_dir() -> Path | None:
     configured = os.getenv("SPEECH_GUIDER_ASSET_DIR")

@@ -17,14 +17,15 @@ import tempfile
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Optional
+from typing import TYPE_CHECKING, Any, Optional
 
 import numpy as np
-import soundfile as sf
 
-from src.audio.processor import resample_audio, to_mono_float32
 from src.services.commands import run_command
 from src.services.desktop_assets import asset_override
+
+if TYPE_CHECKING:
+    pass
 
 
 @dataclass
@@ -63,6 +64,8 @@ def file_identity(path: str | Path) -> tuple[str, int, int]:
 
 def _compress_ogg(audio_data: np.ndarray, sample_rate: int) -> bytes:
     """Convert float32 samples to int16 OGG Vorbis bytes."""
+    import soundfile as sf
+
     audio_int16 = (np.clip(audio_data, -1.0, 1.0) * 32767).astype(np.int16)
     buffer = io.BytesIO()
     sf.write(buffer, audio_int16, sample_rate, format="OGG", subtype="VORBIS")
@@ -154,6 +157,10 @@ class OmniVoiceTTSProvider(TTSProvider):
                 raise RuntimeError(
                     f"omnivoice-tts failed (exit {result.returncode}): {result.stderr}"
                 )
+
+            import soundfile as sf
+
+            from src.audio.processor import resample_audio, to_mono_float32
 
             audio_data, orig_rate = sf.read(wav_path, dtype="float32")
             audio_data = resample_audio(to_mono_float32(audio_data), orig_rate, output_sample_rate)

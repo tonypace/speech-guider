@@ -29,8 +29,7 @@ The initial codebase cleanup stack (`P0.1`–`P4.3`) was completed on **2026-11-
 ### Desktop distribution and hardware validation
 - **References:** [Desktop release](desktop-release.md), [Release contracts](release-contracts.md), [Stabilization repair evidence](stabilization-2026-11-07.md)
 - **Scope:**
-  - Measure cold first-launch readiness: one initial frozen-backend startup exceeded the 60-second smoke timeout during the 2026-11-24 rebuild; the startup probe and subsequent frozen/app smoke runs passed.
-    The same timeout recurred after the 2026-11-30 Python/OpenMP repair rebuild; the immediate frozen-backend smoke retry passed without a process crash.
+  - Measure cold first-launch readiness on clean macOS machines: startup timeout was extended from 60s to 120s and heavy ML/audio/CLTS imports were deferred out of `app.main` startup on 2026-12-02 (`3.29s` -> `0.39s` warm import); verify uncached first-launch timing on a clean machine.
   - Complete macOS `.pkg` distribution signing, notarization, clean-machine install, WebView microphone/playback verification, and physical clicker verification (`npm run test:e2e:mocked` and `npm run test:e2e:real` already passed).
   - Recheck Caps Lock/input-source switching with media-key capture enabled after the 2026-11-30 main-run-loop crash fix, including focused/unfocused windows and menu tracking; confirm bound media keys remain intercepted and unbound keys pass through.
   - Confirm cached mono playback on physical classroom speakers/projectors. The native WKWebView probe now reproduces the old half-speed media bridge dropout and gates installation on the bridge-free player, gap-free cached waveforms, and position-preserving voice changes. Physical output/device latency still needs classroom confirmation.
