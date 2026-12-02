@@ -485,21 +485,34 @@ describe('Prosody Lab pending audio ownership', () => {
         await lab.startFlowLoop();
         expect(rafQueue.length).toBe(1);
 
-        // Bar 1 frame
+        // Bar 1 frame (bar1DurMs = 1400ms -> 1000..2400)
         rafQueue.shift()(1010);
         expect(lab.audioPlayer.playBase64Audio).toHaveBeenCalledOnce();
         expect(mediaRec.start).not.toHaveBeenCalled();
 
-        // Bar 2 frame (barDurMs = max(1400, 1350) = 1400ms -> beat 4 at 2400ms)
+        // Karaoke count-in dots (2400..3660) — recording must not start yet
         nowMs = 2450;
         rafQueue.shift()(2450);
+        expect(lab.flowPhase).toBe('count_in');
+        expect(lab.flowCountdownDots).toBe(1);
+        expect(mediaRec.start).not.toHaveBeenCalled();
+
+        nowMs = 3350;
+        rafQueue.shift()(3350);
+        expect(lab.flowCountdownDots).toBe(3);
+        expect(mediaRec.start).not.toHaveBeenCalled();
+
+        // Bar 2 auto-recording starts at 3660ms
+        nowMs = 3750;
+        rafQueue.shift()(3750);
         expect(lab.flowResponseBar).toBe(true);
+        expect(lab.flowCountdownDots).toBe(0);
         expect(lab.flowAutoRecording).toBe(true);
         expect(mediaRec.start).toHaveBeenCalledOnce();
 
-        // End of Bar 2 (at 1000 + 2 * 1400 = 3800ms)
-        nowMs = 3850;
-        rafQueue.shift()(3850);
+        // End of Bar 2 (at 1000 + 1400 + 1260 + 2200 = 5860ms)
+        nowMs = 5900;
+        rafQueue.shift()(5900);
         expect(mediaRec.stop).toHaveBeenCalledOnce();
         expect(lab.flowPlaying).toBe(false);
         expect(lab.pendingAnalysisSource).toBe('auto');
@@ -748,19 +761,84 @@ describe('Prosody Lab Live Flow UX & phrase scoping', () => {
         expect(lab.flowBannerEl.textContent).toContain('Bar 1 — Listen to model');
 
         nowMs = 2450;
-        rafQueue.shift()(2450); // Bar 2 auto-record starts
+        rafQueue.shift()(2450); // Count-in dot 1
+        expect(lab.flowPhase).toBe('count_in');
+        expect(lab.flowCountdownDots).toBe(1);
+        expect(lab.flowBannerEl.textContent).toContain('Get ready to say "We"');
+        expect(lab.flowStageEl.innerHTML).toContain('data-flow-countdown="true"');
+        expect(mediaRec.start).not.toHaveBeenCalled();
+
+        nowMs = 3750;
+        rafQueue.shift()(3750); // Bar 2 auto-record starts
+        expect(lab.flowCountdownDots).toBe(0);
         expect(lab.flowAutoRecording).toBe(true);
         expect(lab.flowBannerEl.textContent).toContain('Recording Bar 2 now');
         expect(lab.recordBtn.classList.contains('recording')).toBe(true);
         expect(lab.recordBtn.querySelector('.btn-text').textContent).toBe('Auto-Recording…');
 
-        nowMs = 3850;
-        rafQueue.shift()(3850); // Bar 2 finishes -> enters analyzing state
+        nowMs = 5900;
+        rafQueue.shift()(5900); // Bar 2 finishes -> enters analyzing state
         expect(mediaRec.stop).toHaveBeenCalledOnce();
         expect(lab.flowAnalyzing).toBe(true);
         expect(lab.flowBannerEl.textContent).toContain('Recording captured — analyzing');
         expect(lab.flowStageEl.innerHTML).toContain('ANALYZING CAPTURE');
         expect(lab.recordBtn.classList.contains('recording')).toBe(false);
+        lab.destroy();
+    });
+
+    it('renders readable exemplar labels, thicker stress-colored Ghost Trail, and trims trailing TTS silence', async () => {
+        mountFullLiveDom();
+        const lab = new ProsodyLabRecorder();
+
+        // Off-target / flat take on prepared phrase
+        const flatRecord = {
+            recording_id: 'rec-flat',
+            phrase_id: 'prepared',
+            summary: { duration_seconds: 2.4, syllable_count: 11, stress_contrast: 0.12, npvi: 14 },
+            pitch_track: [],
+            syllable_onsets: Array.from({ length: 11 }, (_, idx) => 0.15 + idx * 0.2),
+            syllable_details: Array.from({ length: 11 }, (_, idx) => ({
+                index: idx,
+                p_center_time: 0.15 + idx * 0.2,
+                vowel_duration: 0.14,
+                prominence: 0.50,
+                is_stressed: false,
+                pitch_st: 0.0,
+            })),
+        };
+        const flatSvg = renderFlowMatrixTrainerSVG({
+            phraseId: 'prepared',
+            performer: 'recorded_take',
+            liveRecord: flatRecord,
+        });
+        expect(flatSvg).toContain('viewBox="0 0 960 412"');
+        // Readable full syllable labels instead of chopped pr- / OB / EED / IRST
+        expect(flatSvg).toContain('>PROB-</text>');
+        expect(flatSvg).toContain('>NEED</text>');
+        expect(flatSvg).toContain('>FIRST</text>');
+        expect(flatSvg).not.toContain('>pr-</text>');
+        // Thicker Ghost Trail with stress color tags and legend
+        expect(flatSvg).toContain('data-flow-trail-legend="true"');
+        expect(flatSvg).toContain('data-flow-trail-tone="weak"');
+        expect(flatSvg).toContain('data-flow-trail-tone="unreduced"');
+        expect(flatSvg).toContain('data-flow-stress-tag="flat"');
+        expect(flatSvg).toContain('data-flow-stress-tag="strong"');
+
+        // Active-speech end calculation avoids sweeping across trailing TTS silence
+        vi.stubGlobal('fetch', vi.fn(async () => ({
+            ok: true,
+            json: async () => ({
+                audio_base64: 'AAA',
+                mime_type: 'audio/wav',
+                analysis: {
+                    summary: { duration_seconds: 3.8 },
+                    syllable_details: [{ p_center_time: 1.95, vowel_duration: 0.15 }],
+                },
+            }),
+        })));
+        const tts = await lab.getReferenceTts('prepared');
+        expect(tts.durationSec).toBe(3.8);
+        expect(tts.speechEndSec).toBeCloseTo(2.18, 2);
         lab.destroy();
     });
 });

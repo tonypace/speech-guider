@@ -1035,7 +1035,6 @@ export function renderVocAlignTetherDiagnosticSVG({
         if (nPreW > 0 && !it.isGhost) {
             svg += `
               <rect x="${nx - nPreW}" y="${natTop + 5}" width="${nPreW}" height="${natH - 10}" rx="4" fill="url(#pl-hatch-pre)" stroke="#f59e0b" stroke-width="1.2" />
-              <text x="${nx - nPreW / 2}" y="${natTop + natH / 2 + 3}" text-anchor="middle" fill="#fde68a" font-size="9" font-family="monospace" font-weight="800">${escapeHtml(it.pre)}-</text>
             `;
         }
         svg += `
@@ -1184,80 +1183,115 @@ function computeFlowBallPosition(syls, clampedBeat) {
 
 export function buildFlowPerformerTrails(phrase, performer = 'bot_native', liveRecord = null) {
     const syls = phrase?.syllables || [];
+    let rawTrails;
+
     if (performer === 'recorded_take') {
         if (!liveRecord || !recordMatchesPhrase(liveRecord, phrase?.id, phrase?.title)) return [];
         const recordedItems = recordToSyllableItems(liveRecord, 4.0);
         if (recordedItems.length === 0) return [];
         const matched = alignSyllablesMonotonicDP(syls, recordedItems);
-        return syls.map((s, idx) => {
+        rawTrails = syls.map((s, idx) => {
             const stu = matched[idx];
             if (!stu) {
                 return {
                     perfBeat: s.beat,
                     perfDur: s.dur,
+                    beat: s.beat,
+                    dur: s.dur,
                     kind: 'missing',
                     label: s.text,
                     stress: 0.2,
                     pitchST: s.pitchST,
                     isGhost: s.isGhost,
                     isMissing: true,
+                    isProlonged: false,
                 };
             }
             return {
                 perfBeat: stu.beat,
                 perfDur: stu.dur,
+                beat: stu.beat,
+                dur: stu.dur,
                 kind: 'recorded',
                 label: s.text,
                 stress: Number(stu.stress ?? 0.5),
                 pitchST: stu.pitchST,
                 isGhost: s.isGhost,
                 isMissing: false,
+                isProlonged: false,
+            };
+        });
+    } else {
+        rawTrails = syls.map((s, idx) => {
+            if (performer === 'bot_dysfluent') {
+                const bloat = s.isGhost && idx >= 4 && idx <= 6;
+                const block = !s.isGhost && idx >= Math.floor(syls.length * 0.6);
+                const perfBeat = Number(Math.min(3.85, s.beat + (block ? 0.20 : 0)).toFixed(3));
+                const perfDur = Number((s.dur * (bloat ? 2.2 : 1.0)).toFixed(3));
+                return {
+                    perfBeat,
+                    perfDur,
+                    beat: perfBeat,
+                    dur: perfDur,
+                    kind: block ? 'hesitation_block' : (bloat ? 'prolongation' : 'fluent'),
+                    label: s.text,
+                    stress: bloat ? 0.72 : s.stress,
+                    pitchST: s.pitchST,
+                    isGhost: s.isGhost,
+                    isMissing: false,
+                    isProlonged: bloat,
+                };
+            }
+            if (performer === 'bot_choppy') {
+                const perfBeat = Number(Math.min(3.88, s.beat + (s.pre && s.pre.length >= 2 ? 0.14 : 0.04)).toFixed(3));
+                const perfDur = Number((s.dur * (s.isGhost ? 1.95 : 0.78)).toFixed(3));
+                return {
+                    perfBeat,
+                    perfDur,
+                    beat: perfBeat,
+                    dur: perfDur,
+                    kind: s.isGhost ? 'prolongation' : 'choppy',
+                    label: s.text,
+                    stress: 0.55,
+                    pitchST: Number((idx % 2 === 0 ? 0.3 : -0.3).toFixed(1)),
+                    isGhost: s.isGhost,
+                    isMissing: false,
+                    isProlonged: s.isGhost,
+                };
+            }
+            return {
+                perfBeat: s.beat,
+                perfDur: s.dur,
+                beat: s.beat,
+                dur: s.dur,
+                kind: 'fluent',
+                label: s.text,
+                stress: s.stress,
+                pitchST: s.pitchST,
+                isGhost: s.isGhost,
+                isMissing: false,
+                isProlonged: false,
             };
         });
     }
 
-    return syls.map((s, idx) => {
-        if (performer === 'bot_dysfluent') {
-            const bloat = s.isGhost && idx >= 4 && idx <= 6;
-            const block = !s.isGhost && idx >= Math.floor(syls.length * 0.6);
-            return {
-                perfBeat: Number(Math.min(3.85, s.beat + (block ? 0.20 : 0)).toFixed(3)),
-                perfDur: Number((s.dur * (bloat ? 2.2 : 1.0)).toFixed(3)),
-                kind: block ? 'hesitation_block' : (bloat ? 'prolongation' : 'fluent'),
-                label: s.text,
-                stress: bloat ? 0.72 : s.stress,
-                pitchST: s.pitchST,
-                isGhost: s.isGhost,
-                isMissing: false,
-            };
-        }
-        if (performer === 'bot_choppy') {
-            return {
-                perfBeat: Number(Math.min(3.88, s.beat + (s.pre && s.pre.length >= 2 ? 0.14 : 0.04)).toFixed(3)),
-                perfDur: Number((s.dur * (s.isGhost ? 1.95 : 0.78)).toFixed(3)),
-                kind: s.isGhost ? 'prolongation' : 'choppy',
-                label: s.text,
-                stress: 0.55,
-                pitchST: Number((idx % 2 === 0 ? 0.3 : -0.3).toFixed(1)),
-                isGhost: s.isGhost,
-                isMissing: false,
-            };
-        }
-        return {
-            perfBeat: s.beat,
-            perfDur: s.dur,
-            kind: 'fluent',
-            label: s.text,
-            stress: s.stress,
-            pitchST: s.pitchST,
-            isGhost: s.isGhost,
-            isMissing: false,
-        };
-    });
+    const { lrnSyls } = annotateStressMismatches(
+        syls,
+        rawTrails,
+        performer === 'recorded_take' ? (liveRecord?.summary || null) : null,
+    );
+    return lrnSyls;
 }
 
-function formatFlowBar2Label(performer, isAutoRecording = false, isAnalyzing = false, hasCapturedTake = false) {
+function formatFlowBar2Label(
+    performer,
+    isAutoRecording = false,
+    isAnalyzing = false,
+    hasCapturedTake = false,
+    countdownDots = 0,
+) {
     if (isAutoRecording) return 'BAR 2: LIVE RESPONSE (● RECORDING — SPEAK NOW)';
+    if (countdownDots > 0) return `BAR 2: GET READY… (${Math.max(1, 4 - countdownDots)})`;
     if (isAnalyzing) return 'BAR 2: LIVE RESPONSE (ANALYZING CAPTURE…)';
     if (performer === 'recorded_take' && hasCapturedTake) return 'BAR 2: LIVE RESPONSE (✓ TAKE CAPTURED)';
     const labels = {
@@ -1277,6 +1311,7 @@ export function updateFlowMatrixFrame(stageEl, {
     isAutoRecording = false,
     isAnalyzing = false,
     hasCapturedTake = false,
+    countdownDots = 0,
 } = {}) {
     const svg = stageEl?.querySelector?.('[data-prosody-flow-svg="true"]');
     if (!svg) return false;
@@ -1287,6 +1322,7 @@ export function updateFlowMatrixFrame(stageEl, {
     const rightX = 932;
     const width = rightX - leftX;
     const beatToX = (b) => leftX + (Math.max(0, Math.min(4.0, b)) / 4.0) * width;
+    const inCountdown = countdownDots > 0;
 
     const bar1Box = svg.querySelector('[data-flow-bar1-box]');
     const bar1Fill = svg.querySelector('[data-flow-bar1-fill]');
@@ -1303,23 +1339,57 @@ export function updateFlowMatrixFrame(stageEl, {
         bar1Label.setAttribute('fill', !isResponseBar ? '#7dd3fc' : '#94a3b8');
         bar1Label.textContent = `BAR 1: NATIVE MODEL CALL ${!isResponseBar && clampedBeat >= 3.35 ? '· 🌬️ INHALE PICKUP!' : `(Beat ${(clampedBeat + 1).toFixed(1)})`}`;
     }
-    const bar2Stroke = isAutoRecording ? '#ef4444' : (isAnalyzing ? '#f59e0b' : ((isResponseBar || hasCapturedTake) ? '#10b981' : '#475569'));
+    const bar2Stroke = isAutoRecording
+        ? '#ef4444'
+        : ((inCountdown || isAnalyzing) ? '#fbbf24' : ((isResponseBar || hasCapturedTake) ? '#10b981' : '#475569'));
     if (bar2Box) {
         bar2Box.setAttribute('stroke', bar2Stroke);
-        bar2Box.setAttribute('stroke-width', (isResponseBar || isAnalyzing || hasCapturedTake) ? '1.8' : '1');
+        bar2Box.setAttribute('stroke-width', (isResponseBar || inCountdown || isAnalyzing || hasCapturedTake) ? '1.8' : '1');
     }
     if (bar2Fill) {
-        bar2Fill.setAttribute('width', String(isResponseBar ? (476 * clampedBeat) / 4.0 : 0));
-        bar2Fill.setAttribute('fill', isAutoRecording ? 'rgba(239, 68, 68, 0.28)' : (isAnalyzing ? 'rgba(245, 158, 11, 0.22)' : 'rgba(16, 185, 129, 0.25)'));
+        bar2Fill.setAttribute('width', String((isResponseBar && !inCountdown) ? (476 * clampedBeat) / 4.0 : 0));
+        bar2Fill.setAttribute(
+            'fill',
+            isAutoRecording
+                ? 'rgba(239, 68, 68, 0.28)'
+                : ((inCountdown || isAnalyzing) ? 'rgba(245, 158, 11, 0.22)' : 'rgba(16, 185, 129, 0.25)'),
+        );
     }
     if (bar2Label) {
-        bar2Label.setAttribute('fill', isAutoRecording ? '#fca5a5' : (isAnalyzing ? '#fcd34d' : ((isResponseBar || hasCapturedTake) ? '#6ee7b7' : '#94a3b8')));
-        bar2Label.textContent = formatFlowBar2Label(performer, isAutoRecording, isAnalyzing, hasCapturedTake);
+        bar2Label.setAttribute(
+            'fill',
+            isAutoRecording
+                ? '#fca5a5'
+                : ((inCountdown || isAnalyzing) ? '#fcd34d' : ((isResponseBar || hasCapturedTake) ? '#6ee7b7' : '#94a3b8')),
+        );
+        bar2Label.textContent = formatFlowBar2Label(performer, isAutoRecording, isAnalyzing, hasCapturedTake, countdownDots);
     }
 
     const laneBox = svg.querySelector('[data-flow-lane-box]');
     if (laneBox) {
-        laneBox.setAttribute('stroke', isAutoRecording ? '#ef4444' : (isAnalyzing ? '#f59e0b' : ((isResponseBar || hasCapturedTake) ? '#10b981' : 'rgba(148, 163, 184, 0.25)')));
+        laneBox.setAttribute(
+            'stroke',
+            isAutoRecording
+                ? '#ef4444'
+                : ((inCountdown || isAnalyzing) ? '#fbbf24' : ((isResponseBar || hasCapturedTake) ? '#10b981' : 'rgba(148, 163, 184, 0.25)')),
+        );
+    }
+
+    const countdownGroup = svg.querySelector('[data-flow-countdown]');
+    if (countdownGroup) {
+        countdownGroup.style.opacity = inCountdown ? '1' : '0';
+        for (let d = 1; d <= 3; d += 1) {
+            const dotEl = countdownGroup.querySelector(`[data-flow-countdown-dot="${d}"]`);
+            if (dotEl) {
+                const lit = d <= countdownDots;
+                dotEl.setAttribute('fill', lit ? '#fbbf24' : '#334155');
+                dotEl.setAttribute('stroke', lit ? '#fef3c7' : '#475569');
+            }
+        }
+        const numEl = countdownGroup.querySelector('[data-flow-countdown-num]');
+        if (numEl && inCountdown) {
+            numEl.textContent = String(Math.max(1, 4 - countdownDots));
+        }
     }
 
     const arcEl = svg.querySelector('[data-flow-arc]');
@@ -1328,7 +1398,7 @@ export function updateFlowMatrixFrame(stageEl, {
     }
 
     phrase.feet.forEach((f, idx) => {
-        const active = clampedBeat >= f.startBeat && clampedBeat < f.endBeat;
+        const active = !inCountdown && clampedBeat >= f.startBeat && clampedBeat < f.endBeat;
         const rect = svg.querySelector(`[data-flow-foot-rect="${idx}"]`);
         const text = svg.querySelector(`[data-flow-foot-text="${idx}"]`);
         if (rect) {
@@ -1339,13 +1409,14 @@ export function updateFlowMatrixFrame(stageEl, {
     });
 
     syls.forEach((s, idx) => {
-        const isActive = clampedBeat >= s.beat - 0.03 && clampedBeat <= s.beat + s.dur;
-        const wipePct = Math.max(0, Math.min(1, (clampedBeat - s.beat) / Math.max(0.05, s.dur)));
+        const isActive = !inCountdown && clampedBeat >= s.beat - 0.03 && clampedBeat <= s.beat + s.dur;
+        const isReadyCue = inCountdown && idx === 0;
+        const wipePct = inCountdown ? 0 : Math.max(0, Math.min(1, (clampedBeat - s.beat) / Math.max(0.05, s.dur)));
         const rect = svg.querySelector(`[data-flow-syl-rect="${idx}"]`);
         const wipe = svg.querySelector(`[data-flow-syl-wipe="${idx}"]`);
         if (rect) {
-            rect.setAttribute('stroke', isActive ? '#34d399' : (s.isGhost ? '#64748b' : '#38bdf8'));
-            rect.setAttribute('stroke-width', s.isGhost ? '1.5' : (isActive ? '2.4' : '1.7'));
+            rect.setAttribute('stroke', isReadyCue ? '#fbbf24' : (isActive ? '#34d399' : (s.isGhost ? '#64748b' : '#38bdf8')));
+            rect.setAttribute('stroke-width', isReadyCue ? '2.6' : (s.isGhost ? '1.5' : (isActive ? '2.4' : '1.7')));
         }
         if (wipe) {
             const fullW = Number(wipe.dataset.fullWidth || 0);
@@ -1354,19 +1425,19 @@ export function updateFlowMatrixFrame(stageEl, {
         }
     });
 
-    const playX = beatToX(clampedBeat);
-    const ballY = computeFlowBallPosition(syls, clampedBeat);
+    const playX = beatToX(inCountdown ? (syls[0]?.beat ?? 0.16) : clampedBeat);
+    const ballY = computeFlowBallPosition(syls, inCountdown ? (syls[0]?.beat ?? 0.16) : clampedBeat);
     const playhead = svg.querySelector('[data-flow-playhead]');
     const ball = svg.querySelector('[data-flow-ball]');
     if (playhead) {
         playhead.setAttribute('x1', String(playX));
         playhead.setAttribute('x2', String(playX));
-        playhead.setAttribute('stroke', isAutoRecording ? '#f87171' : (isResponseBar ? '#34d399' : '#38bdf8'));
+        playhead.setAttribute('stroke', isAutoRecording ? '#f87171' : (inCountdown ? '#fbbf24' : (isResponseBar ? '#34d399' : '#38bdf8')));
     }
     if (ball) {
         ball.setAttribute('cx', String(playX));
         ball.setAttribute('cy', String(ballY));
-        ball.setAttribute('fill', isAutoRecording ? '#ef4444' : (isResponseBar ? '#10b981' : '#38bdf8'));
+        ball.setAttribute('fill', isAutoRecording ? '#ef4444' : (inCountdown ? '#fbbf24' : (isResponseBar ? '#10b981' : '#38bdf8')));
     }
     return true;
 }
@@ -1382,10 +1453,13 @@ export function renderFlowMatrixTrainerSVG({
     liveRecord = null,
     isAutoRecording = false,
     isAnalyzing = false,
+    countdownDots = 0,
 } = {}) {
     const phrase = getPhraseById(phraseId);
     const syls = phrase.syllables;
-    const clampedBeat = ((Number(beat) % 4.0) + 4.0) % 4.0;
+    const inCountdown = countdownDots > 0;
+    const rawBeat = inCountdown ? (syls[0]?.beat ?? 0.16) : beat;
+    const clampedBeat = ((Number(rawBeat) % 4.0) + 4.0) % 4.0;
     const leftX = 48;
     const rightX = 932;
     const width = rightX - leftX;
@@ -1394,12 +1468,18 @@ export function renderFlowMatrixTrainerSVG({
     const perfTrails = buildFlowPerformerTrails(phrase, performer, liveRecord);
     const hasCapturedTake = performer === 'recorded_take' && perfTrails.length > 0;
 
-    const bar2Stroke = isAutoRecording ? '#ef4444' : (isAnalyzing ? '#f59e0b' : ((isResponseBar || hasCapturedTake) ? '#10b981' : '#475569'));
-    const bar2FillColor = isAutoRecording ? 'rgba(239, 68, 68, 0.28)' : (isAnalyzing ? 'rgba(245, 158, 11, 0.22)' : 'rgba(16, 185, 129, 0.25)');
-    const bar2TextColor = isAutoRecording ? '#fca5a5' : (isAnalyzing ? '#fcd34d' : ((isResponseBar || hasCapturedTake) ? '#6ee7b7' : '#94a3b8'));
+    const bar2Stroke = isAutoRecording
+        ? '#ef4444'
+        : ((inCountdown || isAnalyzing) ? '#fbbf24' : ((isResponseBar || hasCapturedTake) ? '#10b981' : '#475569'));
+    const bar2FillColor = isAutoRecording
+        ? 'rgba(239, 68, 68, 0.28)'
+        : ((inCountdown || isAnalyzing) ? 'rgba(245, 158, 11, 0.22)' : 'rgba(16, 185, 129, 0.25)');
+    const bar2TextColor = isAutoRecording
+        ? '#fca5a5'
+        : ((inCountdown || isAnalyzing) ? '#fcd34d' : ((isResponseBar || hasCapturedTake) ? '#6ee7b7' : '#94a3b8'));
 
     let svg = `
-    <svg data-prosody-flow-svg="true" data-performer="${escapeHtml(performer)}" viewBox="0 0 960 356" class="w-full h-auto rounded-lg bg-slate-950 shadow-inner">
+    <svg data-prosody-flow-svg="true" data-performer="${escapeHtml(performer)}" viewBox="0 0 960 412" class="w-full h-auto rounded-lg bg-slate-950 shadow-inner">
       <defs>
         <pattern id="fm-amber-hatch" width="8" height="8" patternTransform="rotate(-45 0 0)" patternUnits="userSpaceOnUse">
           <rect width="8" height="8" fill="rgba(245, 158, 11, 0.18)" />
@@ -1426,10 +1506,10 @@ export function renderFlowMatrixTrainerSVG({
         BAR 1: NATIVE MODEL CALL ${!isResponseBar && clampedBeat >= 3.35 ? '· 🌬️ INHALE PICKUP!' : `(Beat ${(clampedBeat + 1).toFixed(1)})`}
       </text>
 
-      <rect data-flow-bar2-box="true" x="468" y="6" width="476" height="22" rx="5" fill="rgba(15, 23, 42, 0.92)" stroke="${bar2Stroke}" stroke-width="${(isResponseBar || isAnalyzing || hasCapturedTake) ? 1.8 : 1}" />
-      <rect data-flow-bar2-fill="true" x="468" y="6" width="${isResponseBar ? (476 * clampedBeat) / 4.0 : 0}" height="22" rx="5" fill="${bar2FillColor}" />
+      <rect data-flow-bar2-box="true" x="468" y="6" width="476" height="22" rx="5" fill="rgba(15, 23, 42, 0.92)" stroke="${bar2Stroke}" stroke-width="${(isResponseBar || inCountdown || isAnalyzing || hasCapturedTake) ? 1.8 : 1}" />
+      <rect data-flow-bar2-fill="true" x="468" y="6" width="${(isResponseBar && !inCountdown) ? (476 * clampedBeat) / 4.0 : 0}" height="22" rx="5" fill="${bar2FillColor}" />
       <text data-flow-bar2-label="true" x="478" y="21" fill="${bar2TextColor}" font-size="10" font-weight="800" font-family="monospace">
-        ${escapeHtml(formatFlowBar2Label(performer, isAutoRecording, isAnalyzing, hasCapturedTake))}
+        ${escapeHtml(formatFlowBar2Label(performer, isAutoRecording, isAnalyzing, hasCapturedTake, countdownDots))}
       </text>
     `;
 
@@ -1438,7 +1518,7 @@ export function renderFlowMatrixTrainerSVG({
         const fx1 = beatToX(f.startBeat);
         const fx2 = beatToX(f.endBeat);
         const fw = Math.max(24, fx2 - fx1 - 3);
-        const active = clampedBeat >= f.startBeat && clampedBeat < f.endBeat;
+        const active = !inCountdown && clampedBeat >= f.startBeat && clampedBeat < f.endBeat;
         svg += `
           <rect data-flow-foot-rect="${idx}" x="${fx1 + 1.5}" y="32" width="${fw}" height="17" rx="4" fill="${active ? 'rgba(99, 102, 241, 0.26)' : 'rgba(30, 41, 59, 0.75)'}" stroke="${active ? '#38bdf8' : 'rgba(148, 163, 184, 0.25)'}" />
           <text data-flow-foot-text="${idx}" x="${fx1 + fw / 2}" y="44" text-anchor="middle" fill="${active ? '#f8fafc' : '#94a3b8'}" font-size="9" font-family="monospace" font-weight="700">${escapeHtml(f.label)}</text>
@@ -1452,16 +1532,16 @@ export function renderFlowMatrixTrainerSVG({
         const slotW = width / 16;
         const isMain = slot % 4 === 0;
         const beatNum = Math.floor(slot / 4) + 1;
-        const isCur = clampedBeat >= slotBeat && clampedBeat < slotBeat + 0.25;
-        svg += `<rect x="${x}" y="53" width="${slotW - 2}" height="256" rx="3" fill="${isCur ? 'rgba(56, 189, 248, 0.08)' : slot % 2 === 0 ? 'rgba(30, 41, 59, 0.28)' : 'rgba(15, 23, 42, 0.28)'}" />`;
+        const isCur = !inCountdown && clampedBeat >= slotBeat && clampedBeat < slotBeat + 0.25;
+        svg += `<rect x="${x}" y="53" width="${slotW - 2}" height="313" rx="3" fill="${isCur ? 'rgba(56, 189, 248, 0.08)' : slot % 2 === 0 ? 'rgba(30, 41, 59, 0.28)' : 'rgba(15, 23, 42, 0.28)'}" />`;
         if (isMain) {
             svg += `
-              <line x1="${x}" y1="53" x2="${x}" y2="309" stroke="#818cf8" stroke-width="1.8" stroke-dasharray="5 3" />
+              <line x1="${x}" y1="53" x2="${x}" y2="366" stroke="#818cf8" stroke-width="1.8" stroke-dasharray="5 3" />
               <rect x="${x - 34}" y="55" width="68" height="16" rx="4" fill="rgba(30, 27, 75, 0.92)" stroke="#818cf8" />
               <text x="${x}" y="66" text-anchor="middle" fill="#e0e7ff" font-size="9.5" font-weight="800" font-family="monospace">BEAT ${beatNum}</text>
             `;
         }
-        svg += `<text x="${x + (isMain ? 0 : slotW * 0.15)}" y="324" text-anchor="middle" fill="${isMain ? '#a5b4fc' : '#64748b'}" font-size="${isMain ? 11 : 9.5}" font-family="monospace" font-weight="700">${subLabels[slot]}</text>`;
+        svg += `<text x="${x + (isMain ? 0 : slotW * 0.15)}" y="386" text-anchor="middle" fill="${isMain ? '#a5b4fc' : '#64748b'}" font-size="${isMain ? 11 : 9.5}" font-family="monospace" font-weight="700">${subLabels[slot]}</text>`;
     }
 
     // Thought-Group Pause Gate (||)
@@ -1471,10 +1551,27 @@ export function renderFlowMatrixTrainerSVG({
         const gw = Math.max(18, gx2 - gx1);
         const gMid = 0.5 * (gx1 + gx2);
         svg += `
-          <rect x="${gx1}" y="74" width="${gw}" height="184" rx="5" fill="url(#fm-pause-gate)" stroke="#c084fc" stroke-dasharray="4 3" />
+          <rect x="${gx1}" y="74" width="${gw}" height="180" rx="5" fill="url(#fm-pause-gate)" stroke="#c084fc" stroke-dasharray="4 3" />
           <text x="${gMid}" y="88" text-anchor="middle" fill="#e9d5ff" font-size="8.5" font-family="monospace" font-weight="800">|| PAUSE GATE</text>
         `;
     }
+
+    // Karaoke 3-Dot Count-In Overlay anchored above the first expected spoken syllable
+    const firstSyl = syls[0] || { text: 'GO', beat: 0.16 };
+    const firstSylLabel = String(firstSyl.text || 'GO').slice(0, 8);
+    const cdX = Math.max(54, Math.min(680, beatToX(firstSyl.beat) - 10));
+    const cdY = 78;
+    const remCount = Math.max(1, 4 - countdownDots);
+    svg += `
+      <g data-flow-countdown="true" style="opacity: ${inCountdown ? 1 : 0}; pointer-events: none;">
+        <rect x="${cdX}" y="${cdY}" width="224" height="30" rx="15" fill="rgba(15, 23, 42, 0.96)" stroke="#fbbf24" stroke-width="1.8" />
+        <text x="${cdX + 14}" y="${cdY + 19}" fill="#fde68a" font-size="10" font-family="monospace" font-weight="800">SPEAK &quot;${escapeHtml(firstSylLabel)}&quot;</text>
+        <circle data-flow-countdown-dot="1" cx="${cdX + 140}" cy="${cdY + 15}" r="6" fill="${countdownDots >= 1 ? '#fbbf24' : '#334155'}" stroke="${countdownDots >= 1 ? '#fef3c7' : '#475569'}" stroke-width="1.4" />
+        <circle data-flow-countdown-dot="2" cx="${cdX + 160}" cy="${cdY + 15}" r="6" fill="${countdownDots >= 2 ? '#fbbf24' : '#334155'}" stroke="${countdownDots >= 2 ? '#fef3c7' : '#475569'}" stroke-width="1.4" />
+        <circle data-flow-countdown-dot="3" cx="${cdX + 180}" cy="${cdY + 15}" r="6" fill="${countdownDots >= 3 ? '#fbbf24' : '#334155'}" stroke="${countdownDots >= 3 ? '#fef3c7' : '#475569'}" stroke-width="1.4" />
+        <text data-flow-countdown-num="true" x="${cdX + 203}" y="${cdY + 19}" text-anchor="middle" fill="#fef3c7" font-size="11.5" font-family="monospace" font-weight="900">${remCount}</text>
+      </g>
+    `;
 
     // Parabolic Bouncing Ball Arcs + Anacrusis Ramps
     let arcD = '';
@@ -1491,21 +1588,28 @@ export function renderFlowMatrixTrainerSVG({
     // Target Syllables (Anacrusis Ghost Beads + Stressed Capsules with Hatched Pre-Beat Consonant Runway & ♦ P-Center)
     syls.forEach((s, idx) => {
         const pCenterX = beatToX(s.beat);
-        const vowelW = Math.min(Math.max(32, (s.dur / 4.0) * width), Math.max(32, rightX - pCenterX));
+        const fullLabel = s.text || s.vowel || '';
+        const vowelW = s.isGhost
+            ? Math.min(Math.max(32, (s.dur / 4.0) * width), Math.max(32, rightX - pCenterX))
+            : Math.min(
+                Math.max(44, (s.dur / 4.0) * width, fullLabel.length * 9 + 16),
+                Math.max(44, rightX - pCenterX),
+            );
         const preW = !s.isGhost && s.pre && s.pre.length >= 2
             ? Math.max(20, (s.preDur / 4.0) * width, s.pre.length * 9 + 6)
             : 0;
-        const isActive = clampedBeat >= s.beat - 0.03 && clampedBeat <= s.beat + s.dur;
-        const wipePct = Math.max(0, Math.min(1, (clampedBeat - s.beat) / Math.max(0.05, s.dur)));
+        const isActive = !inCountdown && clampedBeat >= s.beat - 0.03 && clampedBeat <= s.beat + s.dur;
+        const isReadyCue = inCountdown && idx === 0;
+        const wipePct = inCountdown ? 0 : Math.max(0, Math.min(1, (clampedBeat - s.beat) / Math.max(0.05, s.dur)));
 
         if (s.isGhost) {
             const beadW = Math.min(Math.max(32, vowelW * 0.88), Math.max(32, rightX - pCenterX + 2));
             const beadH = 25;
             const beadY = 206 - s.rampProgress * 40;
             svg += `
-              <rect data-flow-syl-rect="${idx}" x="${pCenterX - 2}" y="${beadY}" width="${beadW}" height="${beadH}" rx="12" fill="rgba(30, 41, 59, 0.85)" stroke="${isActive ? '#34d399' : '#64748b'}" stroke-width="1.5" />
+              <rect data-flow-syl-rect="${idx}" x="${pCenterX - 2}" y="${beadY}" width="${beadW}" height="${beadH}" rx="12" fill="rgba(30, 41, 59, 0.85)" stroke="${isReadyCue ? '#fbbf24' : (isActive ? '#34d399' : '#64748b')}" stroke-width="${isReadyCue ? 2.6 : 1.5}" />
               <rect data-flow-syl-wipe="${idx}" data-full-width="${beadW.toFixed(2)}" x="${pCenterX - 2}" y="${beadY}" width="${beadW * wipePct}" height="${beadH}" rx="12" fill="${isResponseBar ? 'url(#fm-warm-wipe)' : 'url(#fm-call-wipe)'}" />
-              <text x="${pCenterX - 2 + beadW / 2}" y="${beadY + 16}" text-anchor="middle" fill="#e2e8f0" font-size="11" font-weight="700">${escapeHtml(s.text)}</text>
+              <text x="${pCenterX - 2 + beadW / 2}" y="${beadY + 16}" text-anchor="middle" fill="#e2e8f0" font-size="11" font-weight="700">${escapeHtml(fullLabel)}</text>
             `;
         } else {
             const capY = 118;
@@ -1513,23 +1617,25 @@ export function renderFlowMatrixTrainerSVG({
             if (preW > 0) {
                 svg += `
                   <rect x="${pCenterX - preW}" y="${capY + 6}" width="${preW}" height="${capH - 12}" rx="5" fill="url(#fm-amber-hatch)" stroke="#f59e0b" stroke-width="1.4" stroke-dasharray="3 2" />
-                  <text x="${pCenterX - preW / 2}" y="${capY + 28}" text-anchor="middle" fill="#fde68a" font-size="11" font-family="monospace" font-weight="800">${escapeHtml(s.pre)}-</text>
                 `;
             }
             svg += `
-              <rect data-flow-syl-rect="${idx}" x="${pCenterX}" y="${capY}" width="${vowelW}" height="${capH}" rx="9" fill="rgba(15, 23, 42, 0.92)" stroke="${isActive ? '#34d399' : '#38bdf8'}" stroke-width="${isActive ? 2.4 : 1.7}" />
+              <rect data-flow-syl-rect="${idx}" x="${pCenterX}" y="${capY}" width="${vowelW}" height="${capH}" rx="9" fill="rgba(15, 23, 42, 0.92)" stroke="${isReadyCue ? '#fbbf24' : (isActive ? '#34d399' : '#38bdf8')}" stroke-width="${isReadyCue ? 2.6 : (isActive ? 2.4 : 1.7)}" />
               <rect data-flow-syl-wipe="${idx}" data-full-width="${vowelW.toFixed(2)}" x="${pCenterX}" y="${capY}" width="${vowelW * wipePct}" height="${capH}" rx="9" fill="${isResponseBar ? 'url(#fm-warm-wipe)' : 'url(#fm-call-wipe)'}" />
               <polygon points="${pCenterX},${capY + capH / 2 - 6} ${pCenterX + 6},${capY + capH / 2} ${pCenterX},${capY + capH / 2 + 6} ${pCenterX - 6},${capY + capH / 2}" fill="#fbbf24" />
-              <text x="${pCenterX + vowelW / 2}" y="${capY + 29}" text-anchor="middle" fill="#f8fafc" font-size="14" font-weight="900">${escapeHtml(s.vowel)}</text>
+              <text x="${pCenterX + vowelW / 2}" y="${capY + 29}" text-anchor="middle" fill="#f8fafc" font-size="13" font-weight="900">${escapeHtml(fullLabel)}</text>
               <text x="${pCenterX}" y="${capY + capH + 13}" text-anchor="middle" fill="#a5b4fc" font-size="9.5" font-family="monospace" font-weight="700">♦ P-Center</text>
             `;
         }
     });
 
-    // Bar 2 Live Performer Ghost Trail Lane
-    const laneY = 262;
-    const laneH = 42;
-    const laneStroke = isAutoRecording ? '#ef4444' : (isAnalyzing ? '#f59e0b' : ((isResponseBar || hasCapturedTake) ? '#10b981' : 'rgba(148, 163, 184, 0.25)'));
+    // Bar 2 Live Performer Ghost Trail Lane (taller + stress-color-highlighted)
+    const laneY = 258;
+    const laneH = 104;
+    const baseY = 342;
+    const laneStroke = isAutoRecording
+        ? '#ef4444'
+        : ((inCountdown || isAnalyzing) ? '#fbbf24' : ((isResponseBar || hasCapturedTake) ? '#10b981' : 'rgba(148, 163, 184, 0.25)'));
     const matchedCount = perfTrails.filter((t) => !t.isMissing).length;
     const laneTitle = hasCapturedTake
         ? `BAR 2 GHOST TRAIL · ✓ YOUR CAPTURED TAKE (${matchedCount}/${syls.length} syllables)`
@@ -1537,48 +1643,98 @@ export function renderFlowMatrixTrainerSVG({
     const laneTitleColor = hasCapturedTake ? '#6ee7b7' : '#cbd5e1';
     svg += `
       <rect data-flow-lane-box="true" x="${leftX - 8}" y="${laneY}" width="${width + 16}" height="${laneH}" rx="7" fill="rgba(15, 23, 42, 0.94)" stroke="${laneStroke}" />
-      <text x="${leftX}" y="${laneY + 13}" fill="${laneTitleColor}" font-size="9" font-family="monospace" font-weight="800">
+      <text x="${leftX}" y="${laneY + 15}" fill="${laneTitleColor}" font-size="9.5" font-family="monospace" font-weight="800">
         ${escapeHtml(laneTitle)}
       </text>
     `;
 
+    if (perfTrails.length > 0) {
+        svg += `
+          <g data-flow-trail-legend="true" font-size="9" font-family="monospace" font-weight="700">
+            <rect x="${rightX - 246}" y="${laneY + 6}" width="8" height="8" rx="2" fill="rgba(14, 165, 233, 0.44)" stroke="#38bdf8" stroke-width="1.2" />
+            <text x="${rightX - 234}" y="${laneY + 13.5}" fill="#7dd3fc">Strong</text>
+            <rect x="${rightX - 186}" y="${laneY + 6}" width="8" height="8" rx="2" fill="rgba(51, 65, 85, 0.80)" stroke="#64748b" stroke-width="1.2" />
+            <text x="${rightX - 174}" y="${laneY + 13.5}" fill="#cbd5e1">Reduced</text>
+            <rect x="${rightX - 118}" y="${laneY + 6}" width="8" height="8" rx="2" fill="rgba(245, 158, 11, 0.36)" stroke="#f59e0b" stroke-width="1.2" />
+            <text x="${rightX - 106}" y="${laneY + 13.5}" fill="#fcd34d">Off-target</text>
+          </g>
+        `;
+    }
+
     if (perfTrails.length === 0) {
         syls.forEach((s) => {
             const tx = beatToX(s.beat);
-            const tw = Math.min(Math.max(22, (s.dur / 4.0) * width), Math.max(22, rightX - tx));
-            svg += `<rect x="${tx}" y="${laneY + 18}" width="${tw}" height="18" rx="4" fill="none" stroke="rgba(148, 163, 184, 0.25)" stroke-dasharray="3 2" />`;
+            const targetH = s.isGhost ? 22 : 42;
+            const targetY = baseY - targetH;
+            const tw = Math.min(Math.max(24, (s.dur / 4.0) * width), Math.max(24, rightX - tx));
+            svg += `<rect x="${tx}" y="${targetY}" width="${tw}" height="${targetH}" rx="${s.isGhost ? 10 : 6}" fill="none" stroke="rgba(148, 163, 184, 0.24)" stroke-dasharray="3 2" />`;
         });
         const laneEmptyText = isAnalyzing
             ? 'Analyzing your Bar 2 capture…'
             : 'Click Listen & Speak (2-Bar) to auto-record in Bar 2 — or hold Record';
         const laneEmptyColor = isAnalyzing ? '#fcd34d' : '#94a3b8';
         svg += `
-          <text x="${leftX + width / 2}" y="${laneY + 31}" text-anchor="middle" fill="${laneEmptyColor}" font-size="10" font-weight="600">
+          <text x="${leftX + width / 2}" y="${laneY + 58}" text-anchor="middle" fill="${laneEmptyColor}" font-size="10.5" font-weight="600">
             ${escapeHtml(laneEmptyText)}
           </text>
         `;
     } else {
         let minTrailX = leftX;
-        const by = laneY + 18;
         perfTrails.forEach((t, idx) => {
             const s = syls[idx];
             const tx = beatToX(s.beat);
-            const tw = Math.min(Math.max(22, (s.dur / 4.0) * width), Math.max(22, rightX - tx));
-            svg += `<rect x="${tx}" y="${by}" width="${tw}" height="18" rx="4" fill="none" stroke="rgba(148, 163, 184, 0.35)" stroke-dasharray="3 2" />`;
+            const targetH = s.isGhost ? 22 : 42;
+            const targetY = baseY - targetH;
+            const tw = Math.min(Math.max(24, (s.dur / 4.0) * width), Math.max(24, rightX - tx));
+            svg += `<rect x="${tx}" y="${targetY}" width="${tw}" height="${targetH}" rx="${s.isGhost ? 10 : 6}" fill="none" stroke="rgba(148, 163, 184, 0.28)" stroke-dasharray="3 2" />`;
             if (t.isMissing) return;
+
             const remaining = Math.max(0, perfTrails.length - 1 - idx);
-            const maxPx = Math.max(leftX, rightX - 16 - remaining * 16);
+            const maxPx = Math.max(leftX, rightX - 24 - remaining * 26);
             const px = Math.min(maxPx, Math.max(beatToX(t.perfBeat), minTrailX));
-            const maxPw = Math.max(12, rightX - px - remaining * 3);
-            const pw = Math.min(maxPw, Math.max(12, (t.perfDur / 4.0) * width));
+            const maxPw = Math.max(22, rightX - px - remaining * 3);
+            const pw = Math.min(maxPw, Math.max(24, (t.perfDur / 4.0) * width));
             minTrailX = px + pw + 3;
-            const stroke = t.kind === 'fluent' ? '#10b981' : (t.kind === 'prolongation' || t.kind === 'hesitation_block' ? '#f59e0b' : '#38bdf8');
-            const trailH = Math.round(8 + Math.max(0, Math.min(1, Number(t.stress ?? 0.5))) * 10);
-            const trailY = by + (18 - trailH);
+
+            const stress = Math.max(0.08, Math.min(1.0, Number(t.stress ?? 0.5)));
+            const trailH = Math.round(20 + stress * 30);
+            const trailY = baseY - trailH;
+            const trailRx = stress < 0.42 ? 11 : 7;
+
+            let tone = 'mid';
+            let trailFill = 'rgba(16, 185, 129, 0.30)';
+            let trailStroke = '#34d399';
+            let trailDash = '';
+            if (t.isWeakStress) {
+                tone = 'weak';
+                trailFill = 'rgba(30, 41, 59, 0.50)';
+                trailStroke = '#f59e0b';
+                trailDash = 'stroke-dasharray="4 2"';
+            } else if (t.isUnreduced) {
+                tone = 'unreduced';
+                trailFill = 'rgba(245, 158, 11, 0.36)';
+                trailStroke = '#fbbf24';
+            } else if (!t.isGhost && stress >= 0.52) {
+                tone = 'strong';
+                trailFill = 'rgba(14, 165, 233, 0.44)';
+                trailStroke = '#38bdf8';
+            } else if (t.isGhost && stress < 0.44) {
+                tone = 'reduced';
+                trailFill = 'rgba(51, 65, 85, 0.80)';
+                trailStroke = '#10b981';
+            }
+
+            const capsuleLabel = stress >= 0.55 ? String(t.label || '').toUpperCase() : String(t.label || '').toLowerCase();
+            const fontSize = stress < 0.44 ? 10 : 11;
             svg += `
-              <rect x="${px}" y="${trailY}" width="${pw}" height="${trailH}" rx="4" fill="rgba(16, 185, 129, 0.26)" stroke="${stroke}" stroke-width="1.3" />
-              <text x="${px + pw / 2}" y="${by + 12.5}" text-anchor="middle" fill="#f8fafc" font-size="9" font-weight="700">${escapeHtml(t.label)}</text>
+              <rect data-flow-trail-tone="${tone}" data-flow-trail-height="${trailH}" data-flow-trail-stress="${stress.toFixed(2)}" x="${px}" y="${trailY}" width="${pw}" height="${trailH}" rx="${trailRx}" fill="${trailFill}" stroke="${trailStroke}" stroke-width="1.8" ${trailDash} />
+              <text x="${px + pw / 2}" y="${trailY + trailH / 2 + 3.5}" text-anchor="middle" fill="#f8fafc" font-size="${fontSize}" font-weight="800">${escapeHtml(capsuleLabel)}</text>
             `;
+            if (t.isWeakStress) {
+                svg += `<text data-flow-stress-tag="flat" x="${px + pw / 2}" y="${baseY + 13}" text-anchor="middle" fill="#fbbf24" font-size="8.5" font-family="monospace" font-weight="700">flat</text>`;
+            } else if (t.isUnreduced) {
+                svg += `<text data-flow-stress-tag="strong" x="${px + pw / 2}" y="${baseY + 13}" text-anchor="middle" fill="#fcd34d" font-size="8.5" font-family="monospace" font-weight="700">strong</text>`;
+            }
         });
     }
 
@@ -1586,8 +1742,8 @@ export function renderFlowMatrixTrainerSVG({
     const playX = beatToX(clampedBeat);
     const ballY = computeFlowBallPosition(syls, clampedBeat);
     svg += `
-      <line data-flow-playhead="true" x1="${playX}" y1="53" x2="${playX}" y2="309" stroke="${isAutoRecording ? '#f87171' : (isResponseBar ? '#34d399' : '#38bdf8')}" stroke-width="2" stroke-opacity="0.75" />
-      <circle data-flow-ball="true" cx="${playX}" cy="${ballY}" r="9" fill="${isAutoRecording ? '#ef4444' : (isResponseBar ? '#10b981' : '#38bdf8')}" stroke="#ffffff" stroke-width="2" />
+      <line data-flow-playhead="true" x1="${playX}" y1="53" x2="${playX}" y2="366" stroke="${isAutoRecording ? '#f87171' : (inCountdown ? '#fbbf24' : (isResponseBar ? '#34d399' : '#38bdf8'))}" stroke-width="2" stroke-opacity="0.75" />
+      <circle data-flow-ball="true" cx="${playX}" cy="${ballY}" r="9" fill="${isAutoRecording ? '#ef4444' : (inCountdown ? '#fbbf24' : (isResponseBar ? '#10b981' : '#38bdf8'))}" stroke="#ffffff" stroke-width="2" />
     </svg>`;
 
     return svg;
