@@ -518,11 +518,13 @@ def detect_syllables_and_pcenters(
         raw_proms.append(0.45 * int_score + 0.35 * dur_score + 0.20 * f0_score)
 
     prominences = _normalize_prominences(raw_proms)
-    stress_contrast = (
-        round(float(min(1.0, (max(raw_proms) - min(raw_proms)) / 0.36)), 3)
-        if len(raw_proms) >= 2
-        else None
-    )
+    if len(raw_proms) >= 4:
+        span_robust = float(np.percentile(raw_proms, 85) - np.percentile(raw_proms, 15))
+        stress_contrast: float | None = round(float(min(1.0, span_robust / 0.36)), 3)
+    elif len(raw_proms) >= 2:
+        stress_contrast = round(float(min(1.0, (max(raw_proms) - min(raw_proms)) / 0.36)), 3)
+    else:
+        stress_contrast = None
 
     details: list[dict[str, Any]] = []
     for idx in range(len(nuclei)):
@@ -654,6 +656,62 @@ def _compute_pitch_track(
     }
 
 
+def _compute_vowel_pitch_range_st(
+    pitch_track: list[dict[str, Any]],
+    syllable_details: list[dict[str, Any]],
+) -> float | None:
+    """Compute outlier-resistant semitone range from confident voiced vowel frames."""
+    vowel_windows = [
+        (
+            float(d.get("p_center_time", 0.0)) - 0.015,
+            float(d.get("p_center_time", 0.0)) + float(d.get("vowel_duration", 0.0)) + 0.015,
+        )
+        for d in syllable_details
+    ]
+    midis: list[float] = []
+    if vowel_windows:
+        for pt in pitch_track:
+            if not pt.get("voiced"):
+                continue
+            midi_val = pt.get("midi")
+            conf_val = float(pt.get("confidence", 0.0) or 0.0)
+            t_val = float(pt.get("time", -1.0))
+            if midi_val is None or conf_val < 0.55:
+                continue
+            if any(lo <= t_val <= hi for lo, hi in vowel_windows):
+                midis.append(float(midi_val))
+
+    if len(midis) < 2:
+        syl_midis = [
+            _hz_to_midi_value(float(d["f0_hz"]))
+            for d in syllable_details
+            if d.get("f0_hz") is not None and float(d["f0_hz"]) > 0.0
+        ]
+        if len(syl_midis) >= 2:
+            midis = syl_midis
+
+    if len(midis) < 2:
+        midis = [
+            float(pt["midi"])
+            for pt in pitch_track
+            if pt.get("voiced")
+            and pt.get("midi") is not None
+            and float(pt.get("confidence", 0.0) or 0.0) >= 0.55
+        ]
+
+    if not midis:
+        return None
+    if len(midis) == 1:
+        return 0.0
+
+    arr = np.asarray(midis, dtype=np.float64)
+    med = float(np.median(arr))
+    inliers = arr[np.abs(arr - med) <= 10.0]
+    if inliers.size < 2:
+        inliers = arr
+    return round(float(np.percentile(inliers, 90) - np.percentile(inliers, 10)), 2)
+
+
 def _decode_audio_source(
     audio_source: str | bytes | io.BytesIO, sample_rate: int
 ) -> tuple[np.ndarray, int]:
@@ -743,6 +801,9 @@ def _analyze_prosody_waveform(samples: np.ndarray, sample_rate: int) -> dict[str
     npvi = _compute_vocalic_npvi(syllable_data["vowel_durations"])
 
     duration_seconds = len(pitch_y) / pitch_sr if pitch_sr else 0.0
+    vowel_pitch_range_st = _compute_vowel_pitch_range_st(pitch["pitch_track"], syllable_details)
+    if vowel_pitch_range_st is None:
+        vowel_pitch_range_st = pitch["pitch_range_st"]
     summary = {
         "duration_seconds": float(duration_seconds),
         "syllable_count": int(syllable_count),
@@ -751,7 +812,7 @@ def _analyze_prosody_waveform(samples: np.ndarray, sample_rate: int) -> dict[str
         "mean_f0_hz": float(pitch["mean_f0_hz"]),
         "mean_midi": pitch["mean_midi"],
         "mean_note": pitch["mean_note"],
-        "pitch_range_st": pitch["pitch_range_st"],
+        "pitch_range_st": vowel_pitch_range_st,
         "stress_contrast": syllable_data["stress_contrast"],
         "speech_rate": speech_rate,
         "articulation_rate": articulation_rate,

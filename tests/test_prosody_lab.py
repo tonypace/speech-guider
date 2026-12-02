@@ -12,6 +12,7 @@ from scipy.signal import butter, sosfiltfilt
 
 from app.main import app
 from src.audio.prosody_lab import (
+    _compute_vowel_pitch_range_st,
     analyze_prosody_recording,
     build_prosody_phrase_from_text_and_analysis,
     detect_syllables_and_pcenters,
@@ -354,3 +355,41 @@ def test_expressive_stress_timed_recording_reports_strong_contrast(
     assert details[1]["is_stressed"] is True
     assert details[2]["is_stressed"] is False
     assert details[3]["is_stressed"] is True
+
+
+def test_vowel_pitch_range_rejects_creak_and_octave_jump_outliers() -> None:
+    syllable_details = [
+        {"p_center_time": 0.20, "vowel_duration": 0.14, "f0_hz": 165.0},
+        {"p_center_time": 0.55, "vowel_duration": 0.14, "f0_hz": 166.0},
+        {"p_center_time": 0.90, "vowel_duration": 0.14, "f0_hz": 164.0},
+    ]
+    pitch_track = [
+        # Outside vowel / low-confidence spikes & octave jump
+        {"time": 0.05, "midi": 76.0, "confidence": 0.35, "voiced": True},
+        {"time": 0.22, "midi": 52.0, "confidence": 0.85, "voiced": True},
+        {"time": 0.26, "midi": 52.2, "confidence": 0.88, "voiced": True},
+        {"time": 0.30, "midi": 36.0, "confidence": 0.90, "voiced": True},  # octave jump > 10 st
+        {"time": 0.58, "midi": 52.4, "confidence": 0.86, "voiced": True},
+        {"time": 0.62, "midi": 52.1, "confidence": 0.84, "voiced": True},
+        {"time": 0.78, "midi": 74.0, "confidence": 0.42, "voiced": True},  # unvoiced/creak edge
+        {"time": 0.92, "midi": 51.9, "confidence": 0.87, "voiced": True},
+        {"time": 0.96, "midi": 52.3, "confidence": 0.85, "voiced": True},
+    ]
+    pitch_range = _compute_vowel_pitch_range_st(pitch_track, syllable_details)
+    assert pitch_range is not None
+    assert pitch_range < 1.5
+
+
+def test_stress_contrast_ignores_single_clipped_outlier(
+    dummy_wav_factory: Callable[..., Path],
+) -> None:
+    sr = 22050
+    specs = [(0.18 + i * 0.24, 0.14, 150.0) for i in range(9)] + [(2.34, 0.06, 150.0)]
+    amps = [0.55] * 9 + [0.18]
+    waveform = _synthesize_test_utterance(sr, vowel_specs=specs, amplitudes=amps)
+    path = dummy_wav_factory("single_outlier.wav", sample_rate=sr, waveform=waveform)
+    result = analyze_prosody_recording(str(path))
+
+    assert result["summary"]["syllable_count"] == 10
+    assert result["summary"]["stress_contrast"] is not None
+    assert result["summary"]["stress_contrast"] < 0.25

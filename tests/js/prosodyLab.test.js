@@ -187,12 +187,15 @@ describe('Prosody Lab helpers', () => {
     });
 
     it('renders expressive learner stress with taller stressed capsules and Strong pill', () => {
-        // Phrase "prepared" has stressed indices: 1, 3, 7, 8, 10
+        // Phrase "prepared" beats & stressed indices: 1, 3, 7, 8, 10
         const stressedSet = new Set([1, 3, 7, 8, 10]);
-        const expSyllables = Array.from({ length: 11 }, (_, idx) => ({
+        const beats = [0.16, 0.38, 0.76, 0.94, 1.28, 1.48, 1.65, 1.86, 2.86, 3.24, 3.46];
+        const durs = [0.13, 0.34, 0.11, 0.30, 0.13, 0.12, 0.11, 0.48, 0.32, 0.14, 0.44];
+        const secPerBeat = 60 / 84;
+        const expSyllables = beats.map((beat, idx) => ({
             index: idx,
-            p_center_time: 0.2 + idx * 0.22,
-            vowel_duration: stressedSet.has(idx) ? 0.24 : 0.08,
+            p_center_time: 0.15 + (beat - 0.16) * secPerBeat,
+            vowel_duration: durs[idx] * secPerBeat,
             prominence: stressedSet.has(idx) ? 0.90 : 0.22,
             is_stressed: stressedSet.has(idx),
             pitch_st: stressedSet.has(idx) ? 3.5 : -1.5,
@@ -200,7 +203,7 @@ describe('Prosody Lab helpers', () => {
         const expRecord = {
             recording_id: 'exp-1',
             summary: {
-                duration_seconds: 2.8,
+                duration_seconds: 3.1,
                 syllable_count: 11,
                 stress_contrast: 0.85,
                 pitch_range_st: 7.4,
@@ -222,6 +225,56 @@ describe('Prosody Lab helpers', () => {
         const heights = Array.from(svg.matchAll(/data-learner-height="(\d+)"/g)).map((m) => Number(m[1]));
         expect(heights[1]).toBeGreaterThan(heights[0]);
         expect(heights[7]).toBeGreaterThan(heights[6]);
+    });
+
+    it('flags inverted/off-target stress, off-beat/clipped rhythm, and keeps pause tear in gutter without capsule overlap', () => {
+        // Reproduces poor student take: strong function words, flat content words, off-beat timing + mid-phrase pause
+        const invProms = [0.82, 0.68, 0.52, 0.62, 0.56, 0.50, 0.78, 0.35, 0.66, 0.58, 0.32];
+        const invDurs = [0.20, 0.14, 0.11, 0.12, 0.11, 0.10, 0.19, 0.07, 0.14, 0.13, 0.06];
+        const invTimes = [0.15, 0.38, 0.62, 0.88, 1.12, 1.48, 1.72, 1.95, 2.28, 2.75, 3.05];
+        const poorRecord = {
+            recording_id: 'poor-1',
+            summary: {
+                duration_seconds: 3.3,
+                syllable_count: 11,
+                stress_contrast: 0.72,
+                pitch_range_st: 1.8,
+                npvi: 53.0,
+            },
+            syllable_details: invProms.map((prom, idx) => ({
+                index: idx,
+                p_center_time: invTimes[idx],
+                vowel_duration: invDurs[idx],
+                prominence: prom,
+                is_stressed: prom >= 0.60,
+                pitch_st: 0.2,
+            })),
+        };
+        const svg = renderVocAlignTetherDiagnosticSVG({
+            phraseId: 'prepared',
+            profileKey: 'recorded_take',
+            studentRecord: poorRecord,
+        });
+        expect(svg).toContain('Stress: Off-target');
+        expect(svg).toContain('Melody: Monotone (1.8 st)');
+        expect(svg).toContain('Rhythm: Off-beat / Clipped (nPVI 53)');
+
+        // Capsules must never overlap horizontally
+        const boxes = Array.from(
+            svg.matchAll(/data-learner-stress="[^"]+"\s+data-learner-height="[^"]+"\s+x="([\d.]+)"\s+y="[\d.]+"\s+width="([\d.]+)"/g),
+        ).map((m) => ({ x: Number(m[1]), w: Number(m[2]) }));
+        expect(boxes).toHaveLength(11);
+        for (let i = 0; i < boxes.length - 1; i += 1) {
+            expect(boxes[i + 1].x).toBeGreaterThanOrEqual(boxes[i].x + boxes[i].w);
+        }
+
+        // Pause tear box stays inside gutter (above lrnTrackY=216)
+        const tearMatch = svg.match(/data-prosody-pause-tear="true"[^>]*y="([\d.]+)"[^>]*width="[\d.]+"\s+height="([\d.]+)"/);
+        if (tearMatch) {
+            const tearY = Number(tearMatch[1]);
+            const tearH = Number(tearMatch[2]);
+            expect(tearY + tearH).toBeLessThanOrEqual(216);
+        }
     });
 
     it('renders persisted history labels and metrics as text', () => {

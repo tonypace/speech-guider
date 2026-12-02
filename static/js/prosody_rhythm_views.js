@@ -836,19 +836,63 @@ export function renderVocAlignTetherDiagnosticSVG({
       </defs>
     `;
 
-    // Summary Contrast Pills (Stress, Melody, Rhythm)
+    // Summary Contrast Pills (Stress, Melody, Rhythm) — target-aware & timing-aware
     if (hasLearnerTake) {
+        const matchedItems = items.filter((it) => it.lrn && !it.lrn.isMissing);
+        const mismatchCount = matchedItems.filter((it) => it.lrn.isWeakStress || it.lrn.isUnreduced).length;
+        const mismatchRatio = matchedItems.length ? mismatchCount / matchedItems.length : 0;
+        const stressedGroup = matchedItems.filter((it) => !it.isGhost);
+        const ghostGroup = matchedItems.filter((it) => it.isGhost);
+        const meanStress = (arr) => arr.reduce((sum, it) => sum + Number(it.lrn.stress ?? 0.5), 0) / arr.length;
+        const targetGap = (stressedGroup.length && ghostGroup.length)
+            ? meanStress(stressedGroup) - meanStress(ghostGroup)
+            : null;
+        const timingIssueCount = matchedItems.filter(
+            (it) => !it.inBeatBin || it.lrn.isClipped || it.lrn.isProlonged || it.lrn.hasBlockBefore || it.lrn.crashedPause,
+        ).length;
+        const timingIssueRatio = matchedItems.length ? timingIssueCount / matchedItems.length : 0;
+
         const sc = prosodyMetrics.stressContrast;
-        const scLabel = sc === null ? '—' : (sc < 0.28 ? 'Flat' : (sc < 0.52 ? 'Moderate' : 'Strong'));
-        const scTone = sc === null ? 'mid' : (sc < 0.28 ? 'warn' : (sc < 0.52 ? 'mid' : 'good'));
+        let scLabel = '—';
+        let scTone = 'mid';
+        if (sc !== null || matchedItems.length >= 2) {
+            if (sc !== null && sc < 0.28) {
+                scLabel = 'Flat';
+                scTone = 'warn';
+            } else if ((targetGap !== null && targetGap <= 0.10) || mismatchRatio >= 0.35) {
+                scLabel = `Off-target (${mismatchCount}/${matchedItems.length})`;
+                scTone = 'warn';
+            } else if ((sc !== null && sc < 0.52) || mismatchRatio >= 0.18) {
+                scLabel = 'Moderate';
+                scTone = 'mid';
+            } else {
+                scLabel = 'Strong';
+                scTone = 'good';
+            }
+        }
 
         const pr = prosodyMetrics.pitchRangeST;
         const prLabel = pr === null ? '—' : (pr < 3.0 ? `Monotone (${pr.toFixed(1)} st)` : (pr < 6.0 ? `Moderate (${pr.toFixed(1)} st)` : `Expressive (${pr.toFixed(1)} st)`));
         const prTone = pr === null ? 'mid' : (pr < 3.0 ? 'warn' : (pr < 6.0 ? 'mid' : 'good'));
 
         const np = prosodyMetrics.npvi;
-        const npLabel = np === null ? '—' : (np < 28 ? `Monotimed (nPVI ${Math.round(np)})` : (np < 45 ? `Mixed (nPVI ${Math.round(np)})` : `Stress-timed (nPVI ${Math.round(np)})`));
-        const npTone = np === null ? 'mid' : (np < 28 ? 'warn' : (np < 45 ? 'mid' : 'good'));
+        let npLabel = '—';
+        let npTone = 'mid';
+        if (np !== null) {
+            if (np < 28) {
+                npLabel = `Monotimed (nPVI ${Math.round(np)})`;
+                npTone = 'warn';
+            } else if (timingIssueRatio >= 0.45) {
+                npLabel = `Off-beat / Clipped (nPVI ${Math.round(np)})`;
+                npTone = 'warn';
+            } else if (np < 45 || timingIssueRatio >= 0.25) {
+                npLabel = `Mixed (nPVI ${Math.round(np)})`;
+                npTone = 'mid';
+            } else {
+                npLabel = `Stress-timed (nPVI ${Math.round(np)})`;
+                npTone = 'good';
+            }
+        }
 
         svg += renderSummaryPill(16, 6, 260, 'Stress', scLabel, scTone);
         svg += renderSummaryPill(292, 6, 320, 'Melody', prLabel, prTone);
@@ -918,9 +962,25 @@ export function renderVocAlignTetherDiagnosticSVG({
         svg += `<path data-prosody-pitch-curve="reference" d="${refPitchPath}" fill="none" stroke="#38bdf8" stroke-width="2" stroke-opacity="0.82" stroke-linecap="round" stroke-linejoin="round" />`;
     }
 
-    // Syllables, Clean Direct Elastic Tethers, Stress-Scaled Capsules & Tear Zones
-    let minLearnerX = 28;
-    let prevLearnerRightX = 28;
+    // Pre-compute non-overlapping learner capsule positions
+    const learnerLayout = [];
+    let prevRightX = leftPad - 12;
+    items.forEach((it, idx) => {
+        if (!it.lrn) {
+            learnerLayout.push(null);
+            return;
+        }
+        const remainingSyls = Math.max(0, items.length - 1 - idx);
+        const maxRightThis = rightPad - remainingSyls * 22;
+        const minStart = idx === 0 ? leftPad - 8 : prevRightX + 3;
+        const desiredStart = Math.max(beatToX(it.displayBeat), minStart + (it.lrn.hasBlockBefore ? 28 : 0));
+        const lx = Math.max(minStart, Math.min(maxRightThis - 18, desiredStart));
+        const lw = Math.min(Math.max(18, (it.lrn.dur / maxBeat) * spanW), Math.max(18, maxRightThis - lx));
+        learnerLayout.push({ lx, lw, prevRight: prevRightX });
+        prevRightX = lx + lw;
+    });
+
+    // Syllables, Clean Direct Elastic Tethers, Stress-Scaled Capsules & Gutter-Bounded Tear Zones
     const learnerPitchFallback = [];
     const natBaseY = natTrackY + 84;
     const lrnBaseY = lrnTrackY + 108;
@@ -948,16 +1008,10 @@ export function renderVocAlignTetherDiagnosticSVG({
           <text x="${nx + nw / 2}" y="${natTop + natH / 2 + 4}" text-anchor="middle" fill="#f8fafc" font-size="${it.isGhost ? 10 : 11.5}" font-weight="800">${escapeHtml(it.text)}</text>
         `;
 
-        if (!it.lrn) return;
+        const layout = learnerLayout[idx];
+        if (!it.lrn || !layout) return;
 
-        const remainingSyls = Math.max(0, items.length - 1 - idx);
-        const maxAllowedX = Math.max(leftPad, rightPad - 24 - remainingSyls * 24);
-        const rawLx = beatToX(it.displayBeat);
-        const lx = Math.min(maxAllowedX, Math.max(rawLx, minLearnerX + (it.lrn.hasBlockBefore ? 40 : 0)));
-        const maxCapW = Math.max(18, rightPad - lx - remainingSyls * 4);
-        const lw = Math.min(maxCapW, Math.max(22, (it.lrn.dur / maxBeat) * spanW));
-        minLearnerX = lx + lw + 4;
-
+        const { lx, lw, prevRight } = layout;
         const lrnStress = it.lrn.isMissing ? 0.2 : Math.max(0.12, Math.min(1.0, Number(it.lrn.stress ?? 0.5)));
         const lrnH = Math.round(20 + lrnStress * 26);
         const lrnTop = lrnBaseY - lrnH;
@@ -968,13 +1022,16 @@ export function renderVocAlignTetherDiagnosticSVG({
         }
 
         if (it.lrn.hasBlockBefore) {
-            const tearStart = idx > 0 ? Math.min(lx - 24, prevLearnerRightX + 2) : Math.max(48, lx - 52);
-            const tearEnd = Math.max(tearStart + 30, lx - 3);
-            const tearMid = 0.5 * (tearStart + tearEnd);
+            const tearEnd = Math.max(leftPad + 16, lx - 2);
+            const tearStart = idx > 0 ? Math.max(prevRight + 2, tearEnd - 48) : Math.max(24, tearEnd - 48);
+            const tearW = Math.max(14, tearEnd - tearStart);
+            const tearMid = tearStart + 0.5 * tearW;
+            const tearH = lrnTrackY - gutterY - 12;
+            const badgeX = Math.max(18, Math.min(rightPad - 96, tearMid - 46));
             svg += `
-              <rect x="${tearStart}" y="${gutterY + 8}" width="${tearEnd - tearStart}" height="${lrnTrackY + lrnTrackH - gutterY - 14}" fill="url(#pl-hatch-tear)" stroke="#f43f5e" stroke-width="1.8" stroke-dasharray="4 2" />
-              <rect x="${tearMid - 46}" y="${gutterY + 36}" width="92" height="18" rx="4" fill="#881337" stroke="#fb7185" />
-              <text x="${tearMid}" y="${gutterY + 48}" text-anchor="middle" fill="#ffe4e6" font-size="9" font-family="monospace" font-weight="800">⚡ ${it.lrn.blockMs}ms Pause</text>
+              <rect data-prosody-pause-tear="true" x="${tearStart}" y="${gutterY + 6}" width="${tearW}" height="${tearH}" fill="url(#pl-hatch-tear)" stroke="#f43f5e" stroke-width="1.8" stroke-dasharray="4 2" />
+              <rect x="${badgeX}" y="${gutterY + 34}" width="92" height="18" rx="4" fill="#881337" stroke="#fb7185" />
+              <text x="${badgeX + 46}" y="${gutterY + 46}" text-anchor="middle" fill="#ffe4e6" font-size="9" font-family="monospace" font-weight="800">⚡ ${it.lrn.blockMs}ms Pause</text>
             `;
         }
 
@@ -989,7 +1046,10 @@ export function renderVocAlignTetherDiagnosticSVG({
 
         // Learner Capsule + Stress/Reduction Fill & Mismatch Callouts
         if (it.lrn.isClipped) {
-            const fullW = Math.min(Math.max(lw + 14, nw), Math.max(lw, rightPad - lx));
+            const nextLeft = idx + 1 < learnerLayout.length && learnerLayout[idx + 1]
+                ? learnerLayout[idx + 1].lx - 2
+                : rightPad;
+            const fullW = Math.min(Math.max(lw + 14, nw), Math.max(lw, nextLeft - lx));
             if (fullW > lw) {
                 svg += `
                   <rect x="${lx + lw}" y="${lrnTop}" width="${fullW - lw}" height="${lrnH}" rx="4" fill="rgba(249, 115, 22, 0.15)" stroke="#fb923c" stroke-dasharray="3 2" />
@@ -1029,7 +1089,6 @@ export function renderVocAlignTetherDiagnosticSVG({
         } else if (it.lrn.isUnreduced) {
             svg += `<text data-stress-tag="strong" x="${lx + lw / 2}" y="${lrnBaseY + 12}" text-anchor="middle" fill="#fcd34d" font-size="8.5" font-family="monospace" font-weight="700">strong</text>`;
         }
-        prevLearnerRightX = lx + lw;
     });
 
     if (hasLearnerTake) {
