@@ -142,6 +142,88 @@ describe('Prosody Lab helpers', () => {
         expect(svg).toContain('Hold Record');
     });
 
+    it('renders monotone learner stress as uniform height, flat/strong tags, and pitch curve', () => {
+        const monoSyllables = Array.from({ length: 11 }, (_, idx) => ({
+            index: idx,
+            p_center_time: 0.2 + idx * 0.22,
+            vowel_duration: 0.14,
+            prominence: 0.50,
+            is_stressed: false,
+            pitch_st: 0.0,
+        }));
+        const monoRecord = {
+            recording_id: 'mono-1',
+            summary: {
+                duration_seconds: 2.8,
+                syllable_count: 11,
+                stress_contrast: 0.05,
+                pitch_range_st: 0.8,
+                npvi: 8.0,
+                mean_midi: 52.0,
+            },
+            pitch_track: [
+                { time: 0.2, midi: 52.0, voiced: true },
+                { time: 1.4, midi: 52.2, voiced: true },
+                { time: 2.5, midi: 51.9, voiced: true },
+            ],
+            syllable_details: monoSyllables,
+        };
+        const svg = renderVocAlignTetherDiagnosticSVG({
+            phraseId: 'prepared',
+            profileKey: 'recorded_take',
+            studentRecord: monoRecord,
+        });
+        expect(svg).toContain('data-prosody-pitch-curve="reference"');
+        expect(svg).toContain('data-prosody-pitch-curve="learner"');
+        expect(svg).toContain('Stress: Flat');
+        expect(svg).toContain('Melody: Monotone (0.8 st)');
+        expect(svg).toContain('Rhythm: Monotimed (nPVI 8)');
+        expect(svg).toContain('data-stress-tag="flat"');
+        expect(svg).toContain('data-stress-tag="strong"');
+
+        const heights = Array.from(svg.matchAll(/data-learner-height="(\d+)"/g)).map((m) => Number(m[1]));
+        expect(heights).toHaveLength(11);
+        expect(new Set(heights).size).toBe(1);
+    });
+
+    it('renders expressive learner stress with taller stressed capsules and Strong pill', () => {
+        // Phrase "prepared" has stressed indices: 1, 3, 7, 8, 10
+        const stressedSet = new Set([1, 3, 7, 8, 10]);
+        const expSyllables = Array.from({ length: 11 }, (_, idx) => ({
+            index: idx,
+            p_center_time: 0.2 + idx * 0.22,
+            vowel_duration: stressedSet.has(idx) ? 0.24 : 0.08,
+            prominence: stressedSet.has(idx) ? 0.90 : 0.22,
+            is_stressed: stressedSet.has(idx),
+            pitch_st: stressedSet.has(idx) ? 3.5 : -1.5,
+        }));
+        const expRecord = {
+            recording_id: 'exp-1',
+            summary: {
+                duration_seconds: 2.8,
+                syllable_count: 11,
+                stress_contrast: 0.85,
+                pitch_range_st: 7.4,
+                npvi: 58.0,
+            },
+            syllable_details: expSyllables,
+        };
+        const svg = renderVocAlignTetherDiagnosticSVG({
+            phraseId: 'prepared',
+            profileKey: 'recorded_take',
+            studentRecord: expRecord,
+        });
+        expect(svg).toContain('Stress: Strong');
+        expect(svg).toContain('Melody: Expressive (7.4 st)');
+        expect(svg).toContain('Rhythm: Stress-timed (nPVI 58)');
+        expect(svg).not.toContain('data-stress-tag="flat"');
+        expect(svg).not.toContain('data-stress-tag="strong"');
+
+        const heights = Array.from(svg.matchAll(/data-learner-height="(\d+)"/g)).map((m) => Number(m[1]));
+        expect(heights[1]).toBeGreaterThan(heights[0]);
+        expect(heights[7]).toBeGreaterThan(heights[6]);
+    });
+
     it('renders persisted history labels and metrics as text', () => {
         const historyEl = document.createElement('div');
         const recorder = Object.create(ProsodyLabRecorder.prototype);

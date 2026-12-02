@@ -39,6 +39,8 @@ class ProsodyLabSyllableDetail(BaseModel):
     f0_hz: float | None = None
     pitch_st: float = 0.0
     pitch_slope: float = 0.0
+    energy_rel_db: float = 0.0
+    raw_prominence: float | None = None
 
 
 class ProsodyLabSummary(BaseModel):
@@ -51,6 +53,8 @@ class ProsodyLabSummary(BaseModel):
     mean_f0_hz: float
     mean_midi: float | None = None
     mean_note: str | None = None
+    pitch_range_st: float | None = None
+    stress_contrast: float | None = None
     speech_rate: float | None = None
     articulation_rate: float | None = None
     npvi: float | None = None

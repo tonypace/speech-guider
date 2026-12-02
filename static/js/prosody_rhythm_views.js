@@ -248,16 +248,66 @@ export function recordToSyllableItems(record, targetBeats = 4.0) {
     }));
 }
 
+function computeSylMetricsFallback(syls) {
+    const active = (syls || []).filter((s) => s && !s.isMissing);
+    if (active.length < 2) {
+        return { stressContrast: null, pitchRangeST: null, npvi: null };
+    }
+    const stresses = active.map((s) => Number(s.stress ?? 0.5));
+    const pitches = active.map((s) => Number(s.pitchST ?? 0));
+    const durs = active.map((s) => Math.max(0.01, Number(s.dur ?? 0.1)));
+    const stressContrast = Number(Math.min(1, (Math.max(...stresses) - Math.min(...stresses)) / 0.70).toFixed(3));
+    const pitchRangeST = Number((Math.max(...pitches) - Math.min(...pitches)).toFixed(2));
+    let npviSum = 0;
+    for (let i = 0; i < durs.length - 1; i += 1) {
+        const d1 = durs[i];
+        const d2 = durs[i + 1];
+        npviSum += Math.abs(d1 - d2) / (0.5 * (d1 + d2));
+    }
+    const npvi = Number(((100 * npviSum) / (durs.length - 1)).toFixed(1));
+    return { stressContrast, pitchRangeST, npvi };
+}
+
+function annotateStressMismatches(natSyls, lrnSyls, summary = null) {
+    const fallback = computeSylMetricsFallback(lrnSyls);
+    const rawSC = Number(summary?.stress_contrast);
+    const rawPR = Number(summary?.pitch_range_st);
+    const rawNpvi = Number(summary?.npvi);
+    const stressContrast = Number.isFinite(rawSC) && summary?.stress_contrast !== null ? rawSC : fallback.stressContrast;
+    const pitchRangeST = Number.isFinite(rawPR) && summary?.pitch_range_st !== null ? rawPR : fallback.pitchRangeST;
+    const npvi = Number.isFinite(rawNpvi) && summary?.npvi !== null ? rawNpvi : fallback.npvi;
+
+    const annotated = lrnSyls.map((lrn, idx) => {
+        if (lrn.isMissing) {
+            return { ...lrn, isWeakStress: false, isUnreduced: false };
+        }
+        const nat = natSyls[idx] || lrn;
+        const stress = Number(lrn.stress ?? 0.5);
+        const isWeakStress = Boolean(
+            !nat.isGhost &&
+            (stress < 0.58 || (stressContrast !== null && stressContrast < 0.25 && stress < 0.64)),
+        );
+        const isUnreduced = Boolean(nat.isGhost && (stress >= 0.44 || lrn.isProlonged));
+        return { ...lrn, isWeakStress, isUnreduced };
+    });
+
+    return {
+        lrnSyls: annotated,
+        prosodyMetrics: { stressContrast, pitchRangeST, npvi },
+    };
+}
+
 export function buildProfileComparison(phraseId, profileKey = 'dysfluent_hesitation') {
     const phrase = getPhraseById(phraseId);
     const natSyls = phrase.syllables;
     const midIdx = Math.max(1, Math.floor(natSyls.length * 0.6));
 
-    const lrnSyls = natSyls.map((nat, idx) => {
+    const rawLrnSyls = natSyls.map((nat, idx) => {
         let rawBeat;
         let normBeat = nat.beat;
         let dur = nat.dur;
         let stress = nat.stress;
+        let pitchST = nat.pitchST;
         let hasBlockBefore = false;
         let blockMs = 0;
         let isProlonged = false;
@@ -280,9 +330,10 @@ export function buildProfileComparison(phraseId, profileKey = 'dysfluent_hesitat
             }
         } else if (profileKey === 'syllable_timed_choppy') {
             rawBeat = Number((nat.beat / 0.84).toFixed(3));
+            stress = 0.55;
+            pitchST = Number((idx % 2 === 0 ? 0.3 : -0.3).toFixed(1));
             if (nat.isGhost) {
                 dur = Number((nat.dur * 2.15).toFixed(3));
-                stress = 0.72;
                 isProlonged = true;
                 normBeat = Number((nat.beat + 0.08).toFixed(3));
             } else if (nat.pre && nat.pre.length >= 2) {
@@ -318,6 +369,7 @@ export function buildProfileComparison(phraseId, profileKey = 'dysfluent_hesitat
             normBeat,
             dur,
             stress,
+            pitchST,
             hasBlockBefore,
             blockMs,
             isProlonged,
@@ -328,7 +380,16 @@ export function buildProfileComparison(phraseId, profileKey = 'dysfluent_hesitat
         };
     });
 
-    return { phrase, natSyls, lrnSyls };
+    const { lrnSyls, prosodyMetrics } = annotateStressMismatches(natSyls, rawLrnSyls, null);
+    return {
+        phrase,
+        natSyls,
+        lrnSyls,
+        prosodyMetrics,
+        studentPitchTrack: null,
+        studentMeanMidi: null,
+        activeWindowSec: null,
+    };
 }
 
 function computeActiveSpeechDuration(record, fallbackDur = 2.0) {
@@ -474,6 +535,10 @@ export function alignRecordPairToTetherItems(teacherRecord, studentRecord, phras
             sourceMode: 'awaiting_recording',
             hasExplicitTeacher,
             phraseMismatch: false,
+            prosodyMetrics: { stressContrast: null, pitchRangeST: null, npvi: null },
+            studentPitchTrack: null,
+            studentMeanMidi: null,
+            activeWindowSec: null,
         };
     }
 
@@ -486,6 +551,10 @@ export function alignRecordPairToTetherItems(teacherRecord, studentRecord, phras
             sourceMode: 'awaiting_recording',
             hasExplicitTeacher,
             phraseMismatch: false,
+            prosodyMetrics: { stressContrast: null, pitchRangeST: null, npvi: null },
+            studentPitchTrack: null,
+            studentMeanMidi: null,
+            activeWindowSec: null,
         };
     }
 
@@ -508,7 +577,7 @@ export function alignRecordPairToTetherItems(teacherRecord, studentRecord, phras
 
     let lastMatchedStu = null;
     let lastMatchedNat = null;
-    const lrnSyls = natSyls.map((nat, idx) => {
+    const rawLrnSyls = natSyls.map((nat, idx) => {
         const stu = matchedStu[idx];
         if (!stu) {
             return {
@@ -560,6 +629,20 @@ export function alignRecordPairToTetherItems(teacherRecord, studentRecord, phras
         };
     });
 
+    const { lrnSyls, prosodyMetrics } = annotateStressMismatches(natSyls, rawLrnSyls, studentRecord?.summary);
+
+    const firstMatchedStuObj = matchedStu[firstMatchedIdx];
+    const lastMatchedStuObj = matchedStu[lastMatchedIdx];
+    const activeWindowSec = firstMatchedStuObj && lastMatchedStuObj
+        ? {
+            startSec: Math.max(0, Number(firstMatchedStuObj.timeSec ?? 0) - 0.05),
+            endSec: Math.max(
+                Number(firstMatchedStuObj.timeSec ?? 0) + 0.1,
+                Number(lastMatchedStuObj.timeSec ?? 0) + Number(lastMatchedStuObj.vowelSec ?? 0.15),
+            ),
+        }
+        : null;
+
     const phraseMismatch = Boolean(
         studentRecord?.phrase_id &&
         studentRecord.phrase_id !== phraseId &&
@@ -573,11 +656,87 @@ export function alignRecordPairToTetherItems(teacherRecord, studentRecord, phras
         sourceMode: hasExplicitTeacher ? 'recorded_pair' : 'recorded_vs_phrase',
         hasExplicitTeacher,
         phraseMismatch,
+        prosodyMetrics,
+        studentPitchTrack: Array.isArray(studentRecord?.pitch_track) ? studentRecord.pitch_track : null,
+        studentMeanMidi: Number.isFinite(Number(studentRecord?.summary?.mean_midi))
+            ? Number(studentRecord.summary.mean_midi)
+            : null,
+        activeWindowSec,
     };
 }
 
+function buildPitchCurveSegments(points, topY, height) {
+    const mapY = (st) => {
+        const clamped = Math.max(-6, Math.min(6, Number(st) || 0));
+        return topY + height * (0.5 - clamped / 12.0);
+    };
+    return points
+        .map((segment) => {
+            if (!segment || segment.length < 2) return '';
+            let d = `M ${segment[0].x.toFixed(1)} ${mapY(segment[0].st).toFixed(1)}`;
+            for (let i = 1; i < segment.length; i += 1) {
+                d += ` L ${segment[i].x.toFixed(1)} ${mapY(segment[i].st).toFixed(1)}`;
+            }
+            return d;
+        })
+        .filter(Boolean)
+        .join(' ');
+}
+
+function buildStudentPitchSegments({ studentPitchTrack, studentMeanMidi, activeWindowSec, startX, endX, learnerFallbackPoints }) {
+    const voiced = (studentPitchTrack || []).filter(
+        (pt) => pt && pt.voiced && Number.isFinite(Number(pt.midi)) && Number.isFinite(Number(pt.time)),
+    );
+    if (voiced.length < 2) {
+        return learnerFallbackPoints.length >= 2 ? [learnerFallbackPoints] : [];
+    }
+    const minT = activeWindowSec ? activeWindowSec.startSec : Number(voiced[0].time);
+    const maxT = activeWindowSec ? Math.max(minT + 0.1, activeWindowSec.endSec) : Math.max(minT + 0.1, Number(voiced[voiced.length - 1].time));
+    const filtered = voiced.filter((pt) => Number(pt.time) >= minT - 0.05 && Number(pt.time) <= maxT + 0.05);
+    const source = filtered.length >= 2 ? filtered : voiced;
+    const midis = source.map((pt) => Number(pt.midi)).sort((a, b) => a - b);
+    const refMidi = Number.isFinite(studentMeanMidi) ? studentMeanMidi : midis[Math.floor(midis.length / 2)];
+    const step = Math.max(1, Math.ceil(source.length / 40));
+    const sampled = source.filter((_, idx) => idx % step === 0 || idx === source.length - 1);
+    const spanT = Math.max(0.1, maxT - minT);
+    const spanX = Math.max(20, endX - startX);
+
+    const segments = [];
+    let current = [];
+    let prevT = null;
+    for (const pt of sampled) {
+        const t = Number(pt.time);
+        const x = startX + Math.max(0, Math.min(1, (t - minT) / spanT)) * spanX;
+        const st = Number(pt.midi) - refMidi;
+        if (prevT !== null && (t - prevT) > 0.14 && current.length >= 1) {
+            if (current.length >= 2) segments.push(current);
+            current = [];
+        }
+        current.push({ x, st });
+        prevT = t;
+    }
+    if (current.length >= 2) segments.push(current);
+    if (segments.length === 0) {
+        return learnerFallbackPoints.length >= 2 ? [learnerFallbackPoints] : [];
+    }
+    return segments;
+}
+
+function renderSummaryPill(x, y, width, label, valueText, tone) {
+    const tones = {
+        good: { fill: 'rgba(16, 185, 129, 0.14)', stroke: '#10b981', text: '#6ee7b7' },
+        warn: { fill: 'rgba(245, 158, 11, 0.16)', stroke: '#f59e0b', text: '#fcd34d' },
+        mid: { fill: 'rgba(56, 189, 248, 0.14)', stroke: '#38bdf8', text: '#7dd3fc' },
+    };
+    const palette = tones[tone] || tones.mid;
+    return `
+      <rect x="${x}" y="${y}" width="${width}" height="20" rx="10" fill="${palette.fill}" stroke="${palette.stroke}" stroke-width="1" />
+      <text x="${x + width / 2}" y="${y + 13.5}" text-anchor="middle" fill="${palette.text}" font-size="9.5" font-family="monospace" font-weight="700">${escapeHtml(label)}: ${escapeHtml(valueText)}</text>
+    `;
+}
+
 /**
- * Timing Review Winner: Render VocAlign Elastic Tethers & Beat Bins SVG (clean, no middle deviation strip).
+ * Timing Review Winner: Render VocAlign Elastic Tethers & Beat Bins SVG (Option D hybrid: stress height + melody curve + mismatch tags).
  */
 export function renderVocAlignTetherDiagnosticSVG({
     phraseId = 'prepared',
@@ -589,7 +748,17 @@ export function renderVocAlignTetherDiagnosticSVG({
     const parsedNorm = Number(normFactor);
     const nf = Math.max(0, Math.min(1, Number.isFinite(parsedNorm) ? parsedNorm : 1.0));
     const aligned = alignRecordPairToTetherItems(teacherRecord, studentRecord, phraseId, profileKey);
-    const { natSyls, lrnSyls, sourceMode, hasExplicitTeacher, phraseMismatch } = aligned;
+    const {
+        natSyls,
+        lrnSyls,
+        sourceMode,
+        hasExplicitTeacher,
+        phraseMismatch,
+        prosodyMetrics = { stressContrast: null, pitchRangeST: null, npvi: null },
+        studentPitchTrack = null,
+        studentMeanMidi = null,
+        activeWindowSec = null,
+    } = aligned;
     const hasLearnerTake = lrnSyls.length > 0 && sourceMode !== 'awaiting_recording';
 
     const maxBeat = 4.65;
@@ -640,16 +809,16 @@ export function renderVocAlignTetherDiagnosticSVG({
         };
     });
 
-    const natTrackY = 16;
-    const natTrackH = 84;
-    const gutterY = 100;
-    const lrnTrackY = 200;
-    const lrnTrackH = 92;
+    const natTrackY = 34;
+    const natTrackH = 90;
+    const gutterY = 124;
+    const lrnTrackY = 216;
+    const lrnTrackH = 130;
     const topLabel = hasExplicitTeacher ? 'TEACHER TAKE' : 'REFERENCE';
     const learnerLabel = phraseMismatch ? 'LEARNER TAKE (recorded for another phrase)' : 'LEARNER TAKE';
 
     let svg = `
-    <svg data-prosody-tether-svg="true" data-source-mode="${escapeHtml(sourceMode)}" viewBox="0 0 960 320" class="w-full h-auto rounded-lg bg-slate-950 shadow-inner">
+    <svg data-prosody-tether-svg="true" data-source-mode="${escapeHtml(sourceMode)}" viewBox="0 0 960 376" class="w-full h-auto rounded-lg bg-slate-950 shadow-inner">
       <defs>
         <pattern id="pl-hatch-pre" width="8" height="8" patternUnits="userSpaceOnUse" patternTransform="rotate(45)">
           <rect width="8" height="8" fill="rgba(245, 158, 11, 0.18)" />
@@ -665,7 +834,28 @@ export function renderVocAlignTetherDiagnosticSVG({
           <stop offset="100%" stop-color="#10b981" stop-opacity="0.02" />
         </linearGradient>
       </defs>
+    `;
 
+    // Summary Contrast Pills (Stress, Melody, Rhythm)
+    if (hasLearnerTake) {
+        const sc = prosodyMetrics.stressContrast;
+        const scLabel = sc === null ? '—' : (sc < 0.28 ? 'Flat' : (sc < 0.52 ? 'Moderate' : 'Strong'));
+        const scTone = sc === null ? 'mid' : (sc < 0.28 ? 'warn' : (sc < 0.52 ? 'mid' : 'good'));
+
+        const pr = prosodyMetrics.pitchRangeST;
+        const prLabel = pr === null ? '—' : (pr < 3.0 ? `Monotone (${pr.toFixed(1)} st)` : (pr < 6.0 ? `Moderate (${pr.toFixed(1)} st)` : `Expressive (${pr.toFixed(1)} st)`));
+        const prTone = pr === null ? 'mid' : (pr < 3.0 ? 'warn' : (pr < 6.0 ? 'mid' : 'good'));
+
+        const np = prosodyMetrics.npvi;
+        const npLabel = np === null ? '—' : (np < 28 ? `Monotimed (nPVI ${Math.round(np)})` : (np < 45 ? `Mixed (nPVI ${Math.round(np)})` : `Stress-timed (nPVI ${Math.round(np)})`));
+        const npTone = np === null ? 'mid' : (np < 28 ? 'warn' : (np < 45 ? 'mid' : 'good'));
+
+        svg += renderSummaryPill(16, 6, 260, 'Stress', scLabel, scTone);
+        svg += renderSummaryPill(292, 6, 320, 'Melody', prLabel, prTone);
+        svg += renderSummaryPill(628, 6, 316, 'Rhythm', npLabel, npTone);
+    }
+
+    svg += `
       <!-- Track Containers -->
       <rect x="14" y="${natTrackY}" width="932" height="${natTrackH}" rx="7" fill="rgba(15, 23, 42, 0.90)" stroke="rgba(56, 189, 248, 0.35)" />
       <text x="24" y="${natTrackY + 16}" fill="#38bdf8" font-size="10.5" font-weight="800">
@@ -686,7 +876,7 @@ export function renderVocAlignTetherDiagnosticSVG({
         const isWhole = Math.abs(b - Math.round(b)) < 0.01 && b >= 1 && b <= 4;
         svg += `<line x1="${gx}" y1="${natTrackY}" x2="${gx}" y2="${lrnTrackY + lrnTrackH}" stroke="${isWhole ? 'rgba(99, 102, 241, 0.35)' : 'rgba(148, 163, 184, 0.08)'}" stroke-width="${isWhole ? 1.5 : 1}" stroke-dasharray="${isWhole ? '4 3' : ''}" />`;
         if (isWhole) {
-            svg += `<text x="${gx}" y="${lrnTrackY + lrnTrackH + 16}" text-anchor="middle" fill="#818cf8" font-size="10" font-family="monospace" font-weight="700">Beat ${Math.round(b)}</text>`;
+            svg += `<text x="${gx}" y="${lrnTrackY + lrnTrackH + 18}" text-anchor="middle" fill="#818cf8" font-size="10" font-family="monospace" font-weight="700">Beat ${Math.round(b)}</text>`;
         }
     }
 
@@ -704,24 +894,46 @@ export function renderVocAlignTetherDiagnosticSVG({
 
     if (!hasLearnerTake) {
         svg += `
-          <text x="480" y="${lrnTrackY + 56}" text-anchor="middle" fill="#94a3b8" font-size="12" font-weight="600">
+          <text x="480" y="${lrnTrackY + 72}" text-anchor="middle" fill="#94a3b8" font-size="12" font-weight="600">
             Hold Record (or use Live Flow Guide) to capture your take — or choose a Demo profile above
           </text>
         `;
     }
 
-    // Syllables, Clean Direct Elastic Tethers & Tear Zones
+    // Melody Midlines + Reference Pitch Curve
+    const natCurveTop = natTrackY + 22;
+    const natCurveH = 22;
+    const lrnCurveTop = lrnTrackY + 22;
+    const lrnCurveH = 26;
+    svg += `<line x1="24" y1="${natCurveTop + natCurveH / 2}" x2="936" y2="${natCurveTop + natCurveH / 2}" stroke="rgba(56, 189, 248, 0.16)" stroke-width="1" stroke-dasharray="2 3" />`;
+    svg += `<line x1="24" y1="${lrnCurveTop + lrnCurveH / 2}" x2="936" y2="${lrnCurveTop + lrnCurveH / 2}" stroke="rgba(148, 163, 184, 0.16)" stroke-width="1" stroke-dasharray="2 3" />`;
+
+    const refPitchPts = items.map((it) => {
+        const nx = beatToX(it.beat);
+        const nw = Math.min(Math.max(22, (it.dur / maxBeat) * spanW), Math.max(22, rightPad - nx));
+        return { x: nx + nw / 2, st: Number(it.pitchST ?? 0) };
+    });
+    const refPitchPath = buildPitchCurveSegments([refPitchPts], natCurveTop, natCurveH);
+    if (refPitchPath) {
+        svg += `<path data-prosody-pitch-curve="reference" d="${refPitchPath}" fill="none" stroke="#38bdf8" stroke-width="2" stroke-opacity="0.82" stroke-linecap="round" stroke-linejoin="round" />`;
+    }
+
+    // Syllables, Clean Direct Elastic Tethers, Stress-Scaled Capsules & Tear Zones
     let minLearnerX = 28;
     let prevLearnerRightX = 28;
+    const learnerPitchFallback = [];
+    const natBaseY = natTrackY + 84;
+    const lrnBaseY = lrnTrackY + 108;
+
     items.forEach((it, idx) => {
         const nx = beatToX(it.beat);
         const nw = Math.min(Math.max(22, (it.dur / maxBeat) * spanW), Math.max(22, rightPad - nx));
         const showPre = !it.isGhost && (it.pre || '').length >= 2 && it.preDur > 0;
         const nPreW = showPre ? Math.max(14, (it.preDur / maxBeat) * spanW) : 0;
 
-        const natTop = it.isGhost ? natTrackY + 42 : natTrackY + 32;
-        const natH = it.isGhost ? 26 : 38;
-        const natBot = natTop + natH;
+        const natH = it.isGhost ? 24 : 38;
+        const natTop = natBaseY - natH;
+        const natBot = natBaseY;
 
         // Native Pre-Beat Consonant + Capsule + ♦ P-Center
         if (nPreW > 0 && !it.isGhost) {
@@ -746,8 +958,14 @@ export function renderVocAlignTetherDiagnosticSVG({
         const lw = Math.min(maxCapW, Math.max(22, (it.lrn.dur / maxBeat) * spanW));
         minLearnerX = lx + lw + 4;
 
-        const lrnTop = it.isGhost && !it.lrn.isProlonged ? lrnTrackY + 38 : lrnTrackY + 28;
-        const lrnH = it.isGhost && !it.lrn.isProlonged ? 28 : 40;
+        const lrnStress = it.lrn.isMissing ? 0.2 : Math.max(0.12, Math.min(1.0, Number(it.lrn.stress ?? 0.5)));
+        const lrnH = Math.round(20 + lrnStress * 26);
+        const lrnTop = lrnBaseY - lrnH;
+        const lrnRx = lrnStress < 0.42 ? 12 : 7;
+
+        if (!it.lrn.isMissing) {
+            learnerPitchFallback.push({ x: lx + lw / 2, st: Number(it.lrn.pitchST ?? 0) });
+        }
 
         if (it.lrn.hasBlockBefore) {
             const tearStart = idx > 0 ? Math.min(lx - 24, prevLearnerRightX + 2) : Math.max(48, lx - 52);
@@ -761,7 +979,7 @@ export function renderVocAlignTetherDiagnosticSVG({
         }
 
         if (!it.lrn.isMissing) {
-            // Elastic Tether Ribbon
+            // Elastic Tether Ribbon (Timing)
             svg += `
               <polygon points="${nx},${natBot} ${nx + nw},${natBot} ${lx + lw},${lrnTop} ${lx},${lrnTop}" fill="${it.ribbonFill}" />
               <line x1="${nx}" y1="${natBot}" x2="${lx}" y2="${lrnTop}" stroke="${it.strokeColor}" stroke-width="2.2" />
@@ -769,7 +987,7 @@ export function renderVocAlignTetherDiagnosticSVG({
             `;
         }
 
-        // Learner Capsule + Callouts
+        // Learner Capsule + Stress/Reduction Fill & Mismatch Callouts
         if (it.lrn.isClipped) {
             const fullW = Math.min(Math.max(lw + 14, nw), Math.max(lw, rightPad - lx));
             if (fullW > lw) {
@@ -779,18 +997,64 @@ export function renderVocAlignTetherDiagnosticSVG({
                 `;
             }
         }
+
+        let lrnFill = 'rgba(51, 65, 85, 0.72)';
+        let lrnDash = '';
+        if (it.lrn.isMissing) {
+            lrnFill = 'rgba(30, 41, 59, 0.35)';
+            lrnDash = 'stroke-dasharray="4 3"';
+        } else if (it.lrn.isWeakStress) {
+            lrnFill = 'rgba(30, 41, 59, 0.45)';
+            lrnDash = 'stroke-dasharray="4 2"';
+        } else if (it.lrn.isUnreduced) {
+            lrnFill = 'rgba(245, 158, 11, 0.28)';
+        } else if (lrnStress >= 0.58) {
+            lrnFill = 'rgba(14, 116, 144, 0.46)';
+        } else if (lrnStress < 0.44) {
+            lrnFill = 'rgba(30, 41, 59, 0.72)';
+        }
+
+        const lrnText = it.lrn.isStuttered
+            ? `${it.lrn.stutterPrefix}${it.text}`
+            : (lrnStress >= 0.58 ? it.text.toUpperCase() : it.text.toLowerCase());
+        const fontSize = lrnStress < 0.44 ? 10 : 11.5;
+
         svg += `
-          <rect x="${lx}" y="${lrnTop}" width="${lw}" height="${lrnH}" rx="${it.isGhost && !it.lrn.isProlonged ? 12 : 7}" fill="rgba(15, 23, 42, 0.92)" stroke="${it.strokeColor}" stroke-width="2" />
+          <rect data-learner-stress="${lrnStress.toFixed(2)}" data-learner-height="${lrnH}" x="${lx}" y="${lrnTop}" width="${lw}" height="${lrnH}" rx="${lrnRx}" fill="${lrnFill}" stroke="${it.strokeColor}" stroke-width="2" ${lrnDash} />
           <polygon points="${lx},${lrnTop + lrnH / 2 - 5} ${lx + 5},${lrnTop + lrnH / 2} ${lx},${lrnTop + lrnH / 2 + 5} ${lx - 5},${lrnTop + lrnH / 2}" fill="${it.strokeColor}" />
-          <text x="${lx + lw / 2}" y="${lrnTop + lrnH / 2 + 4}" text-anchor="middle" fill="#f8fafc" font-size="${it.isGhost && !it.lrn.isProlonged ? 10 : 11.5}" font-weight="800">${escapeHtml(it.lrn.isStuttered ? `${it.lrn.stutterPrefix}${it.text}` : it.text)}</text>
+          <text x="${lx + lw / 2}" y="${lrnTop + lrnH / 2 + 4}" text-anchor="middle" fill="#f8fafc" font-size="${fontSize}" font-weight="800">${escapeHtml(lrnText)}</text>
         `;
+        if (it.lrn.isWeakStress) {
+            svg += `<text data-stress-tag="flat" x="${lx + lw / 2}" y="${lrnBaseY + 12}" text-anchor="middle" fill="#fbbf24" font-size="8.5" font-family="monospace" font-weight="700">flat</text>`;
+        } else if (it.lrn.isUnreduced) {
+            svg += `<text data-stress-tag="strong" x="${lx + lw / 2}" y="${lrnBaseY + 12}" text-anchor="middle" fill="#fcd34d" font-size="8.5" font-family="monospace" font-weight="700">strong</text>`;
+        }
         prevLearnerRightX = lx + lw;
     });
 
+    if (hasLearnerTake) {
+        const startX = learnerPitchFallback[0]?.x ?? leftPad;
+        const endX = learnerPitchFallback[learnerPitchFallback.length - 1]?.x ?? rightPad;
+        const lrnSegments = buildStudentPitchSegments({
+            studentPitchTrack,
+            studentMeanMidi,
+            activeWindowSec,
+            startX,
+            endX,
+            learnerFallbackPoints: learnerPitchFallback,
+        });
+        const lrnPitchPath = buildPitchCurveSegments(lrnSegments, lrnCurveTop, lrnCurveH);
+        if (lrnPitchPath) {
+            const isMono = prosodyMetrics.pitchRangeST !== null && prosodyMetrics.pitchRangeST < 3.0;
+            const curveColor = isMono ? '#f59e0b' : '#34d399';
+            svg += `<path data-prosody-pitch-curve="learner" d="${lrnPitchPath}" fill="none" stroke="${curveColor}" stroke-width="2.2" stroke-opacity="0.88" stroke-linecap="round" stroke-linejoin="round" />`;
+        }
+    }
+
     svg += `
       <g id="prosody-tether-playhead" transform="translate(-40, 0)" style="opacity: 0; pointer-events: none;">
-        <line x1="0" y1="16" x2="0" y2="296" stroke="#38bdf8" stroke-width="2.8" />
-        <polygon points="-7,16 7,16 0,26" fill="#38bdf8" />
+        <line x1="0" y1="${natTrackY}" x2="0" y2="${lrnTrackY + lrnTrackH}" stroke="#38bdf8" stroke-width="2.8" />
+        <polygon points="-7,${natTrackY} 7,${natTrackY} 0,${natTrackY + 10}" fill="#38bdf8" />
       </g>
     </svg>`;
     return svg;
@@ -837,6 +1101,7 @@ export function buildFlowPerformerTrails(phrase, performer = 'bot_native', liveR
                     perfDur: s.dur,
                     kind: 'missing',
                     label: s.text,
+                    stress: 0.2,
                     pitchST: s.pitchST,
                     isGhost: s.isGhost,
                     isMissing: true,
@@ -847,6 +1112,7 @@ export function buildFlowPerformerTrails(phrase, performer = 'bot_native', liveR
                 perfDur: stu.dur,
                 kind: 'recorded',
                 label: s.text,
+                stress: Number(stu.stress ?? 0.5),
                 pitchST: stu.pitchST,
                 isGhost: s.isGhost,
                 isMissing: false,
@@ -863,6 +1129,7 @@ export function buildFlowPerformerTrails(phrase, performer = 'bot_native', liveR
                 perfDur: Number((s.dur * (bloat ? 2.2 : 1.0)).toFixed(3)),
                 kind: block ? 'hesitation_block' : (bloat ? 'prolongation' : 'fluent'),
                 label: s.text,
+                stress: bloat ? 0.72 : s.stress,
                 pitchST: s.pitchST,
                 isGhost: s.isGhost,
                 isMissing: false,
@@ -874,7 +1141,8 @@ export function buildFlowPerformerTrails(phrase, performer = 'bot_native', liveR
                 perfDur: Number((s.dur * (s.isGhost ? 1.95 : 0.78)).toFixed(3)),
                 kind: s.isGhost ? 'prolongation' : 'choppy',
                 label: s.text,
-                pitchST: s.pitchST,
+                stress: 0.55,
+                pitchST: Number((idx % 2 === 0 ? 0.3 : -0.3).toFixed(1)),
                 isGhost: s.isGhost,
                 isMissing: false,
             };
@@ -884,6 +1152,7 @@ export function buildFlowPerformerTrails(phrase, performer = 'bot_native', liveR
             perfDur: s.dur,
             kind: 'fluent',
             label: s.text,
+            stress: s.stress,
             pitchST: s.pitchST,
             isGhost: s.isGhost,
             isMissing: false,
@@ -1192,8 +1461,10 @@ export function renderFlowMatrixTrainerSVG({
             const pw = Math.min(maxPw, Math.max(12, (t.perfDur / 4.0) * width));
             minTrailX = px + pw + 3;
             const stroke = t.kind === 'fluent' ? '#10b981' : (t.kind === 'prolongation' || t.kind === 'hesitation_block' ? '#f59e0b' : '#38bdf8');
+            const trailH = Math.round(8 + Math.max(0, Math.min(1, Number(t.stress ?? 0.5))) * 10);
+            const trailY = by + (18 - trailH);
             svg += `
-              <rect x="${px}" y="${by}" width="${pw}" height="18" rx="4" fill="rgba(16, 185, 129, 0.26)" stroke="${stroke}" stroke-width="1.3" />
+              <rect x="${px}" y="${trailY}" width="${pw}" height="${trailH}" rx="4" fill="rgba(16, 185, 129, 0.26)" stroke="${stroke}" stroke-width="1.3" />
               <text x="${px + pw / 2}" y="${by + 12.5}" text-anchor="middle" fill="#f8fafc" font-size="9" font-weight="700">${escapeHtml(t.label)}</text>
             `;
         });

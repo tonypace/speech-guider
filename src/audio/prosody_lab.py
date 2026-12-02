@@ -199,15 +199,20 @@ def _compute_rms_db_envelope(
 
 
 def _normalize_prominences(raw_scores: list[float]) -> list[float]:
-    """Normalize prominence scores into [0.15, 1.0]."""
+    """Normalize prominence scores into [0.15, 1.0] while preserving flat contrast."""
     if not raw_scores:
         return []
+    if len(raw_scores) == 1:
+        return [0.65]
     arr = np.asarray(raw_scores, dtype=np.float64)
     lo = float(np.min(arr))
     hi = float(np.max(arr))
-    if hi - lo < 1e-6:
-        return [0.65 for _ in raw_scores]
-    normed = 0.15 + 0.85 * ((arr - lo) / (hi - lo))
+    span = hi - lo
+    if span < 1e-6:
+        return [0.50 for _ in raw_scores]
+    mid = 0.5 * (lo + hi)
+    denom = max(span, 0.36)
+    normed = np.clip(0.50 + 0.85 * ((arr - mid) / denom), 0.15, 1.0)
     return [round(float(x), 4) for x in normed]
 
 
@@ -269,6 +274,7 @@ def detect_syllables_and_pcenters(
             "consonant_onset_times": [],
             "vowel_durations": [],
             "prominences": [],
+            "stress_contrast": None,
             "syllable_details": [],
         }
 
@@ -316,6 +322,7 @@ def detect_syllables_and_pcenters(
             "consonant_onset_times": [],
             "vowel_durations": [],
             "prominences": [],
+            "stress_contrast": None,
             "syllable_details": [],
         }
 
@@ -413,9 +420,13 @@ def detect_syllables_and_pcenters(
     syllable_f0s: list[float | None] = []
     syllable_pitch_sts: list[float] = []
     syllable_slopes: list[float] = []
+    syllable_energy_rels: list[float] = []
 
     voiced_f0_all = f0_track[has_f0]
     mean_f0 = float(np.median(voiced_f0_all)) if len(voiced_f0_all) else 130.0
+    med_voc_db = (
+        float(np.median([voc_db[pk] for pk in validated_peaks])) if validated_peaks else 0.0
+    )
 
     for idx_pos, pk in enumerate(validated_peaks):
         t_pk = float(times[pk])
@@ -487,7 +498,6 @@ def detect_syllables_and_pcenters(
         if len(win_f0_v) > 0 and mean_f0 > 0:
             med_f0 = float(np.median(win_f0_v))
             pitch_st = float(12.0 * np.log2(med_f0 / mean_f0))
-            st_above_mean = max(0.0, float(12.0 * np.log2(np.max(win_f0_v) / mean_f0)))
             if len(win_f0_v) >= 2:
                 pitch_slope = float(12.0 * np.log2(win_f0_v[-1] / win_f0_v[0]))
             else:
@@ -495,33 +505,37 @@ def detect_syllables_and_pcenters(
             syllable_f0s.append(round(med_f0, 2))
         else:
             pitch_st = 0.0
-            st_above_mean = 0.0
             pitch_slope = 0.0
             syllable_f0s.append(None)
 
         syllable_pitch_sts.append(round(pitch_st, 2))
         syllable_slopes.append(round(pitch_slope, 2))
+        syllable_energy_rels.append(round(float(voc_db[pk]) - med_voc_db, 2))
 
-        int_score = max(0.0, float(voc_db[pk] - silence_thresh_db)) / 22.0
+        int_score = float(np.clip((float(voc_db[pk]) - silence_thresh_db) / 22.0, 0.0, 1.0))
         dur_score = min(1.0, v_dur / 0.22)
-        f0_score = min(1.0, st_above_mean / 6.0)
+        f0_score = float(np.clip((pitch_st + 2.0) / 8.0, 0.0, 1.0))
         raw_proms.append(0.45 * int_score + 0.35 * dur_score + 0.20 * f0_score)
 
     prominences = _normalize_prominences(raw_proms)
-    med_prom = float(np.median(prominences)) if prominences else 0.55
+    stress_contrast = (
+        round(float(min(1.0, (max(raw_proms) - min(raw_proms)) / 0.36)), 3)
+        if len(raw_proms) >= 2
+        else None
+    )
 
     details: list[dict[str, Any]] = []
     for idx in range(len(nuclei)):
         prom = prominences[idx]
         is_stressed = bool(
-            prom >= max(0.56, med_prom)
+            len(nuclei) == 1
+            or prom >= 0.60
             or (
                 idx > 0
                 and idx + 1 < len(prominences)
-                and prom >= prominences[idx - 1]
-                and prom >= prominences[idx + 1]
+                and prom >= 0.56
+                and (prom - min(prominences[idx - 1], prominences[idx + 1])) >= 0.12
             )
-            or len(nuclei) == 1
         )
         p_t = p_centers[idx]
         c_t = c_onsets[idx]
@@ -534,6 +548,8 @@ def detect_syllables_and_pcenters(
                 "pre_duration": round(max(0.0, p_t - c_t), 4),
                 "vowel_duration": durations[idx],
                 "prominence": prom,
+                "raw_prominence": round(float(raw_proms[idx]), 4),
+                "energy_rel_db": syllable_energy_rels[idx],
                 "is_stressed": is_stressed,
                 "f0_hz": syllable_f0s[idx],
                 "pitch_st": syllable_pitch_sts[idx],
@@ -547,6 +563,7 @@ def detect_syllables_and_pcenters(
         "consonant_onset_times": c_onsets,
         "vowel_durations": durations,
         "prominences": prominences,
+        "stress_contrast": stress_contrast,
         "syllable_details": details,
     }
 
@@ -565,6 +582,7 @@ def _compute_pitch_track(
             "mean_midi": None,
             "mean_note": None,
             "pitch_range_hz": 0.0,
+            "pitch_range_st": None,
         }
 
     if sound is None:
@@ -617,6 +635,14 @@ def _compute_pitch_track(
     mean_f0 = float(np.mean(voiced_f0)) if voiced_f0.size else 0.0
     mean_midi = float(np.mean(voiced_midi)) if voiced_midi.size else None
     mean_note = _hz_to_note_name(mean_f0) if mean_f0 > 0.0 else None
+    if voiced_midi.size >= 2:
+        pitch_range_st: float | None = round(
+            float(np.percentile(voiced_midi, 95) - np.percentile(voiced_midi, 5)), 2
+        )
+    elif voiced_midi.size == 1:
+        pitch_range_st = 0.0
+    else:
+        pitch_range_st = None
 
     return {
         "pitch_track": pitch_track,
@@ -624,6 +650,7 @@ def _compute_pitch_track(
         "mean_midi": mean_midi,
         "mean_note": mean_note,
         "pitch_range_hz": float(np.max(voiced_f0) - np.min(voiced_f0)) if voiced_f0.size else 0.0,
+        "pitch_range_st": pitch_range_st,
     }
 
 
@@ -724,6 +751,8 @@ def _analyze_prosody_waveform(samples: np.ndarray, sample_rate: int) -> dict[str
         "mean_f0_hz": float(pitch["mean_f0_hz"]),
         "mean_midi": pitch["mean_midi"],
         "mean_note": pitch["mean_note"],
+        "pitch_range_st": pitch["pitch_range_st"],
+        "stress_contrast": syllable_data["stress_contrast"],
         "speech_rate": speech_rate,
         "articulation_rate": articulation_rate,
         "npvi": npvi,

@@ -15,6 +15,16 @@ import {
     ProsodyAudioPlayer,
 } from './prosody_rhythm_views.js';
 
+function formatStressContrastLabel(value) {
+    if (value === null || value === undefined || Number.isNaN(Number(value))) {
+        return '—';
+    }
+    const num = Number(value);
+    if (num < 0.28) return 'Flat';
+    if (num < 0.52) return 'Moderate';
+    return 'Strong';
+}
+
 function formatMetricValue(value, suffix = '') {
     if (value === null || value === undefined || Number.isNaN(value)) {
         return '—';
@@ -952,8 +962,11 @@ class ProsodyLabRecorder {
                 ['Pauses', summary.pause_count],
                 ['Rhythm balance', formatMetricValue(summary.rhythm_balance)],
                 ['Mean note', summary.mean_note],
+                ['Melody range', formatMetricValue(summary.pitch_range_st, ' st')],
+                ['Stress contrast', formatStressContrastLabel(summary.stress_contrast)],
                 ['Mean F0', formatMetricValue(summary.mean_f0_hz, ' Hz')],
                 ['Rate', formatMetricValue(summary.speech_rate, ' syll/s')],
+                ['Rhythm nPVI', formatMetricValue(summary.npvi)],
             ]
                 .map(([label, value]) => `
           <div class="rounded-lg border border-gray-200 bg-white px-3 py-2">
@@ -974,6 +987,7 @@ class ProsodyLabRecorder {
         this.feedbackEl.innerHTML = `
       <p><strong>Phrase focus:</strong> ${escapeHtml(phrase.teacherNote || phrase.title)}</p>
       <p><strong>Syllables:</strong> ${escapeHtml(summary.syllable_count ?? '—')} acoustic P-center nuclei</p>
+      <p><strong>Stress &amp; melody:</strong> ${escapeHtml(formatStressContrastLabel(summary.stress_contrast))} stress contrast · ${escapeHtml(formatMetricValue(summary.pitch_range_st, ' st'))} pitch range (nPVI: ${escapeHtml(formatMetricValue(summary.npvi))})</p>
       <p><strong>Pauses:</strong> ${escapeHtml(summary.pause_count ?? '—')} detected spans</p>
       <p><strong>Rhythm balance:</strong> ${escapeHtml(formatMetricValue(summary.rhythm_balance))}</p>
       <p><strong>Speaking rate:</strong> ${escapeHtml(formatMetricValue(summary.speech_rate, ' syll/s'))} (Articulation: ${escapeHtml(formatMetricValue(summary.articulation_rate, ' syll/s'))})</p>

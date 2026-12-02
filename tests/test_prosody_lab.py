@@ -24,6 +24,7 @@ def _synthesize_test_utterance(
     sr: int,
     vowel_specs: list[tuple[float, float, float]],
     sibilant_bursts: list[tuple[float, float]] | None = None,
+    amplitudes: list[float] | None = None,
 ) -> NDArray[np.int16]:
     """Build multi-syllable voiced waveform with optional unvoiced sibilant bursts."""
     total_dur = max(t + d for t, d, _ in vowel_specs) + 0.35
@@ -31,7 +32,7 @@ def _synthesize_test_utterance(
     y = np.zeros(n_samples, dtype=np.float64)
     rng = np.random.default_rng(42)
 
-    for start_t, dur_t, f0 in vowel_specs:
+    for idx, (start_t, dur_t, f0) in enumerate(vowel_specs):
         s_idx = int(round(start_t * sr))
         n_v = int(round(dur_t * sr))
         t_vec = np.arange(n_v, dtype=np.float64) / sr
@@ -50,7 +51,8 @@ def _synthesize_test_utterance(
             env[:atk] = 0.5 * (1.0 - np.cos(np.pi * np.arange(atk) / atk))
         if rel > 1:
             env[-rel:] = 0.5 * (1.0 + np.cos(np.pi * np.arange(rel) / rel))
-        y[s_idx : s_idx + n_v] += 0.65 * sig * env
+        amp = amplitudes[idx] if amplitudes else 0.65
+        y[s_idx : s_idx + n_v] += amp * sig * env
 
     for b_start, b_dur in sibilant_bursts or []:
         b_idx = int(round(b_start * sr))
@@ -297,3 +299,58 @@ def test_build_prosody_phrase_handles_long_sentences_monotonically() -> None:
     beats = [float(s["beat"]) for s in syllables]
     assert all(0.16 <= b <= 3.86 for b in beats)
     assert all(beats[i] <= beats[i + 1] for i in range(len(beats) - 1))
+
+
+def test_monotone_monotimed_recording_reports_flat_stress_and_narrow_pitch(
+    dummy_wav_factory: Callable[..., Path],
+) -> None:
+    sr = 22050
+    waveform = _synthesize_test_utterance(
+        sr,
+        vowel_specs=[
+            (0.20, 0.14, 150.0),
+            (0.50, 0.14, 150.0),
+            (0.80, 0.14, 150.0),
+            (1.10, 0.14, 150.0),
+        ],
+        amplitudes=[0.55, 0.55, 0.55, 0.55],
+    )
+    path = dummy_wav_factory("monotone.wav", sample_rate=sr, waveform=waveform)
+    result = analyze_prosody_recording(str(path))
+
+    assert result["summary"]["syllable_count"] == 4
+    assert result["summary"]["stress_contrast"] is not None
+    assert result["summary"]["stress_contrast"] < 0.25
+    assert result["summary"]["pitch_range_st"] is not None
+    assert result["summary"]["pitch_range_st"] < 1.5
+    assert all(0.40 <= d["prominence"] <= 0.60 for d in result["syllable_details"])
+    assert not any(d["is_stressed"] for d in result["syllable_details"])
+
+
+def test_expressive_stress_timed_recording_reports_strong_contrast(
+    dummy_wav_factory: Callable[..., Path],
+) -> None:
+    sr = 22050
+    waveform = _synthesize_test_utterance(
+        sr,
+        vowel_specs=[
+            (0.18, 0.06, 115.0),
+            (0.38, 0.22, 185.0),
+            (0.76, 0.06, 115.0),
+            (0.96, 0.22, 185.0),
+        ],
+        amplitudes=[0.20, 0.85, 0.20, 0.85],
+    )
+    path = dummy_wav_factory("expressive.wav", sample_rate=sr, waveform=waveform)
+    result = analyze_prosody_recording(str(path))
+
+    assert result["summary"]["syllable_count"] == 4
+    assert result["summary"]["stress_contrast"] is not None
+    assert result["summary"]["stress_contrast"] >= 0.50
+    assert result["summary"]["pitch_range_st"] is not None
+    assert result["summary"]["pitch_range_st"] >= 4.0
+    details = result["syllable_details"]
+    assert details[0]["is_stressed"] is False
+    assert details[1]["is_stressed"] is True
+    assert details[2]["is_stressed"] is False
+    assert details[3]["is_stressed"] is True
