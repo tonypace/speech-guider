@@ -46,13 +46,14 @@ describe('SvgArticulatoryRenderer', () => {
         expect(renderer.$('constriction-airflow').getAttribute('opacity')).toBe('0');
     });
 
-    it('separates bilabial closure from incisor contact while retaining labiodental retraction', () => {
+    it('separates bilabial closure from incisor contact while preserving full lip contours and labiodental retraction', () => {
         renderer.mount();
         renderer.setState({ lip_aperture: 0, lip_protrusion: .5, labiodental_retraction: 0 });
         const seal = renderer.$('upper-lip-contact-glow');
         const lipX = Number(seal.getAttribute('cx'));
         expect(lipX).toBeLessThanOrEqual(30);
-        expect(renderer.$('lower-face').getAttribute('d')).toMatch(new RegExp(`^M ${lipX} 260 `));
+        expect(renderer.$('upper-face').getAttribute('d')).toMatch(/ 46 260$/);
+        expect(renderer.$('lower-face').getAttribute('d')).toMatch(/^M 46 260 /);
         const tooth = renderer.$('upper-teeth').getAttribute('d');
         expect(seal.getAttribute('opacity')).toBe('1');
         renderer.setState({ labiodental_retraction: 1 });

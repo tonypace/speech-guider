@@ -797,7 +797,7 @@ export class SvgArticulatoryRenderer {
         let clipX = 0;
 
         if (this._isEffectiveLipClosure(lipAperture)) {
-            clipX = Math.max(clipX, 30 - lipProtrusion * 0.2);
+            clipX = Math.max(clipX, 46 - lipProtrusion * 0.2);
         }
 
         if (this._isEffectiveTongueClosure(ttcd, lateralDrop)) {
@@ -882,9 +882,10 @@ export class SvgArticulatoryRenderer {
         const upperLipMidX = 22 - lpOffset * 0.45;
         const upperLipTipX = 27 - lpOffset;
         const upperLipLowX = 32 - lpOffset * 0.45;
-        // Bilabial closure is in front of the incisors, not against their surface.
-        const upperLipCornerX = 30 - lpOffset * 0.2;
-        const upperLipC3X = 27 - lpOffset * 0.2;
+        const upperLipCornerX = 46 - lpOffset * 0.2;
+        const upperLipC3X = 43 - lpOffset * 0.2;
+        // Place bilabial contact glow/seal ahead of the incisors without truncating lip contours.
+        const bilabialContactX = 30 - lpOffset * 0.4;
 
         const retractX = ldr * 12;
         const elevateY = ldr * 6 * clamp(1 - la / LIP_APERTURE_MAX, 0.25, 1);
@@ -948,7 +949,7 @@ export class SvgArticulatoryRenderer {
         for (const [key, name, closed, x, y] of [
             ['tip', 'tip-contact-glow', this._hasTipContactGlow(s.tongue_tip_constriction_degree, s.tongue_body_constriction_degree), tip.anchorX, tip.anchorY],
             ['body', 'body-contact-glow', this._hasBodyContactGlow(s.tongue_body_constriction_degree, s.tongue_tip_constriction_degree), body.anchorX, body.anchorY],
-            ['lip', 'upper-lip-contact-glow', this._hasLipContactGlow(s.lip_aperture, ldr), upperLipCornerX, 260],
+            ['lip', 'upper-lip-contact-glow', this._hasLipContactGlow(s.lip_aperture, ldr), bilabialContactX, 260],
             ['labiodental', 'labiodental-contact-glow', this._hasLabiodentalContactGlow(ldr), 50, 263],
         ]) {
             const point = this.$(name);
@@ -989,7 +990,7 @@ export class SvgArticulatoryRenderer {
                 ? (hasAcousticSibilance ? String(Number(clamp(0.35 + 0.6 * s.sibilance, 0.35, 0.95).toFixed(2))) : '0.9')
                 : '0';
             const exitY = (260 + lowerLipG0.y) / 2;
-            const exitX = Math.max(24, upperLipCornerX - 1);
+            const exitX = Math.max(24, bilabialContactX - 1);
             const tipX = Math.max(2, exitX - 20);
             const wingX = Math.max(4, exitX - 18);
             const midX = (exitX + tipX) / 2;
@@ -1104,7 +1105,7 @@ export class SvgArticulatoryRenderer {
         }
         if (lipContactSeal) {
             if (showHighlight && ldr < 0.5 && this._isEffectiveLipClosure(la)) {
-                lipContactSeal.setAttribute('cx', String(upperLipCornerX));
+                lipContactSeal.setAttribute('cx', String(bilabialContactX));
                 lipContactSeal.setAttribute('cy', '260');
                 lipContactSeal.setAttribute('opacity', '0.95');
             } else {
