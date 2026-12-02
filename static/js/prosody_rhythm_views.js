@@ -331,24 +331,122 @@ export function buildProfileComparison(phraseId, profileKey = 'dysfluent_hesitat
     return { phrase, natSyls, lrnSyls };
 }
 
-export function alignRecordPairToTetherItems(teacherRecord, studentRecord, phraseId = 'prepared', profileKey = 'dysfluent_hesitation') {
-    const base = getPhraseById(phraseId);
-    const useStudentRecord = Boolean(
-        studentRecord &&
-        (profileKey === 'recorded_take' || !profileKey || profileKey === 'dysfluent_hesitation') &&
-        ((Array.isArray(studentRecord.syllable_details) && studentRecord.syllable_details.length > 0) ||
-            (Array.isArray(studentRecord.syllable_onsets) && studentRecord.syllable_onsets.length > 0)),
-    );
+function computeActiveSpeechDuration(record, fallbackDur = 2.0) {
+    const details = Array.isArray(record?.syllable_details) ? record.syllable_details : [];
+    if (details.length >= 2) {
+        const firstT = Number(details[0].p_center_time ?? details[0].nucleus_time ?? 0);
+        const last = details[details.length - 1];
+        const lastT = Number(last.p_center_time ?? last.nucleus_time ?? firstT) + Number(last.vowel_duration || 0.15);
+        return Math.max(0.25, lastT - firstT);
+    }
+    const onsets = Array.isArray(record?.syllable_p_centers) && record.syllable_p_centers.length >= 2
+        ? record.syllable_p_centers
+        : (Array.isArray(record?.syllable_onsets) ? record.syllable_onsets : []);
+    if (onsets.length >= 2) {
+        return Math.max(0.25, Number(onsets[onsets.length - 1]) - Number(onsets[0]) + 0.15);
+    }
+    return Math.max(0.4, Number(record?.summary?.duration_seconds) || fallbackDur);
+}
 
-    if (!useStudentRecord) {
+function alignSyllablesMonotonicDP(natSyls, stuSyls) {
+    const n = natSyls.length;
+    const m = stuSyls.length;
+    const mapping = new Array(n).fill(null);
+    if (n === 0 || m === 0) return mapping;
+    if (n === m) {
+        for (let i = 0; i < n; i += 1) mapping[i] = stuSyls[i];
+        return mapping;
+    }
+
+    const natStart = natSyls[0].beat;
+    const natSpan = Math.max(0.01, natSyls[n - 1].beat - natStart);
+    const stuStart = stuSyls[0].beat;
+    const stuSpan = Math.max(0.01, stuSyls[m - 1].beat - stuStart);
+    const cost = (i, j) => {
+        const u = n > 1 ? (natSyls[i].beat - natStart) / natSpan : 0;
+        const v = m > 1 ? (stuSyls[j].beat - stuStart) / stuSpan : 0;
+        const sDiff = Math.abs(Number(natSyls[i].stress ?? 0.5) - Number(stuSyls[j].stress ?? 0.5));
+        return Math.abs(u - v) + 0.15 * sDiff;
+    };
+
+    if (m < n) {
+        // Match all M student syllables strictly monotonically onto M of N reference slots.
+        const dp = Array.from({ length: m }, () => new Array(n).fill(Infinity));
+        const prev = Array.from({ length: m }, () => new Array(n).fill(-1));
+        for (let i = 0; i <= n - m; i += 1) dp[0][i] = cost(i, 0);
+        for (let j = 1; j < m; j += 1) {
+            let bestPrev = Infinity;
+            let bestPrevIdx = -1;
+            for (let i = j; i <= n - (m - j); i += 1) {
+                if (dp[j - 1][i - 1] < bestPrev) {
+                    bestPrev = dp[j - 1][i - 1];
+                    bestPrevIdx = i - 1;
+                }
+                dp[j][i] = bestPrev + cost(i, j);
+                prev[j][i] = bestPrevIdx;
+            }
+        }
+        let bestLast = Infinity;
+        let curI = m - 1;
+        for (let i = m - 1; i < n; i += 1) {
+            if (dp[m - 1][i] < bestLast) {
+                bestLast = dp[m - 1][i];
+                curI = i;
+            }
+        }
+        for (let j = m - 1; j >= 0; j -= 1) {
+            mapping[curI] = stuSyls[j];
+            curI = prev[j][curI];
+        }
+        return mapping;
+    }
+
+    // m > n: Match all N reference slots strictly monotonically onto N of M student syllables.
+    const dp = Array.from({ length: n }, () => new Array(m).fill(Infinity));
+    const prev = Array.from({ length: n }, () => new Array(m).fill(-1));
+    for (let j = 0; j <= m - n; j += 1) dp[0][j] = cost(0, j);
+    for (let i = 1; i < n; i += 1) {
+        let bestPrev = Infinity;
+        let bestPrevIdx = -1;
+        for (let j = i; j <= m - (n - i); j += 1) {
+            if (dp[i - 1][j - 1] < bestPrev) {
+                bestPrev = dp[i - 1][j - 1];
+                bestPrevIdx = j - 1;
+            }
+            dp[i][j] = bestPrev + cost(i, j);
+            prev[i][j] = bestPrevIdx;
+        }
+    }
+    let bestLast = Infinity;
+    let curJ = n - 1;
+    for (let j = n - 1; j < m; j += 1) {
+        if (dp[n - 1][j] < bestLast) {
+            bestLast = dp[n - 1][j];
+            curJ = j;
+        }
+    }
+    for (let i = n - 1; i >= 0; i -= 1) {
+        mapping[i] = stuSyls[curJ];
+        curJ = prev[i][curJ];
+    }
+    return mapping;
+}
+
+export function alignRecordPairToTetherItems(teacherRecord, studentRecord, phraseId = 'prepared', profileKey = undefined) {
+    const base = getPhraseById(phraseId);
+    const wantsRecorded = profileKey === 'recorded_take' || profileKey === undefined || profileKey === null || profileKey === '';
+
+    if (!wantsRecorded) {
         return {
             ...buildProfileComparison(phraseId, profileKey),
             sourceMode: 'preset',
+            hasExplicitTeacher: false,
+            phraseMismatch: false,
         };
     }
 
-    const rawStudentSyls = recordToSyllableItems(studentRecord, 4.0);
     const teacherSylsFromRecord = teacherRecord ? recordToSyllableItems(teacherRecord, 4.0) : [];
+    const hasExplicitTeacher = Boolean(teacherRecord && teacherSylsFromRecord.length >= 2);
     const rawTeacherSyls = (teacherSylsFromRecord.length >= 2 || base.syllables.length < 2)
         ? (teacherSylsFromRecord.length > 0 ? teacherSylsFromRecord : base.syllables)
         : base.syllables;
@@ -362,40 +460,56 @@ export function alignRecordPairToTetherItems(teacherRecord, studentRecord, phras
         vowel: base.syllables[idx]?.vowel || s.vowel || `S${idx + 1}`,
     }));
 
+    const hasStudentSyllables = Boolean(
+        studentRecord &&
+        ((Array.isArray(studentRecord.syllable_details) && studentRecord.syllable_details.length > 0) ||
+            (Array.isArray(studentRecord.syllable_onsets) && studentRecord.syllable_onsets.length > 0)),
+    );
+
+    if (!hasStudentSyllables) {
+        return {
+            phrase: base,
+            natSyls,
+            lrnSyls: [],
+            sourceMode: 'awaiting_recording',
+            hasExplicitTeacher,
+            phraseMismatch: false,
+        };
+    }
+
+    const rawStudentSyls = recordToSyllableItems(studentRecord, 4.0);
     if (rawStudentSyls.length === 0) {
         return {
             phrase: base,
             natSyls,
-            lrnSyls: natSyls.map((nat) => ({
-                ...nat,
-                rawBeat: nat.beat,
-                normBeat: nat.beat,
-                isMissing: true,
-                hasBlockBefore: false,
-                blockMs: 0,
-                isProlonged: false,
-                isClipped: false,
-                crashedPause: false,
-                isStuttered: false,
-            })),
-            sourceMode: teacherSylsFromRecord.length >= 2 ? 'recorded_pair' : 'student_record',
+            lrnSyls: [],
+            sourceMode: 'awaiting_recording',
+            hasExplicitTeacher,
+            phraseMismatch: false,
         };
     }
 
-    const studentDur = Math.max(0.4, Number(studentRecord.summary?.duration_seconds) || 2.0);
-    const teacherDur = Math.max(0.4, Number(teacherRecord?.summary?.duration_seconds) || (60 / base.bpm) * 4.0);
+    const studentDur = computeActiveSpeechDuration(studentRecord, 2.0);
+    const teacherDur = hasExplicitTeacher
+        ? computeActiveSpeechDuration(teacherRecord, (60 / base.bpm) * 4.0)
+        : (60 / base.bpm) * 4.0;
     const rateRatio = teacherDur / studentDur;
 
-    const alignedCount = Math.min(count, rawStudentSyls.length);
-    const firstNat = natSyls[0].beat;
-    const lastNat = natSyls[alignedCount - 1].beat;
-    const firstStu = rawStudentSyls[0].beat;
-    const lastStu = rawStudentSyls[alignedCount - 1].beat;
+    const matchedStu = alignSyllablesMonotonicDP(natSyls, rawStudentSyls);
+    const matchedIndices = matchedStu.map((s, idx) => (s ? idx : -1)).filter((idx) => idx >= 0);
+    const firstMatchedIdx = matchedIndices[0] ?? 0;
+    const lastMatchedIdx = matchedIndices[matchedIndices.length - 1] ?? 0;
+    const firstNat = natSyls[firstMatchedIdx].beat;
+    const lastNat = natSyls[lastMatchedIdx].beat;
+    const firstStu = matchedStu[firstMatchedIdx]?.beat ?? rawStudentSyls[0].beat;
+    const lastStu = matchedStu[lastMatchedIdx]?.beat ?? rawStudentSyls[rawStudentSyls.length - 1].beat;
     const natSpan = Math.max(0.25, lastNat - firstNat);
     const stuSpan = Math.max(0.25, lastStu - firstStu);
 
+    let lastMatchedStu = null;
+    let lastMatchedNat = null;
     const lrnSyls = natSyls.map((nat, idx) => {
-        const stu = rawStudentSyls[idx];
+        const stu = matchedStu[idx];
         if (!stu) {
             return {
                 ...nat,
@@ -412,19 +526,21 @@ export function alignRecordPairToTetherItems(teacherRecord, studentRecord, phras
                 isStuttered: false,
             };
         }
-        const normBeat = alignedCount === 1
+        const normBeat = matchedIndices.length <= 1
             ? nat.beat
             : Number((firstNat + ((stu.beat - firstStu) / stuSpan) * natSpan).toFixed(3));
-        const rawBeat = Number(Math.max(0.08, Math.min(4.6, normBeat / Math.max(0.5, Math.min(2.0, rateRatio)))).toFixed(3));
+        const rawBeat = Number(Math.max(0.08, Math.min(4.55, normBeat / Math.max(0.5, Math.min(2.0, rateRatio)))).toFixed(3));
         const durRatio = stu.dur / Math.max(0.05, nat.dur);
-        const prevStuEnd = idx > 0 ? rawStudentSyls[idx - 1].beat + rawStudentSyls[idx - 1].dur : 0;
-        const prevNatEnd = idx > 0 ? natSyls[idx - 1].beat + natSyls[idx - 1].dur : 0;
-        const gapExcessBeats = (stu.beat - prevStuEnd) - (nat.beat - prevNatEnd);
-        const hasBlockBefore = idx > 0 && gapExcessBeats > 0.24;
+        const prevStuEnd = lastMatchedStu ? lastMatchedStu.beat + lastMatchedStu.dur : 0;
+        const prevNatEnd = lastMatchedNat ? lastMatchedNat.beat + lastMatchedNat.dur : 0;
+        const gapExcessBeats = lastMatchedStu ? (stu.beat - prevStuEnd) - (nat.beat - prevNatEnd) : 0;
+        const hasBlockBefore = Boolean(lastMatchedStu) && gapExcessBeats > 0.24;
         const blockMs = hasBlockBefore ? Math.round(gapExcessBeats * (60 / base.bpm) * 1000) : 0;
         const isProlonged = nat.isGhost && durRatio >= 1.42;
         const isClipped = !nat.isGhost && durRatio <= 0.64;
-        const crashedPause = idx > 0 && (nat.beat - prevNatEnd) >= 0.30 && (stu.beat - prevStuEnd) <= 0.14;
+        const crashedPause = Boolean(lastMatchedStu) && (nat.beat - prevNatEnd) >= 0.30 && (stu.beat - prevStuEnd) <= 0.14;
+        lastMatchedStu = stu;
+        lastMatchedNat = nat;
 
         return {
             ...nat,
@@ -444,11 +560,19 @@ export function alignRecordPairToTetherItems(teacherRecord, studentRecord, phras
         };
     });
 
+    const phraseMismatch = Boolean(
+        studentRecord?.phrase_id &&
+        studentRecord.phrase_id !== phraseId &&
+        !(phraseId === 'custom' && studentRecord.phrase_id === 'custom'),
+    );
+
     return {
         phrase: base,
         natSyls,
         lrnSyls,
-        sourceMode: teacherRecord ? 'recorded_pair' : 'recorded_vs_phrase',
+        sourceMode: hasExplicitTeacher ? 'recorded_pair' : 'recorded_vs_phrase',
+        hasExplicitTeacher,
+        phraseMismatch,
     };
 }
 
@@ -457,7 +581,7 @@ export function alignRecordPairToTetherItems(teacherRecord, studentRecord, phras
  */
 export function renderVocAlignTetherDiagnosticSVG({
     phraseId = 'prepared',
-    profileKey = 'dysfluent_hesitation',
+    profileKey = 'recorded_take',
     normFactor = 1.0,
     teacherRecord = null,
     studentRecord = null,
@@ -465,7 +589,8 @@ export function renderVocAlignTetherDiagnosticSVG({
     const parsedNorm = Number(normFactor);
     const nf = Math.max(0, Math.min(1, Number.isFinite(parsedNorm) ? parsedNorm : 1.0));
     const aligned = alignRecordPairToTetherItems(teacherRecord, studentRecord, phraseId, profileKey);
-    const { natSyls, lrnSyls, sourceMode } = aligned;
+    const { natSyls, lrnSyls, sourceMode, hasExplicitTeacher, phraseMismatch } = aligned;
+    const hasLearnerTake = lrnSyls.length > 0 && sourceMode !== 'awaiting_recording';
 
     const maxBeat = 4.65;
     const leftPad = 48;
@@ -474,7 +599,10 @@ export function renderVocAlignTetherDiagnosticSVG({
     const beatToX = (b) => leftPad + (Math.max(0, Math.min(maxBeat, b)) / maxBeat) * spanW;
 
     const items = natSyls.map((nat, idx) => {
-        const lrn = lrnSyls[idx] || nat;
+        const lrn = hasLearnerTake ? (lrnSyls[idx] || nat) : null;
+        if (!lrn) {
+            return { ...nat, lrn: null, displayBeat: nat.beat, inBeatBin: false, strokeColor: '#64748b', ribbonFill: 'rgba(100, 116, 139, 0.14)' };
+        }
         const displayBeat = lrn.rawBeat * (1 - nf) + lrn.normBeat * nf;
         const offsetBeats = displayBeat - nat.beat;
         const inBeatBin = Math.abs(offsetBeats) <= 0.095 && !lrn.hasBlockBefore && !lrn.isStuttered;
@@ -517,6 +645,8 @@ export function renderVocAlignTetherDiagnosticSVG({
     const gutterY = 100;
     const lrnTrackY = 200;
     const lrnTrackH = 92;
+    const topLabel = hasExplicitTeacher ? 'TEACHER TAKE' : 'REFERENCE';
+    const learnerLabel = phraseMismatch ? 'LEARNER TAKE (recorded for another phrase)' : 'LEARNER TAKE';
 
     let svg = `
     <svg data-prosody-tether-svg="true" data-source-mode="${escapeHtml(sourceMode)}" viewBox="0 0 960 320" class="w-full h-auto rounded-lg bg-slate-950 shadow-inner">
@@ -539,14 +669,14 @@ export function renderVocAlignTetherDiagnosticSVG({
       <!-- Track Containers -->
       <rect x="14" y="${natTrackY}" width="932" height="${natTrackH}" rx="7" fill="rgba(15, 23, 42, 0.90)" stroke="rgba(56, 189, 248, 0.35)" />
       <text x="24" y="${natTrackY + 16}" fill="#38bdf8" font-size="10.5" font-weight="800">
-        REFERENCE
+        ${escapeHtml(topLabel)}
       </text>
 
       <rect x="14" y="${gutterY}" width="932" height="${lrnTrackY - gutterY}" fill="rgba(2, 6, 23, 0.82)" />
 
       <rect x="14" y="${lrnTrackY}" width="932" height="${lrnTrackH}" rx="7" fill="rgba(15, 23, 42, 0.90)" stroke="rgba(244, 63, 94, 0.35)" />
       <text x="24" y="${lrnTrackY + 16}" fill="#f8fafc" font-size="10.5" font-weight="800">
-        LEARNER TAKE
+        ${escapeHtml(learnerLabel)}
       </text>
     `;
 
@@ -572,23 +702,49 @@ export function renderVocAlignTetherDiagnosticSVG({
         }
     });
 
+    if (!hasLearnerTake) {
+        svg += `
+          <text x="480" y="${lrnTrackY + 56}" text-anchor="middle" fill="#94a3b8" font-size="12" font-weight="600">
+            Hold Record (or use Live Flow Guide) to capture your take — or choose a Demo profile above
+          </text>
+        `;
+    }
+
     // Syllables, Clean Direct Elastic Tethers & Tear Zones
     let minLearnerX = 28;
     let prevLearnerRightX = 28;
     items.forEach((it, idx) => {
         const nx = beatToX(it.beat);
-        const nw = Math.max(22, (it.dur / maxBeat) * spanW);
+        const nw = Math.min(Math.max(22, (it.dur / maxBeat) * spanW), Math.max(22, rightPad - nx));
         const showPre = !it.isGhost && (it.pre || '').length >= 2 && it.preDur > 0;
         const nPreW = showPre ? Math.max(14, (it.preDur / maxBeat) * spanW) : 0;
-
-        const rawLx = beatToX(it.displayBeat);
-        const lx = Math.max(rawLx, minLearnerX + (it.lrn.hasBlockBefore ? 40 : 0));
-        const lw = Math.max(22, (it.lrn.dur / maxBeat) * spanW);
-        minLearnerX = lx + lw + 4;
 
         const natTop = it.isGhost ? natTrackY + 42 : natTrackY + 32;
         const natH = it.isGhost ? 26 : 38;
         const natBot = natTop + natH;
+
+        // Native Pre-Beat Consonant + Capsule + ♦ P-Center
+        if (nPreW > 0 && !it.isGhost) {
+            svg += `
+              <rect x="${nx - nPreW}" y="${natTop + 5}" width="${nPreW}" height="${natH - 10}" rx="4" fill="url(#pl-hatch-pre)" stroke="#f59e0b" stroke-width="1.2" />
+              <text x="${nx - nPreW / 2}" y="${natTop + natH / 2 + 3}" text-anchor="middle" fill="#fde68a" font-size="9" font-family="monospace" font-weight="800">${escapeHtml(it.pre)}-</text>
+            `;
+        }
+        svg += `
+          <rect x="${nx}" y="${natTop}" width="${nw}" height="${natH}" rx="${it.isGhost ? 12 : 7}" fill="${it.isGhost ? 'rgba(30, 41, 59, 0.85)' : 'rgba(14, 116, 144, 0.45)'}" stroke="${it.isGhost ? '#64748b' : '#38bdf8'}" stroke-width="1.6" />
+          <polygon points="${nx},${natTop + natH / 2 - 5} ${nx + 5},${natTop + natH / 2} ${nx},${natTop + natH / 2 + 5} ${nx - 5},${natTop + natH / 2}" fill="#fbbf24" />
+          <text x="${nx + nw / 2}" y="${natTop + natH / 2 + 4}" text-anchor="middle" fill="#f8fafc" font-size="${it.isGhost ? 10 : 11.5}" font-weight="800">${escapeHtml(it.text)}</text>
+        `;
+
+        if (!it.lrn) return;
+
+        const remainingSyls = Math.max(0, items.length - 1 - idx);
+        const maxAllowedX = Math.max(leftPad, rightPad - 24 - remainingSyls * 24);
+        const rawLx = beatToX(it.displayBeat);
+        const lx = Math.min(maxAllowedX, Math.max(rawLx, minLearnerX + (it.lrn.hasBlockBefore ? 40 : 0)));
+        const maxCapW = Math.max(18, rightPad - lx - remainingSyls * 4);
+        const lw = Math.min(maxCapW, Math.max(22, (it.lrn.dur / maxBeat) * spanW));
+        minLearnerX = lx + lw + 4;
 
         const lrnTop = it.isGhost && !it.lrn.isProlonged ? lrnTrackY + 38 : lrnTrackY + 28;
         const lrnH = it.isGhost && !it.lrn.isProlonged ? 28 : 40;
@@ -613,26 +769,15 @@ export function renderVocAlignTetherDiagnosticSVG({
             `;
         }
 
-        // Native Pre-Beat Consonant + Capsule + ♦ P-Center
-        if (nPreW > 0 && !it.isGhost) {
-            svg += `
-              <rect x="${nx - nPreW}" y="${natTop + 5}" width="${nPreW}" height="${natH - 10}" rx="4" fill="url(#pl-hatch-pre)" stroke="#f59e0b" stroke-width="1.2" />
-              <text x="${nx - nPreW / 2}" y="${natTop + natH / 2 + 3}" text-anchor="middle" fill="#fde68a" font-size="9" font-family="monospace" font-weight="800">${escapeHtml(it.pre)}-</text>
-            `;
-        }
-        svg += `
-          <rect x="${nx}" y="${natTop}" width="${nw}" height="${natH}" rx="${it.isGhost ? 12 : 7}" fill="${it.isGhost ? 'rgba(30, 41, 59, 0.85)' : 'rgba(14, 116, 144, 0.45)'}" stroke="${it.isGhost ? '#64748b' : '#38bdf8'}" stroke-width="1.6" />
-          <polygon points="${nx},${natTop + natH / 2 - 5} ${nx + 5},${natTop + natH / 2} ${nx},${natTop + natH / 2 + 5} ${nx - 5},${natTop + natH / 2}" fill="#fbbf24" />
-          <text x="${nx + nw / 2}" y="${natTop + natH / 2 + 4}" text-anchor="middle" fill="#f8fafc" font-size="${it.isGhost ? 10 : 11.5}" font-weight="800">${escapeHtml(it.text)}</text>
-        `;
-
         // Learner Capsule + Callouts
         if (it.lrn.isClipped) {
-            const fullW = Math.max(lw + 14, nw);
-            svg += `
-              <rect x="${lx + lw}" y="${lrnTop}" width="${fullW - lw}" height="${lrnH}" rx="4" fill="rgba(249, 115, 22, 0.15)" stroke="#fb923c" stroke-dasharray="3 2" />
-              <line x1="${lx + lw}" y1="${lrnTop - 6}" x2="${lx + lw}" y2="${lrnTop + lrnH + 6}" stroke="#f43f5e" stroke-width="2.2" />
-            `;
+            const fullW = Math.min(Math.max(lw + 14, nw), Math.max(lw, rightPad - lx));
+            if (fullW > lw) {
+                svg += `
+                  <rect x="${lx + lw}" y="${lrnTop}" width="${fullW - lw}" height="${lrnH}" rx="4" fill="rgba(249, 115, 22, 0.15)" stroke="#fb923c" stroke-dasharray="3 2" />
+                  <line x1="${lx + lw}" y1="${lrnTop - 6}" x2="${lx + lw}" y2="${lrnTop + lrnH + 6}" stroke="#f43f5e" stroke-width="2.2" />
+                `;
+            }
         }
         svg += `
           <rect x="${lx}" y="${lrnTop}" width="${lw}" height="${lrnH}" rx="${it.isGhost && !it.lrn.isProlonged ? 12 : 7}" fill="rgba(15, 23, 42, 0.92)" stroke="${it.strokeColor}" stroke-width="2" />
@@ -651,6 +796,212 @@ export function renderVocAlignTetherDiagnosticSVG({
     return svg;
 }
 
+export function computeFlowArcApexY(s1, s2) {
+    const y1 = s1.isGhost ? 206 - s1.rampProgress * 40 : 120;
+    const y2 = s2.isGhost ? 206 - s2.rampProgress * 40 : 120;
+    const ioi = Math.max(0.12, s2.beat - s1.beat);
+    const apexLift = s2.isGhost ? Math.min(32, 14 + ioi * 30) : Math.min(82, 46 + ioi * 60);
+    const apexY = Math.max(62, Math.min(y1, y2) - apexLift);
+    return { y1, y2, apexY };
+}
+
+function computeFlowBallPosition(syls, clampedBeat) {
+    if (!Array.isArray(syls) || syls.length === 0) return 120;
+    const yFor = (s) => (s.isGhost ? 206 - s.rampProgress * 40 : 120);
+    if (clampedBeat <= syls[0].beat) return yFor(syls[0]);
+    const last = syls[syls.length - 1];
+    if (clampedBeat >= last.beat) return yFor(last);
+    for (let i = 0; i < syls.length - 1; i += 1) {
+        const s1 = syls[i];
+        const s2 = syls[i + 1];
+        if (clampedBeat >= s1.beat && clampedBeat <= s2.beat) {
+            const u = (clampedBeat - s1.beat) / Math.max(0.05, s2.beat - s1.beat);
+            const { y1, y2, apexY } = computeFlowArcApexY(s1, s2);
+            return (1 - u) * (1 - u) * y1 + 2 * (1 - u) * u * apexY + u * u * y2;
+        }
+    }
+    return yFor(last);
+}
+
+export function buildFlowPerformerTrails(phrase, performer = 'bot_native', liveRecord = null) {
+    const syls = phrase?.syllables || [];
+    if (performer === 'recorded_take') {
+        const recordedItems = liveRecord ? recordToSyllableItems(liveRecord, 4.0) : [];
+        if (recordedItems.length === 0) return [];
+        const matched = alignSyllablesMonotonicDP(syls, recordedItems);
+        return syls.map((s, idx) => {
+            const stu = matched[idx];
+            if (!stu) {
+                return {
+                    perfBeat: s.beat,
+                    perfDur: s.dur,
+                    kind: 'missing',
+                    label: s.text,
+                    pitchST: s.pitchST,
+                    isGhost: s.isGhost,
+                    isMissing: true,
+                };
+            }
+            return {
+                perfBeat: stu.beat,
+                perfDur: stu.dur,
+                kind: 'recorded',
+                label: s.text,
+                pitchST: stu.pitchST,
+                isGhost: s.isGhost,
+                isMissing: false,
+            };
+        });
+    }
+
+    return syls.map((s, idx) => {
+        if (performer === 'bot_dysfluent') {
+            const bloat = s.isGhost && idx >= 4 && idx <= 6;
+            const block = !s.isGhost && idx >= Math.floor(syls.length * 0.6);
+            return {
+                perfBeat: Number(Math.min(3.85, s.beat + (block ? 0.20 : 0)).toFixed(3)),
+                perfDur: Number((s.dur * (bloat ? 2.2 : 1.0)).toFixed(3)),
+                kind: block ? 'hesitation_block' : (bloat ? 'prolongation' : 'fluent'),
+                label: s.text,
+                pitchST: s.pitchST,
+                isGhost: s.isGhost,
+                isMissing: false,
+            };
+        }
+        if (performer === 'bot_choppy') {
+            return {
+                perfBeat: Number(Math.min(3.88, s.beat + (s.pre && s.pre.length >= 2 ? 0.14 : 0.04)).toFixed(3)),
+                perfDur: Number((s.dur * (s.isGhost ? 1.95 : 0.78)).toFixed(3)),
+                kind: s.isGhost ? 'prolongation' : 'choppy',
+                label: s.text,
+                pitchST: s.pitchST,
+                isGhost: s.isGhost,
+                isMissing: false,
+            };
+        }
+        return {
+            perfBeat: s.beat,
+            perfDur: s.dur,
+            kind: 'fluent',
+            label: s.text,
+            pitchST: s.pitchST,
+            isGhost: s.isGhost,
+            isMissing: false,
+        };
+    });
+}
+
+function formatFlowBar2Label(performer, isAutoRecording = false) {
+    if (isAutoRecording) return 'BAR 2: LIVE RESPONSE (RECORDING…)';
+    const labels = {
+        recorded_take: 'LIVE MIC TAKE',
+        bot_native: 'DEMO: FLUENT',
+        bot_dysfluent: 'DEMO: DYSFLUENT',
+        bot_choppy: 'DEMO: CHOPPY',
+    };
+    return `BAR 2: LIVE RESPONSE (${labels[performer] || String(performer).toUpperCase()})`;
+}
+
+export function updateFlowMatrixFrame(stageEl, {
+    phraseId = 'prepared',
+    beat = 0.0,
+    isResponseBar = false,
+    performer = 'recorded_take',
+    isAutoRecording = false,
+} = {}) {
+    const svg = stageEl?.querySelector?.('[data-prosody-flow-svg="true"]');
+    if (!svg) return false;
+    const phrase = getPhraseById(phraseId);
+    const syls = phrase.syllables;
+    const clampedBeat = ((Number(beat) % 4.0) + 4.0) % 4.0;
+    const leftX = 48;
+    const rightX = 932;
+    const width = rightX - leftX;
+    const beatToX = (b) => leftX + (Math.max(0, Math.min(4.0, b)) / 4.0) * width;
+
+    const bar1Box = svg.querySelector('[data-flow-bar1-box]');
+    const bar1Fill = svg.querySelector('[data-flow-bar1-fill]');
+    const bar1Label = svg.querySelector('[data-flow-bar1-label]');
+    const bar2Box = svg.querySelector('[data-flow-bar2-box]');
+    const bar2Fill = svg.querySelector('[data-flow-bar2-fill]');
+    const bar2Label = svg.querySelector('[data-flow-bar2-label]');
+    if (bar1Box) {
+        bar1Box.setAttribute('stroke', !isResponseBar ? '#38bdf8' : '#475569');
+        bar1Box.setAttribute('stroke-width', !isResponseBar ? '1.6' : '1');
+    }
+    if (bar1Fill) bar1Fill.setAttribute('width', String(!isResponseBar ? (440 * clampedBeat) / 4.0 : 440));
+    if (bar1Label) {
+        bar1Label.setAttribute('fill', !isResponseBar ? '#7dd3fc' : '#94a3b8');
+        bar1Label.textContent = `BAR 1: NATIVE MODEL CALL ${!isResponseBar && clampedBeat >= 3.35 ? '· 🌬️ INHALE PICKUP!' : `(Beat ${(clampedBeat + 1).toFixed(1)})`}`;
+    }
+    const bar2Stroke = isAutoRecording ? '#ef4444' : (isResponseBar ? '#10b981' : '#475569');
+    if (bar2Box) {
+        bar2Box.setAttribute('stroke', bar2Stroke);
+        bar2Box.setAttribute('stroke-width', isResponseBar ? '1.8' : '1');
+    }
+    if (bar2Fill) {
+        bar2Fill.setAttribute('width', String(isResponseBar ? (476 * clampedBeat) / 4.0 : 0));
+        bar2Fill.setAttribute('fill', isAutoRecording ? 'rgba(239, 68, 68, 0.28)' : 'rgba(16, 185, 129, 0.25)');
+    }
+    if (bar2Label) {
+        bar2Label.setAttribute('fill', isAutoRecording ? '#fca5a5' : (isResponseBar ? '#6ee7b7' : '#94a3b8'));
+        bar2Label.textContent = formatFlowBar2Label(performer, isAutoRecording);
+    }
+
+    const laneBox = svg.querySelector('[data-flow-lane-box]');
+    if (laneBox) {
+        laneBox.setAttribute('stroke', isAutoRecording ? '#ef4444' : (isResponseBar ? '#10b981' : 'rgba(148, 163, 184, 0.25)'));
+    }
+
+    const arcEl = svg.querySelector('[data-flow-arc]');
+    if (arcEl) {
+        arcEl.setAttribute('stroke', isResponseBar ? 'rgba(16, 185, 129, 0.45)' : 'rgba(56, 189, 248, 0.45)');
+    }
+
+    phrase.feet.forEach((f, idx) => {
+        const active = clampedBeat >= f.startBeat && clampedBeat < f.endBeat;
+        const rect = svg.querySelector(`[data-flow-foot-rect="${idx}"]`);
+        const text = svg.querySelector(`[data-flow-foot-text="${idx}"]`);
+        if (rect) {
+            rect.setAttribute('fill', active ? 'rgba(99, 102, 241, 0.26)' : 'rgba(30, 41, 59, 0.75)');
+            rect.setAttribute('stroke', active ? '#38bdf8' : 'rgba(148, 163, 184, 0.25)');
+        }
+        if (text) text.setAttribute('fill', active ? '#f8fafc' : '#94a3b8');
+    });
+
+    syls.forEach((s, idx) => {
+        const isActive = clampedBeat >= s.beat - 0.03 && clampedBeat <= s.beat + s.dur;
+        const wipePct = Math.max(0, Math.min(1, (clampedBeat - s.beat) / Math.max(0.05, s.dur)));
+        const rect = svg.querySelector(`[data-flow-syl-rect="${idx}"]`);
+        const wipe = svg.querySelector(`[data-flow-syl-wipe="${idx}"]`);
+        if (rect) {
+            rect.setAttribute('stroke', isActive ? '#34d399' : (s.isGhost ? '#64748b' : '#38bdf8'));
+            rect.setAttribute('stroke-width', s.isGhost ? '1.5' : (isActive ? '2.4' : '1.7'));
+        }
+        if (wipe) {
+            const fullW = Number(wipe.dataset.fullWidth || 0);
+            wipe.setAttribute('width', String((fullW * wipePct).toFixed(2)));
+            wipe.setAttribute('fill', isResponseBar ? 'url(#fm-warm-wipe)' : 'url(#fm-call-wipe)');
+        }
+    });
+
+    const playX = beatToX(clampedBeat);
+    const ballY = computeFlowBallPosition(syls, clampedBeat);
+    const playhead = svg.querySelector('[data-flow-playhead]');
+    const ball = svg.querySelector('[data-flow-ball]');
+    if (playhead) {
+        playhead.setAttribute('x1', String(playX));
+        playhead.setAttribute('x2', String(playX));
+        playhead.setAttribute('stroke', isAutoRecording ? '#f87171' : (isResponseBar ? '#34d399' : '#38bdf8'));
+    }
+    if (ball) {
+        ball.setAttribute('cx', String(playX));
+        ball.setAttribute('cy', String(ballY));
+        ball.setAttribute('fill', isAutoRecording ? '#ef4444' : (isResponseBar ? '#10b981' : '#38bdf8'));
+    }
+    return true;
+}
+
 /**
  * Live Flow Guide Winner: Render Stationary 16-Slot Prosodic Flow Matrix + Bouncing Ball + Bar 2 Ghost Trail SVG.
  */
@@ -658,8 +1009,9 @@ export function renderFlowMatrixTrainerSVG({
     phraseId = 'prepared',
     beat = 0.0,
     isResponseBar = false,
-    performer = 'bot_native',
+    performer = 'recorded_take',
     liveRecord = null,
+    isAutoRecording = false,
 } = {}) {
     const phrase = getPhraseById(phraseId);
     const syls = phrase.syllables;
@@ -669,45 +1021,14 @@ export function renderFlowMatrixTrainerSVG({
     const width = rightX - leftX;
     const beatToX = (b) => leftX + (Math.max(0, Math.min(4.0, b)) / 4.0) * width;
     const subLabels = ['1', 'e', '&', 'a', '2', 'e', '&', 'a', '3', 'e', '&', 'a', '4', 'e', '&', 'a'];
+    const perfTrails = buildFlowPerformerTrails(phrase, performer, liveRecord);
 
-    const recordedItems = liveRecord ? recordToSyllableItems(liveRecord, 4.0) : [];
-    const perfTrails = syls.map((s, idx) => {
-        if (performer === 'recorded_take' && recordedItems[idx]) {
-            return {
-                perfBeat: recordedItems[idx].beat,
-                perfDur: recordedItems[idx].dur,
-                kind: 'recorded',
-                label: s.text,
-            };
-        }
-        if (performer === 'bot_dysfluent') {
-            const bloat = s.isGhost && idx >= 4 && idx <= 6;
-            const block = !s.isGhost && idx >= Math.floor(syls.length * 0.6);
-            return {
-                perfBeat: Number(Math.min(3.85, s.beat + (block ? 0.20 : 0)).toFixed(3)),
-                perfDur: Number((s.dur * (bloat ? 2.2 : 1.0)).toFixed(3)),
-                kind: block ? 'hesitation_block' : (bloat ? 'prolongation' : 'fluent'),
-                label: s.text,
-            };
-        }
-        if (performer === 'bot_choppy') {
-            return {
-                perfBeat: Number(Math.min(3.88, s.beat + (s.pre && s.pre.length >= 2 ? 0.14 : 0.04)).toFixed(3)),
-                perfDur: Number((s.dur * (s.isGhost ? 1.95 : 0.78)).toFixed(3)),
-                kind: s.isGhost ? 'prolongation' : 'choppy',
-                label: s.text,
-            };
-        }
-        return {
-            perfBeat: s.beat,
-            perfDur: s.dur,
-            kind: 'fluent',
-            label: s.text,
-        };
-    });
+    const bar2Stroke = isAutoRecording ? '#ef4444' : (isResponseBar ? '#10b981' : '#475569');
+    const bar2FillColor = isAutoRecording ? 'rgba(239, 68, 68, 0.28)' : 'rgba(16, 185, 129, 0.25)';
+    const bar2TextColor = isAutoRecording ? '#fca5a5' : (isResponseBar ? '#6ee7b7' : '#94a3b8');
 
     let svg = `
-    <svg data-prosody-flow-svg="true" viewBox="0 0 960 356" class="w-full h-auto rounded-lg bg-slate-950 shadow-inner">
+    <svg data-prosody-flow-svg="true" data-performer="${escapeHtml(performer)}" viewBox="0 0 960 356" class="w-full h-auto rounded-lg bg-slate-950 shadow-inner">
       <defs>
         <pattern id="fm-amber-hatch" width="8" height="8" patternTransform="rotate(-45 0 0)" patternUnits="userSpaceOnUse">
           <rect width="8" height="8" fill="rgba(245, 158, 11, 0.18)" />
@@ -728,28 +1049,28 @@ export function renderFlowMatrixTrainerSVG({
       </defs>
 
       <!-- Top 2-Bar Call-and-Response HUD -->
-      <rect x="16" y="6" width="440" height="22" rx="5" fill="rgba(15, 23, 42, 0.92)" stroke="${!isResponseBar ? '#38bdf8' : '#475569'}" stroke-width="${!isResponseBar ? 1.6 : 1}" />
-      <rect x="16" y="6" width="${!isResponseBar ? (440 * clampedBeat) / 4.0 : 440}" height="22" rx="5" fill="rgba(56, 189, 248, 0.22)" />
-      <text x="26" y="21" fill="${!isResponseBar ? '#7dd3fc' : '#94a3b8'}" font-size="10" font-weight="800" font-family="monospace">
+      <rect data-flow-bar1-box="true" x="16" y="6" width="440" height="22" rx="5" fill="rgba(15, 23, 42, 0.92)" stroke="${!isResponseBar ? '#38bdf8' : '#475569'}" stroke-width="${!isResponseBar ? 1.6 : 1}" />
+      <rect data-flow-bar1-fill="true" x="16" y="6" width="${!isResponseBar ? (440 * clampedBeat) / 4.0 : 440}" height="22" rx="5" fill="rgba(56, 189, 248, 0.22)" />
+      <text data-flow-bar1-label="true" x="26" y="21" fill="${!isResponseBar ? '#7dd3fc' : '#94a3b8'}" font-size="10" font-weight="800" font-family="monospace">
         BAR 1: NATIVE MODEL CALL ${!isResponseBar && clampedBeat >= 3.35 ? '· 🌬️ INHALE PICKUP!' : `(Beat ${(clampedBeat + 1).toFixed(1)})`}
       </text>
 
-      <rect x="468" y="6" width="476" height="22" rx="5" fill="rgba(15, 23, 42, 0.92)" stroke="${isResponseBar ? '#10b981' : '#475569'}" stroke-width="${isResponseBar ? 1.6 : 1}" />
-      <rect x="468" y="6" width="${isResponseBar ? (476 * clampedBeat) / 4.0 : 0}" height="22" rx="5" fill="rgba(16, 185, 129, 0.25)" />
-      <text x="478" y="21" fill="${isResponseBar ? '#6ee7b7' : '#94a3b8'}" font-size="10" font-weight="800" font-family="monospace">
-        BAR 2: LIVE RESPONSE (${escapeHtml(performer.toUpperCase())})
+      <rect data-flow-bar2-box="true" x="468" y="6" width="476" height="22" rx="5" fill="rgba(15, 23, 42, 0.92)" stroke="${bar2Stroke}" stroke-width="${isResponseBar ? 1.8 : 1}" />
+      <rect data-flow-bar2-fill="true" x="468" y="6" width="${isResponseBar ? (476 * clampedBeat) / 4.0 : 0}" height="22" rx="5" fill="${bar2FillColor}" />
+      <text data-flow-bar2-label="true" x="478" y="21" fill="${bar2TextColor}" font-size="10" font-weight="800" font-family="monospace">
+        ${escapeHtml(formatFlowBar2Label(performer, isAutoRecording))}
       </text>
     `;
 
     // Stress-Foot Brackets
-    phrase.feet.forEach((f) => {
+    phrase.feet.forEach((f, idx) => {
         const fx1 = beatToX(f.startBeat);
         const fx2 = beatToX(f.endBeat);
         const fw = Math.max(24, fx2 - fx1 - 3);
         const active = clampedBeat >= f.startBeat && clampedBeat < f.endBeat;
         svg += `
-          <rect x="${fx1 + 1.5}" y="32" width="${fw}" height="17" rx="4" fill="${active ? 'rgba(99, 102, 241, 0.26)' : 'rgba(30, 41, 59, 0.75)'}" stroke="${active ? '#38bdf8' : 'rgba(148, 163, 184, 0.25)'}" />
-          <text x="${fx1 + fw / 2}" y="44" text-anchor="middle" fill="${active ? '#f8fafc' : '#94a3b8'}" font-size="9" font-family="monospace" font-weight="700">${escapeHtml(f.label)}</text>
+          <rect data-flow-foot-rect="${idx}" x="${fx1 + 1.5}" y="32" width="${fw}" height="17" rx="4" fill="${active ? 'rgba(99, 102, 241, 0.26)' : 'rgba(30, 41, 59, 0.75)'}" stroke="${active ? '#38bdf8' : 'rgba(148, 163, 184, 0.25)'}" />
+          <text data-flow-foot-text="${idx}" x="${fx1 + fw / 2}" y="44" text-anchor="middle" fill="${active ? '#f8fafc' : '#94a3b8'}" font-size="9" font-family="monospace" font-weight="700">${escapeHtml(f.label)}</text>
         `;
     });
 
@@ -791,19 +1112,15 @@ export function renderFlowMatrixTrainerSVG({
         const s2 = syls[i + 1];
         const x1 = beatToX(s1.beat);
         const x2 = beatToX(s2.beat);
-        const y1 = s1.isGhost ? 206 - s1.rampProgress * 40 : 120;
-        const y2 = s2.isGhost ? 206 - s2.rampProgress * 40 : 120;
-        const ioi = Math.max(0.12, s2.beat - s1.beat);
-        const apexLift = s2.isGhost ? Math.min(32, 14 + ioi * 30) : Math.min(82, 46 + ioi * 60);
-        const apexY = Math.max(62, Math.min(y1, y2) - apexLift);
+        const { y1, y2, apexY } = computeFlowArcApexY(s1, s2);
         arcD += `M ${x1.toFixed(1)} ${y1.toFixed(1)} Q ${(0.5 * (x1 + x2)).toFixed(1)} ${apexY.toFixed(1)} ${x2.toFixed(1)} ${y2.toFixed(1)} `;
     }
-    svg += `<path d="${arcD}" fill="none" stroke="${isResponseBar ? 'rgba(16, 185, 129, 0.45)' : 'rgba(56, 189, 248, 0.45)'}" stroke-width="2" stroke-dasharray="6 4" />`;
+    svg += `<path data-flow-arc="true" d="${arcD}" fill="none" stroke="${isResponseBar ? 'rgba(16, 185, 129, 0.45)' : 'rgba(56, 189, 248, 0.45)'}" stroke-width="2" stroke-dasharray="6 4" />`;
 
     // Target Syllables (Anacrusis Ghost Beads + Stressed Capsules with Hatched Pre-Beat Consonant Runway & ♦ P-Center)
-    syls.forEach((s) => {
+    syls.forEach((s, idx) => {
         const pCenterX = beatToX(s.beat);
-        const vowelW = Math.max(32, (s.dur / 4.0) * width);
+        const vowelW = Math.min(Math.max(32, (s.dur / 4.0) * width), Math.max(32, rightX - pCenterX));
         const preW = !s.isGhost && s.pre && s.pre.length >= 2
             ? Math.max(20, (s.preDur / 4.0) * width, s.pre.length * 9 + 6)
             : 0;
@@ -811,12 +1128,12 @@ export function renderFlowMatrixTrainerSVG({
         const wipePct = Math.max(0, Math.min(1, (clampedBeat - s.beat) / Math.max(0.05, s.dur)));
 
         if (s.isGhost) {
-            const beadW = Math.max(32, vowelW * 0.88);
+            const beadW = Math.min(Math.max(32, vowelW * 0.88), Math.max(32, rightX - pCenterX + 2));
             const beadH = 25;
             const beadY = 206 - s.rampProgress * 40;
             svg += `
-              <rect x="${pCenterX - 2}" y="${beadY}" width="${beadW}" height="${beadH}" rx="12" fill="rgba(30, 41, 59, 0.85)" stroke="${isActive ? '#34d399' : '#64748b'}" stroke-width="1.5" />
-              <rect x="${pCenterX - 2}" y="${beadY}" width="${beadW * wipePct}" height="${beadH}" rx="12" fill="${isResponseBar ? 'url(#fm-warm-wipe)' : 'url(#fm-call-wipe)'}" />
+              <rect data-flow-syl-rect="${idx}" x="${pCenterX - 2}" y="${beadY}" width="${beadW}" height="${beadH}" rx="12" fill="rgba(30, 41, 59, 0.85)" stroke="${isActive ? '#34d399' : '#64748b'}" stroke-width="1.5" />
+              <rect data-flow-syl-wipe="${idx}" data-full-width="${beadW.toFixed(2)}" x="${pCenterX - 2}" y="${beadY}" width="${beadW * wipePct}" height="${beadH}" rx="12" fill="${isResponseBar ? 'url(#fm-warm-wipe)' : 'url(#fm-call-wipe)'}" />
               <text x="${pCenterX - 2 + beadW / 2}" y="${beadY + 16}" text-anchor="middle" fill="#e2e8f0" font-size="11" font-weight="700">${escapeHtml(s.text)}</text>
             `;
         } else {
@@ -829,8 +1146,8 @@ export function renderFlowMatrixTrainerSVG({
                 `;
             }
             svg += `
-              <rect x="${pCenterX}" y="${capY}" width="${vowelW}" height="${capH}" rx="9" fill="rgba(15, 23, 42, 0.92)" stroke="${isActive ? '#34d399' : '#38bdf8'}" stroke-width="${isActive ? 2.4 : 1.7}" />
-              <rect x="${pCenterX}" y="${capY}" width="${vowelW * wipePct}" height="${capH}" rx="9" fill="${isResponseBar ? 'url(#fm-warm-wipe)' : 'url(#fm-call-wipe)'}" />
+              <rect data-flow-syl-rect="${idx}" x="${pCenterX}" y="${capY}" width="${vowelW}" height="${capH}" rx="9" fill="rgba(15, 23, 42, 0.92)" stroke="${isActive ? '#34d399' : '#38bdf8'}" stroke-width="${isActive ? 2.4 : 1.7}" />
+              <rect data-flow-syl-wipe="${idx}" data-full-width="${vowelW.toFixed(2)}" x="${pCenterX}" y="${capY}" width="${vowelW * wipePct}" height="${capH}" rx="9" fill="${isResponseBar ? 'url(#fm-warm-wipe)' : 'url(#fm-call-wipe)'}" />
               <polygon points="${pCenterX},${capY + capH / 2 - 6} ${pCenterX + 6},${capY + capH / 2} ${pCenterX},${capY + capH / 2 + 6} ${pCenterX - 6},${capY + capH / 2}" fill="#fbbf24" />
               <text x="${pCenterX + vowelW / 2}" y="${capY + 29}" text-anchor="middle" fill="#f8fafc" font-size="14" font-weight="900">${escapeHtml(s.vowel)}</text>
               <text x="${pCenterX}" y="${capY + capH + 13}" text-anchor="middle" fill="#a5b4fc" font-size="9.5" font-family="monospace" font-weight="700">♦ P-Center</text>
@@ -842,46 +1159,52 @@ export function renderFlowMatrixTrainerSVG({
     const laneY = 262;
     const laneH = 42;
     svg += `
-      <rect x="${leftX - 8}" y="${laneY}" width="${width + 16}" height="${laneH}" rx="7" fill="rgba(15, 23, 42, 0.94)" stroke="${isResponseBar ? '#10b981' : 'rgba(148, 163, 184, 0.25)'}" />
+      <rect data-flow-lane-box="true" x="${leftX - 8}" y="${laneY}" width="${width + 16}" height="${laneH}" rx="7" fill="rgba(15, 23, 42, 0.94)" stroke="${isAutoRecording ? '#ef4444' : (isResponseBar ? '#10b981' : 'rgba(148, 163, 184, 0.25)')}" />
       <text x="${leftX}" y="${laneY + 13}" fill="#cbd5e1" font-size="9" font-family="monospace" font-weight="800">
         BAR 2 GHOST TRAIL
       </text>
     `;
-    let minTrailX = leftX;
-    perfTrails.forEach((t, idx) => {
-        const s = syls[idx];
-        const tx = beatToX(s.beat);
-        const tw = Math.max(22, (s.dur / 4.0) * width);
-        const px = Math.max(beatToX(t.perfBeat), minTrailX);
-        const pw = Math.max(12, (t.perfDur / 4.0) * width);
-        minTrailX = px + pw + 3;
-        const by = laneY + 18;
-        const stroke = t.kind === 'fluent' ? '#10b981' : (t.kind === 'prolongation' || t.kind === 'hesitation_block' ? '#f59e0b' : '#38bdf8');
+
+    if (perfTrails.length === 0) {
+        syls.forEach((s) => {
+            const tx = beatToX(s.beat);
+            const tw = Math.min(Math.max(22, (s.dur / 4.0) * width), Math.max(22, rightX - tx));
+            svg += `<rect x="${tx}" y="${laneY + 18}" width="${tw}" height="18" rx="4" fill="none" stroke="rgba(148, 163, 184, 0.25)" stroke-dasharray="3 2" />`;
+        });
         svg += `
-          <rect x="${tx}" y="${by}" width="${tw}" height="18" rx="4" fill="none" stroke="rgba(148, 163, 184, 0.35)" stroke-dasharray="3 2" />
-          <rect x="${px}" y="${by}" width="${pw}" height="18" rx="4" fill="rgba(16, 185, 129, 0.26)" stroke="${stroke}" stroke-width="1.3" />
-          <text x="${px + pw / 2}" y="${by + 12.5}" text-anchor="middle" fill="#f8fafc" font-size="9" font-weight="700">${escapeHtml(t.label)}</text>
+          <text x="${leftX + width / 2}" y="${laneY + 31}" text-anchor="middle" fill="#94a3b8" font-size="10" font-weight="600">
+            Start 2-Bar Loop to speak in Bar 2 — or hold Record to capture your timing trail
+          </text>
         `;
-    });
+    } else {
+        let minTrailX = leftX;
+        const by = laneY + 18;
+        perfTrails.forEach((t, idx) => {
+            const s = syls[idx];
+            const tx = beatToX(s.beat);
+            const tw = Math.min(Math.max(22, (s.dur / 4.0) * width), Math.max(22, rightX - tx));
+            svg += `<rect x="${tx}" y="${by}" width="${tw}" height="18" rx="4" fill="none" stroke="rgba(148, 163, 184, 0.35)" stroke-dasharray="3 2" />`;
+            if (t.isMissing) return;
+            const remaining = Math.max(0, perfTrails.length - 1 - idx);
+            const maxPx = Math.max(leftX, rightX - 16 - remaining * 16);
+            const px = Math.min(maxPx, Math.max(beatToX(t.perfBeat), minTrailX));
+            const maxPw = Math.max(12, rightX - px - remaining * 3);
+            const pw = Math.min(maxPw, Math.max(12, (t.perfDur / 4.0) * width));
+            minTrailX = px + pw + 3;
+            const stroke = t.kind === 'fluent' ? '#10b981' : (t.kind === 'prolongation' || t.kind === 'hesitation_block' ? '#f59e0b' : '#38bdf8');
+            svg += `
+              <rect x="${px}" y="${by}" width="${pw}" height="18" rx="4" fill="rgba(16, 185, 129, 0.26)" stroke="${stroke}" stroke-width="1.3" />
+              <text x="${px + pw / 2}" y="${by + 12.5}" text-anchor="middle" fill="#f8fafc" font-size="9" font-weight="700">${escapeHtml(t.label)}</text>
+            `;
+        });
+    }
 
     // Playhead + Bouncing Ball
     const playX = beatToX(clampedBeat);
-    let ballY = 118;
-    for (let i = 0; i < syls.length - 1; i += 1) {
-        const s1 = syls[i];
-        const s2 = syls[i + 1];
-        if (clampedBeat >= s1.beat && clampedBeat <= s2.beat) {
-            const u = (clampedBeat - s1.beat) / Math.max(0.05, s2.beat - s1.beat);
-            const y1 = s1.isGhost ? 206 - s1.rampProgress * 40 : 120;
-            const y2 = s2.isGhost ? 206 - s2.rampProgress * 40 : 120;
-            const apexY = Math.max(62, Math.min(y1, y2) - 54);
-            ballY = (1 - u) * (1 - u) * y1 + 2 * (1 - u) * u * apexY + u * u * y2;
-            break;
-        }
-    }
+    const ballY = computeFlowBallPosition(syls, clampedBeat);
     svg += `
-      <line x1="${playX}" y1="53" x2="${playX}" y2="309" stroke="${isResponseBar ? '#34d399' : '#38bdf8'}" stroke-width="2" stroke-opacity="0.75" />
-      <circle cx="${playX}" cy="${ballY}" r="9" fill="${isResponseBar ? '#10b981' : '#38bdf8'}" stroke="#ffffff" stroke-width="2" />
+      <line data-flow-playhead="true" x1="${playX}" y1="53" x2="${playX}" y2="309" stroke="${isAutoRecording ? '#f87171' : (isResponseBar ? '#34d399' : '#38bdf8')}" stroke-width="2" stroke-opacity="0.75" />
+      <circle data-flow-ball="true" cx="${playX}" cy="${ballY}" r="9" fill="${isAutoRecording ? '#ef4444' : (isResponseBar ? '#10b981' : '#38bdf8')}" stroke="#ffffff" stroke-width="2" />
     </svg>`;
 
     return svg;
@@ -897,6 +1220,15 @@ export class ProsodyAudioPlayer {
         this.ctx = null;
         this.activeNodes = [];
         this.activeAudioEl = null;
+        this.playGen = 0;
+        this.seqEndTimer = null;
+    }
+
+    get isPlaying() {
+        return Boolean(
+            this.activeNodes.length > 0 ||
+            (this.activeAudioEl && !this.activeAudioEl.paused && !this.activeAudioEl.ended),
+        );
     }
 
     _ensureCtx() {
@@ -912,6 +1244,11 @@ export class ProsodyAudioPlayer {
     }
 
     stop() {
+        this.playGen += 1;
+        if (this.seqEndTimer) {
+            clearTimeout(this.seqEndTimer);
+            this.seqEndTimer = null;
+        }
         this.activeNodes.forEach((node) => {
             try {
                 node.stop?.();
@@ -955,48 +1292,101 @@ export class ProsodyAudioPlayer {
         });
     }
 
-    playBase64Audio(base64, mimeType = 'audio/wav') {
+    playBase64Audio(base64, mimeType = 'audio/wav', { onStart, onEnd } = {}) {
         this.stop();
         if (!base64 || typeof Audio === 'undefined') return false;
+        const gen = this.playGen;
         try {
             const audio = new Audio(`data:${mimeType};base64,${base64}`);
             this.activeAudioEl = audio;
-            void audio.play().catch(() => {});
+            let endedCalled = false;
+            const finish = () => {
+                if (endedCalled) return;
+                endedCalled = true;
+                if (this.activeAudioEl === audio) this.activeAudioEl = null;
+                if (gen === this.playGen) onEnd?.();
+            };
+            audio.addEventListener?.('playing', () => {
+                if (gen !== this.playGen) return;
+                const dur = Number.isFinite(audio.duration) && audio.duration > 0 ? audio.duration : null;
+                onStart?.(dur);
+            }, { once: true });
+            audio.addEventListener?.('ended', finish, { once: true });
+            void audio.play().catch(() => {
+                finish();
+            });
             return true;
         } catch {
             return false;
         }
     }
 
-    playBlobUrl(blobUrl, { playbackRate = 1.0, trimStart = 0, trimEnd = null } = {}) {
+    playBlobUrl(blobUrl, { playbackRate = 1.0, trimStart = 0, trimEnd = null, onStart, onEnd } = {}) {
         this.stop();
         if (!blobUrl || typeof Audio === 'undefined') return false;
+        const gen = this.playGen;
         try {
             const audio = new Audio(blobUrl);
             if ('preservesPitch' in audio) audio.preservesPitch = true;
             if ('mozPreservesPitch' in audio) audio.mozPreservesPitch = true;
             if ('webkitPreservesPitch' in audio) audio.webkitPreservesPitch = true;
-            audio.playbackRate = Math.max(0.5, Math.min(2.0, Number(playbackRate) || 1.0));
-            if (trimStart > 0) {
-                const seekToStart = () => {
-                    try {
-                        audio.currentTime = trimStart;
-                    } catch {
-                        // Ignore seek error before metadata
-                    }
-                };
-                if (audio.readyState >= 1) seekToStart();
-                else audio.addEventListener('loadedmetadata', seekToStart, { once: true });
-            }
-            if (trimEnd !== null && Number.isFinite(trimEnd) && trimEnd > trimStart) {
-                audio.addEventListener('timeupdate', () => {
-                    if (audio.currentTime >= trimEnd) {
-                        audio.pause();
+            const rate = Math.max(0.5, Math.min(2.0, Number(playbackRate) || 1.0));
+            audio.playbackRate = rate;
+            this.activeAudioEl = audio;
+
+            let endedCalled = false;
+            const finish = () => {
+                if (endedCalled) return;
+                endedCalled = true;
+                if (this.activeAudioEl === audio) this.activeAudioEl = null;
+                if (gen === this.playGen) onEnd?.();
+            };
+
+            const safeTrimStart = Math.max(0, Number(trimStart) || 0);
+            const hasTrimEnd = trimEnd !== null && Number.isFinite(trimEnd) && trimEnd > safeTrimStart;
+
+            audio.addEventListener?.('playing', () => {
+                if (gen !== this.playGen) return;
+                const rawDur = hasTrimEnd
+                    ? (trimEnd - safeTrimStart)
+                    : (Number.isFinite(audio.duration) && audio.duration > safeTrimStart
+                        ? audio.duration - safeTrimStart
+                        : null);
+                onStart?.(rawDur ? rawDur / rate : null);
+            }, { once: true });
+            audio.addEventListener?.('ended', finish, { once: true });
+            if (hasTrimEnd) {
+                audio.addEventListener?.('timeupdate', () => {
+                    if (gen === this.playGen && audio.currentTime >= trimEnd) {
+                        try {
+                            audio.pause();
+                        } catch {
+                            // Ignore pause error
+                        }
+                        finish();
                     }
                 });
             }
-            this.activeAudioEl = audio;
-            void audio.play().catch(() => {});
+
+            const beginPlayback = () => {
+                if (gen !== this.playGen) return;
+                if (safeTrimStart > 0) {
+                    try {
+                        audio.currentTime = safeTrimStart;
+                    } catch {
+                        // Ignore seek error before metadata
+                    }
+                }
+                void audio.play().catch(() => {
+                    finish();
+                });
+            };
+
+            if ((audio.readyState ?? 0) >= 1 || typeof audio.addEventListener !== 'function') {
+                beginPlayback();
+            } else {
+                audio.addEventListener('loadedmetadata', beginPlayback, { once: true });
+            }
             return true;
         } catch {
             return false;
@@ -1021,11 +1411,12 @@ export class ProsodyAudioPlayer {
         this.activeNodes.push(osc, gain);
     }
 
-    playSyllableSequence(syllables, bpm = 88, includeBeats = true, { normFactor = 1.0 } = {}) {
+    playSyllableSequence(syllables, bpm = 88, includeBeats = true, { normFactor = 1.0, onEnd } = {}) {
         this.stop();
         const ctx = this._ensureCtx();
         if (!ctx || !Array.isArray(syllables) || syllables.length === 0) return 0;
 
+        const gen = this.playGen;
         const nf = Math.max(0, Math.min(1, Number.isFinite(Number(normFactor)) ? Number(normFactor) : 1.0));
         const secPerBeat = 60 / Math.max(60, bpm);
         const now = ctx.currentTime + 0.03;
@@ -1036,6 +1427,7 @@ export class ProsodyAudioPlayer {
             }
         }
 
+        let maxEndSec = includeBeats ? 4 * secPerBeat : 0.5;
         syllables.forEach((s) => {
             if (s.isMissing) return;
             const raw = s.rawBeat ?? s.beat ?? 0;
@@ -1043,6 +1435,7 @@ export class ProsodyAudioPlayer {
             const beatPos = Number(raw) * (1 - nf) + Number(norm) * nf;
             const durSec = Math.max(0.05, Number(s.dur ?? 0.2) * secPerBeat);
             const startSec = now + beatPos * secPerBeat;
+            maxEndSec = Math.max(maxEndSec, beatPos * secPerBeat + durSec + 0.05);
             const pitchST = Number(s.pitchST ?? (s.isGhost ? -1.5 : 3.0));
             const f0 = 145 * (2 ** (pitchST / 12));
 
@@ -1072,6 +1465,13 @@ export class ProsodyAudioPlayer {
             this.activeNodes.push(osc, filter, gain);
         });
 
-        return Math.round(4.4 * secPerBeat * 1000);
+        const totalMs = Math.round(Math.max(4.4 * secPerBeat, maxEndSec) * 1000);
+        if (onEnd) {
+            this.seqEndTimer = setTimeout(() => {
+                this.seqEndTimer = null;
+                if (gen === this.playGen) onEnd();
+            }, totalMs);
+        }
+        return totalMs;
     }
 }

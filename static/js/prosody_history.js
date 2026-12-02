@@ -59,10 +59,13 @@ export function storeRecord(record, storage = localStorage) {
     };
     const history = trimProsodyHistory([stored, ...existing]);
     storage.setItem(HISTORY_KEY, JSON.stringify(history));
-    for (const [role, fallbackIndex] of [['teacher', 1], ['student', 0]]) {
-        if (!history.some((item) => item.recording_id === getRoleId(role, storage)) && history[fallbackIndex]) {
-            setRoleId(role, history[fallbackIndex].recording_id, storage);
-        }
+    const teacherId = getRoleId('teacher', storage);
+    if (teacherId && !history.some((item) => item.recording_id === teacherId)) {
+        setRoleId('teacher', '', storage);
+    }
+    const studentId = getRoleId('student', storage);
+    if ((!studentId || !history.some((item) => item.recording_id === studentId)) && history[0]) {
+        setRoleId('student', history[0].recording_id, storage);
     }
 }
 

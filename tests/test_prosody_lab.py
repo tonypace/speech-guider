@@ -13,6 +13,7 @@ from scipy.signal import butter, sosfiltfilt
 from app.main import app
 from src.audio.prosody_lab import (
     analyze_prosody_recording,
+    build_prosody_phrase_from_text_and_analysis,
     detect_syllables_and_pcenters,
     generate_prosody_reference,
     syllabify_english_text,
@@ -283,3 +284,16 @@ def test_prosody_lab_analyze_endpoint_maps_conversion_and_size_errors(
     )
     assert big_resp.status_code == 413
     assert "maximum size" in big_resp.json()["detail"].lower()
+
+
+def test_build_prosody_phrase_handles_long_sentences_monotonically() -> None:
+    long_text = (
+        "Every Thursday morning, our dedicated engineering team reviews complicated "
+        "pronunciation recordings carefully before sharing practical rhythm feedback."
+    )
+    phrase = build_prosody_phrase_from_text_and_analysis(long_text, {"syllable_details": []})
+    syllables = phrase["syllables"]
+    assert len(syllables) >= 40
+    beats = [float(s["beat"]) for s in syllables]
+    assert all(0.16 <= b <= 3.86 for b in beats)
+    assert all(beats[i] <= beats[i + 1] for i in range(len(beats) - 1))

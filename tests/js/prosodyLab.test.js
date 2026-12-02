@@ -5,6 +5,7 @@ import {
     renderVocAlignTetherDiagnosticSVG,
     renderFlowMatrixTrainerSVG,
     alignRecordPairToTetherItems,
+    ProsodyAudioPlayer,
 } from '../../static/js/prosody_rhythm_views.js';
 
 describe('Prosody Lab helpers', () => {
@@ -80,6 +81,65 @@ describe('Prosody Lab helpers', () => {
         expect(flowSvg).toContain('BAR 2: LIVE RESPONSE');
         expect(flowSvg).toContain('♦ P-Center');
         expect(flowSvg).toContain('|| PAUSE GATE');
+
+        const emptyLiveSvg = renderFlowMatrixTrainerSVG({
+            phraseId: 'prepared',
+            beat: 0.0,
+            isResponseBar: false,
+            performer: 'recorded_take',
+            liveRecord: null,
+        });
+        expect(emptyLiveSvg).toContain('Start 2-Bar Loop to speak in Bar 2');
+        expect(emptyLiveSvg).not.toContain('stroke="#10b981"');
+    });
+
+    it('keeps Demo profiles isolated from stored recordings and uses monotonic DP alignment', () => {
+        const stuShort = {
+            recording_id: 'stu-short',
+            summary: { duration_seconds: 1.5, syllable_count: 5 },
+            syllable_details: [
+                { index: 0, p_center_time: 0.2, vowel_duration: 0.1, prominence: 0.2, is_stressed: false },
+                { index: 1, p_center_time: 0.45, vowel_duration: 0.24, prominence: 0.9, is_stressed: true },
+                { index: 2, p_center_time: 0.85, vowel_duration: 0.22, prominence: 0.85, is_stressed: true },
+                { index: 3, p_center_time: 1.18, vowel_duration: 0.30, prominence: 0.95, is_stressed: true },
+                { index: 4, p_center_time: 1.48, vowel_duration: 0.25, prominence: 0.9, is_stressed: true },
+            ],
+        };
+        const demoAligned = alignRecordPairToTetherItems(null, stuShort, 'prepared', 'dysfluent_hesitation');
+        expect(demoAligned.sourceMode).toBe('preset');
+
+        const recAligned = alignRecordPairToTetherItems(null, stuShort, 'prepared', 'recorded_take');
+        expect(recAligned.sourceMode).toBe('recorded_vs_phrase');
+        expect(recAligned.hasExplicitTeacher).toBe(false);
+        expect(recAligned.lrnSyls.filter((s) => !s.isMissing)).toHaveLength(5);
+        expect(recAligned.lrnSyls.some((s) => s.isMissing)).toBe(true);
+
+        const extraSyls = Array.from({ length: 14 }, (_, idx) => ({
+            index: idx,
+            p_center_time: 0.15 + idx * 0.16,
+            vowel_duration: 0.12,
+            prominence: idx % 3 === 1 ? 0.9 : 0.25,
+            is_stressed: idx % 3 === 1,
+        }));
+        const extraAligned = alignRecordPairToTetherItems(
+            null,
+            { recording_id: 'stu-long', summary: { duration_seconds: 2.5 }, syllable_details: extraSyls },
+            'prepared',
+            'recorded_take',
+        );
+        expect(extraAligned.lrnSyls).toHaveLength(11);
+        expect(extraAligned.lrnSyls.every((s) => !s.isMissing)).toBe(true);
+    });
+
+    it('renders awaiting state when recorded_take has no recordings', () => {
+        const svg = renderVocAlignTetherDiagnosticSVG({
+            phraseId: 'prepared',
+            profileKey: 'recorded_take',
+            teacherRecord: null,
+            studentRecord: null,
+        });
+        expect(svg).toContain('data-source-mode="awaiting_recording"');
+        expect(svg).toContain('Hold Record');
     });
 
     it('renders persisted history labels and metrics as text', () => {
@@ -157,6 +217,7 @@ describe('Prosody Lab pending audio ownership', () => {
     it('does not let an older reference request interrupt a newer learner audition', async () => {
         let resolve;
         vi.stubGlobal('fetch', vi.fn(() => new Promise(done => { resolve = done; })));
+        recorder.profileKey = 'dysfluent_hesitation';
         const reference = recorder.auditionTimingTrack('reference');
         await recorder.auditionTimingTrack('learner');
         resolve({ ok: true, json: async () => ({ audio_base64: 'old-reference' }) });
@@ -165,6 +226,150 @@ describe('Prosody Lab pending audio ownership', () => {
         expect(recorder.audioPlayer.playBase64Audio).not.toHaveBeenCalled();
         expect(recorder.audioPlayer.playSyllableSequence).toHaveBeenCalledOnce();
         expect(recorder.startTetherPlayheadSweep).toHaveBeenCalledOnce();
+    });
+
+    it('defaults to real_tts + recorded_take and keeps demo learner audio isolated from user blob', async () => {
+        const fresh = new ProsodyLabRecorder();
+        expect(fresh.audioMode).toBe('real_tts');
+        expect(fresh.profileKey).toBe('recorded_take');
+        expect(fresh.performer).toBe('recorded_take');
+        fresh.latestRecordedBlobUrl = 'blob:student-voice';
+        fresh.profileKey = 'dysfluent_hesitation';
+        const playBlobSpy = vi.spyOn(fresh.audioPlayer, 'playBlobUrl').mockReturnValue(true);
+        const playSeqSpy = vi.spyOn(fresh.audioPlayer, 'playSyllableSequence').mockReturnValue(1500);
+        vi.spyOn(fresh, 'startTetherPlayheadSweep').mockImplementation(() => {});
+
+        await fresh.auditionTimingTrack('learner');
+        expect(playBlobSpy).not.toHaveBeenCalled();
+        expect(playSeqSpy).toHaveBeenCalledOnce();
+        fresh.destroy();
+    });
+
+    it('tracks ProsodyAudioPlayer.isPlaying accurately across play and stop', () => {
+        const player = new ProsodyAudioPlayer();
+        expect(player.isPlaying).toBe(false);
+        const fakeAudio = {
+            paused: false,
+            ended: false,
+            pause: vi.fn(() => { fakeAudio.paused = true; }),
+            play: vi.fn().mockResolvedValue(undefined),
+            addEventListener: vi.fn(),
+        };
+        vi.stubGlobal('Audio', vi.fn(function () { return fakeAudio; }));
+        expect(player.playBase64Audio('AAAA', 'audio/wav')).toBe(true);
+        expect(player.isPlaying).toBe(true);
+        player.stop();
+        expect(player.isPlaying).toBe(false);
+        player.destroy();
+    });
+
+    it('supports explicit Teacher toggle-off, phrase feedback updates, and Live Flow Bar 2 auto-capture/preview', async () => {
+        document.body.innerHTML = `
+            <select id="prosody-phrase-select">
+                <option value="prepared">Prepared</option>
+                <option value="contrastive">Contrastive</option>
+            </select>
+            <div id="prosody-feedback"></div>
+            <div id="prosody-tether-stage"></div>
+            <div id="prosody-flow-stage"></div>
+            <button id="prosody-flow-play-btn">Start</button>
+            <button id="prosody-record-btn"><span class="btn-text">Hold</span></button>
+            <span id="prosody-status"></span>
+        `;
+        const lab = new ProsodyLabRecorder();
+        expect(document.getElementById('prosody-feedback').textContent).toContain('CORE');
+
+        lab.phraseSelectEl.value = 'contrastive';
+        lab.phraseSelectEl.dispatchEvent(new Event('change'));
+        expect(document.getElementById('prosody-feedback').textContent).toContain('Contrastive stress');
+
+        await lab.storeRecord({
+            recording_id: 'rec-1',
+            summary: { duration_seconds: 1.5, syllable_count: 2 },
+            pitch_track: [],
+            syllable_onsets: [0.2, 0.7],
+        });
+        await lab.storeRecord({
+            recording_id: 'rec-2',
+            summary: { duration_seconds: 1.5, syllable_count: 2 },
+            pitch_track: [],
+            syllable_onsets: [0.2, 0.7],
+        });
+        expect(lab.getTeacherId()).toBe('');
+        await lab.setRole('teacher', 'rec-1');
+        expect(lab.getTeacherId()).toBe('rec-1');
+        await lab.setRole('teacher', 'rec-1');
+        expect(lab.getTeacherId()).toBe('');
+
+        // Bar 2 preview in demo mode plays bot sequence and animates
+        lab.performer = 'bot_dysfluent';
+        const seqSpy = vi.spyOn(lab.audioPlayer, 'playSyllableSequence').mockReturnValue(1200);
+        await lab.previewBar2Response();
+        expect(seqSpy).toHaveBeenCalledOnce();
+        expect(lab.flowResponseBar).toBe(true);
+
+        // Starting manual recording stops active flow loop
+        window.currentTab = 'prosody';
+        lab.flowPlaying = true;
+        lab.mediaRecorder = { state: 'inactive', start: vi.fn(), stop: vi.fn() };
+        lab.startRecording();
+        expect(lab.flowPlaying).toBe(false);
+        expect(lab.isRecording).toBe(true);
+        lab.destroy();
+    });
+
+    it('auto-records Bar 2 and sends capture for analysis in Live Flow recorded_take mode', async () => {
+        document.body.innerHTML = `
+            <div id="prosody-flow-stage"></div>
+            <button id="prosody-flow-play-btn">Start</button>
+            <span id="prosody-status"></span>
+        `;
+        const lab = new ProsodyLabRecorder();
+        lab.audioMode = 'real_tts';
+        lab.performer = 'recorded_take';
+        lab.referenceTtsCache.prepared = { audioBase64: 'AAA', mimeType: 'audio/wav', durationSec: 1.0 };
+        vi.spyOn(lab.audioPlayer, 'playBase64Audio').mockReturnValue(true);
+
+        const mediaRec = {
+            state: 'inactive',
+            mimeType: 'audio/webm',
+            start: vi.fn(() => { mediaRec.state = 'recording'; }),
+            stop: vi.fn(() => { mediaRec.state = 'inactive'; }),
+        };
+        lab.mediaRecorder = mediaRec;
+
+        const rafQueue = [];
+        vi.stubGlobal('requestAnimationFrame', vi.fn((cb) => {
+            rafQueue.push(cb);
+            return rafQueue.length;
+        }));
+        vi.stubGlobal('cancelAnimationFrame', vi.fn());
+        let nowMs = 1000;
+        vi.spyOn(performance, 'now').mockImplementation(() => nowMs);
+
+        await lab.startFlowLoop();
+        expect(rafQueue.length).toBe(1);
+
+        // Bar 1 frame
+        rafQueue.shift()(1010);
+        expect(lab.audioPlayer.playBase64Audio).toHaveBeenCalledOnce();
+        expect(mediaRec.start).not.toHaveBeenCalled();
+
+        // Bar 2 frame (barDurMs = max(1400, 1350) = 1400ms -> beat 4 at 2400ms)
+        nowMs = 2450;
+        rafQueue.shift()(2450);
+        expect(lab.flowResponseBar).toBe(true);
+        expect(lab.flowAutoRecording).toBe(true);
+        expect(mediaRec.start).toHaveBeenCalledOnce();
+
+        // End of Bar 2 (at 1000 + 2 * 1400 = 3800ms)
+        nowMs = 3850;
+        rafQueue.shift()(3850);
+        expect(mediaRec.stop).toHaveBeenCalledOnce();
+        expect(lab.flowPlaying).toBe(false);
+        expect(lab.pendingAnalysisSource).toBe('auto');
+        expect(lab.pendingStayInLiveFlow).toBe(true);
+        lab.destroy();
     });
 
     it('does not allocate a recording URL or submit after destruction during speech decoding', async () => {

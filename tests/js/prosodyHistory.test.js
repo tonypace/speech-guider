@@ -11,14 +11,16 @@ describe('prosody history', () => {
         }
     });
 
-    it('bounds history and reassigns roles after eviction', () => {
+    it('bounds history and clears evicted teacher role without auto-assigning', () => {
         storeRecord(recording('1'));
         storeRecord(recording('2'));
+        expect(getRoleId('teacher')).toBe('');
         setRoleId('teacher', '1');
+        expect(getRoleId('teacher')).toBe('1');
         storeRecord(recording('3'));
         storeRecord(recording('4'));
         expect(loadHistory().map(item => item.recording_id)).toEqual(['4', '3', '2']);
-        expect(getRoleId('teacher')).toBe('3');
+        expect(getRoleId('teacher')).toBe('');
         expect(getRoleId('student')).toBe('4');
     });
 

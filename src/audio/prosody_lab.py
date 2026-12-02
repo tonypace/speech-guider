@@ -980,11 +980,12 @@ def build_prosody_phrase_from_text_and_analysis(
 
     phrase_syllables: list[dict[str, Any]] = []
     min_next_beat = 0.16
+    min_step = min(0.12, 3.50 / max(1, n_syl))
     for idx, item in enumerate(orth):
         is_stressed = mapped_stressed[idx]
         is_ghost = not is_stressed
         raw_beat = 0.16 + (mapped_times[idx] - first_t) * scale
-        max_allowed = 3.82 - (n_syl - 1 - idx) * 0.12
+        max_allowed = 3.82 - (n_syl - 1 - idx) * min_step
         beat = round(float(max(min_next_beat, min(max_allowed, raw_beat))), 2)
         dur = round(
             float(
@@ -995,8 +996,10 @@ def build_prosody_phrase_from_text_and_analysis(
             ),
             2,
         )
+        pause_step = min(0.22, min_step * 1.5) if item["has_pause_after"] else 0.02
+        next_step = max(min_step, min(dur * 0.85, min_step * 2.0))
         min_next_beat = round(
-            min(3.86, beat + max(0.12, dur * 0.85) + (0.22 if item["has_pause_after"] else 0.03)),
+            min(3.86, beat + next_step + pause_step),
             2,
         )
         pre_dur = (
