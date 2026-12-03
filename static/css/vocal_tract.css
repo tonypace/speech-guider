@@ -1,10 +1,12 @@
 /* Classroom-readable Target Text Inputs */
 .target-text-input {
     font-size: clamp(1.35rem, 2.6vw, 2.5rem);
-    line-height: 1.25;
+    line-height: 1.3;
+    padding-block: 0.4em;
     white-space: pre-wrap;
     overflow-wrap: break-word;
     word-break: break-word;
+    overflow-y: hidden;
     resize: vertical;
 }
 

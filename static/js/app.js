@@ -61,19 +61,34 @@ window.addEventListener('speechguider:settingschange', ({ detail: { previous, ne
     }
 });
 
-function autoResizeTextarea(el) {
+export function autoResizeTextarea(el) {
     if (!el || el.tagName !== 'TEXTAREA') return;
     el.style.height = 'auto';
-    if (el.scrollHeight > 0) {
-        el.style.height = `${el.scrollHeight}px`;
+    if (el.scrollHeight <= 0) return;
+    const style = typeof window !== 'undefined' ? window.getComputedStyle?.(el) : null;
+    const borderY = style
+        ? (parseFloat(style.borderTopWidth) || 0) + (parseFloat(style.borderBottomWidth) || 0)
+        : 0;
+    const needed = Math.ceil(el.scrollHeight + borderY);
+    const viewportHeight = typeof window !== 'undefined' && Number.isFinite(window.innerHeight) && window.innerHeight > 0
+        ? window.innerHeight
+        : 800;
+    const maxHeight = Math.max(200, Math.round(viewportHeight * 0.5));
+    if (needed > maxHeight) {
+        el.style.height = `${maxHeight}px`;
+        el.style.overflowY = 'auto';
+    } else {
+        el.style.height = `${needed}px`;
+        el.style.overflowY = 'hidden';
     }
 }
 
-function bindTargetSentenceSync() {
+export function bindTargetSentenceSync() {
     const inputIds = ['target_text', 'comparison-target-text', 'prosody-custom-text'];
     const inputs = inputIds
         .map((id) => document.getElementById(id))
         .filter(Boolean);
+    const resizeAll = () => inputs.forEach((el) => autoResizeTextarea(el));
 
     inputs.forEach((el) => {
         if (el.tagName === 'TEXTAREA') {
@@ -87,12 +102,28 @@ function bindTargetSentenceSync() {
                     }
                 }
             });
+            if (typeof ResizeObserver === 'function') {
+                let lastWidth = Math.round(el.clientWidth);
+                const observer = new ResizeObserver(() => {
+                    const width = Math.round(el.clientWidth);
+                    if (width > 0 && width !== lastWidth) {
+                        lastWidth = width;
+                        autoResizeTextarea(el);
+                    }
+                });
+                observer.observe(el);
+            }
         }
     });
 
-    window.addEventListener('speechguider:tabchange', () => {
-        inputs.forEach((el) => autoResizeTextarea(el));
-    });
+    if (typeof requestAnimationFrame === 'function') {
+        requestAnimationFrame(resizeAll);
+    }
+    window.addEventListener('load', resizeAll);
+    window.addEventListener('resize', resizeAll);
+    document.fonts?.ready?.then?.(resizeAll);
+    document.getElementById('analysis-input-panel')?.addEventListener('toggle', resizeAll);
+    window.addEventListener('speechguider:tabchange', resizeAll);
 
     if (inputs.length < 2) return;
 

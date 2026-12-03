@@ -3088,7 +3088,7 @@ dependencies = [
 
 [[package]]
 name = "speech-guider"
-version = "1.0.6"
+version = "1.0.12"
 dependencies = [
  "libc",
  "serde",

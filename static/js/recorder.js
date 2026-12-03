@@ -1284,6 +1284,7 @@ class IntercomRecorder {
                 this.selectDiagnosticPassage?.(result.detected_passage.id);
             } else if (this.targetTextInput && result.target_text) {
                 this.targetTextInput.value = result.target_text;
+                this.targetTextInput.dispatchEvent(new Event('input', { bubbles: true }));
             }
         }
 
