@@ -41,7 +41,7 @@ def test_root_renders_default_settings_and_contact_availability(
         response = client.get("/")
         assert response.status_code == 200
         assert _extract_rendered_settings(response.text) == {
-            "contact_enabled": True,
+            "contact_enabled": False,
             "lip_enabled": True,
             "calibrate_enabled": True,
             "labiodental_enabled": True,
@@ -186,7 +186,7 @@ def test_recovers_from_malformed_or_invalid_settings_json(
         response = client.get("/")
         assert response.status_code == 200
         rendered = _extract_rendered_settings(response.text)
-        assert rendered["contact_enabled"] is True
+        assert rendered["contact_enabled"] is False
         assert rendered["microphone_enabled"] is True
         assert rendered["microphone_device_id"] == ""
         assert rendered["microphone_label"] == ""

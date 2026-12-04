@@ -2,6 +2,7 @@ export const DEFAULT_STATE = {
     lip_aperture: 0.25,
     lip_protrusion: 0.71,
     labiodental_retraction: 0,
+    sibilance: 0,
     tongue_tip_constriction_location: 0.2,
     tongue_tip_constriction_degree: 1,
     lateral_tongue_drop: 0,
@@ -10,6 +11,8 @@ export const DEFAULT_STATE = {
     tongue_body_constriction_degree: 1,
     glottal_aperture: 0,
 };
+
+const CONTACT_GLOW_DECAY_S = 0.55;
 
 const TIP_DOMAIN_START = 0.0;
 const TIP_DOMAIN_MID = 0.135;
@@ -72,14 +75,6 @@ function cubicPoint(p0, p1, p2, p3, t) {
     return {
         x: (mt ** 3) * p0.x + 3 * (mt ** 2) * t * p1.x + 3 * mt * (t ** 2) * p2.x + (t ** 3) * p3.x,
         y: (mt ** 3) * p0.y + 3 * (mt ** 2) * t * p1.y + 3 * mt * (t ** 2) * p2.y + (t ** 3) * p3.y,
-    };
-}
-
-function quadraticPoint(p0, p1, p2, t) {
-    const mt = 1 - t;
-    return {
-        x: (mt ** 2) * p0.x + 2 * mt * t * p1.x + (t ** 2) * p2.x,
-        y: (mt ** 2) * p0.y + 2 * mt * t * p1.y + (t ** 2) * p2.y,
     };
 }
 
@@ -204,7 +199,7 @@ function createSvgMarkup(prefix) {
         <path id="${prefix}-roof-track-debug" fill="none" stroke="#10b981" stroke-width="2" stroke-dasharray="4" opacity="0" pointer-events="none"></path>
         <line id="${prefix}-normal-line" x1="0" y1="0" x2="0" y2="0" stroke="#ef4444" stroke-width="1.5" stroke-dasharray="4" marker-end="url(#${prefix}-arrow)" opacity="0"></line>
         <circle id="${prefix}-anchor-point" cx="0" cy="0" r="3" fill="#3b82f6" opacity="0"></circle>
-        <g id="${prefix}-contact-glows" pointer-events="none" fill="#fffde0" stroke="#ffbf00" stroke-width="2" filter="url(#${prefix}-contact-glow)"><circle id="${prefix}-tip-contact-glow" r="5.5" opacity="0"/><circle id="${prefix}-body-contact-glow" r="5.5" opacity="0"/><circle id="${prefix}-upper-lip-contact-glow" r="5.5" opacity="0"/></g>
+        <g id="${prefix}-contact-glows" pointer-events="none" fill="#fffde0" stroke="#ffbf00" stroke-width="2" filter="url(#${prefix}-contact-glow)"><circle id="${prefix}-tip-contact-glow" r="5.5" opacity="0"/><circle id="${prefix}-body-contact-glow" r="5.5" opacity="0"/><circle id="${prefix}-upper-lip-contact-glow" r="5.5" opacity="0"/><circle id="${prefix}-labiodental-contact-glow" r="5.5" opacity="0"/></g>
         <path id="${prefix}-constriction-airflow" d="" fill="none" stroke="#0284c7" stroke-width="2" stroke-dasharray="3 4" stroke-linecap="round" opacity="0" pointer-events="none"><title>Estimated constricted oral airflow; not lateral airflow or a measured contact</title></path>
         <g id="${prefix}-wind-icon" stroke="#0f172a" stroke-width="2.5" stroke-linecap="round" fill="none" opacity="0">
           <path d="M 8 -8 H -12 M 8 -8 C 10.2 -8 12 -9.8 12 -12 C 12 -14.2 10.2 -16 8 -16 C 5.8 -16 4 -14.2 4 -12" />
@@ -240,6 +235,13 @@ export class SvgArticulatoryRenderer {
         this._frameDirty = true;
         this._mounted = false;
         this._elements = {};
+        this._contactGlowLastClosed = {
+            tip: -Infinity,
+            body: -Infinity,
+            lip: -Infinity,
+            labiodental: -Infinity,
+        };
+        this._lastGlowTimeS = null;
         
         // History Trail configuration
         this.showHistory = options.showHistory !== false;
@@ -257,7 +259,7 @@ export class SvgArticulatoryRenderer {
             gamma: clamp(Number(ex.gamma ?? 1.85) || 1.85, 0.5, 4.0),
             winnerGain: clamp(Number(ex.winnerGain ?? 1.15) || 1.15, 0, 3.0),
             maxHalfSpan: clamp(Number(ex.maxHalfSpan ?? 0.045) || 0.045, 0.012, 0.09),
-            showContactHighlight: ex.showContactHighlight !== false,
+            showContactHighlight: Boolean(ex.showContactHighlight ?? ex.enabled ?? options.exaggerateContact ?? false),
         };
     }
 
@@ -295,7 +297,7 @@ export class SvgArticulatoryRenderer {
             'upper-face', 'nasal-floor', 'palate',
             'jaw-group', 'lower-face', 'tongue', 'tongue-trail-group', 'tip-contact-arc', 'body-contact-arc',
             'lip-contact-seal', 'upper-teeth', 'lower-teeth-group', 'lower-teeth',
-            'tip-contact-glow', 'body-contact-glow', 'upper-lip-contact-glow', 'constriction-airflow',
+            'tip-contact-glow', 'body-contact-glow', 'upper-lip-contact-glow', 'labiodental-contact-glow', 'constriction-airflow',
             'roof-track-debug', 'normal-line', 'anchor-point', 'wind-icon',
             'glottis-hole', 'vf-left', 'vf-right', 'voicing-pattern', 'voicing-line',
             'larynx-view',
@@ -309,15 +311,15 @@ export class SvgArticulatoryRenderer {
         return this._elements[name];
     }
 
-    setState(nextState) {
-        this.setNormalizedState(nextState);
+    setState(nextState, options = {}) {
+        this.setNormalizedState(nextState, options);
     }
 
-    setNormalizedState(nextState) {
+    setNormalizedState(nextState, options = {}) {
         this.state = this._normalizeState({ ...this.state, ...nextState });
         this._frameDirty = true;
         if (!this._mounted) this.mount();
-        this.render();
+        this.render(options);
     }
 
     setLegacyState(nextState) {
@@ -372,9 +374,9 @@ export class SvgArticulatoryRenderer {
         this._mounted = false;
     }
 
-    render() {
+    render(options = {}) {
         if (!this._mounted) this.mount();
-        this._renderFrame();
+        this._renderFrame(options);
         this._lastFrameRenderAt = performance.now();
         this._frameDirty = false;
         this._renderVoicing(performance.now());
@@ -474,6 +476,7 @@ export class SvgArticulatoryRenderer {
             lip_aperture: normalizedScalar(state.lip_aperture, DEFAULT_STATE.lip_aperture),
             lip_protrusion: normalizedScalar(state.lip_protrusion, DEFAULT_STATE.lip_protrusion),
             labiodental_retraction: normalizedScalar(state.labiodental_retraction, DEFAULT_STATE.labiodental_retraction),
+            sibilance: normalizedScalar(state.sibilance, DEFAULT_STATE.sibilance),
             tongue_tip_constriction_location: normalizedScalar(state.tongue_tip_constriction_location, DEFAULT_STATE.tongue_tip_constriction_location),
             tongue_tip_constriction_degree: normalizedScalar(state.tongue_tip_constriction_degree, DEFAULT_STATE.tongue_tip_constriction_degree),
             lateral_tongue_drop: normalizedScalar(state.lateral_tongue_drop, DEFAULT_STATE.lateral_tongue_drop),
@@ -646,6 +649,22 @@ export class SvgArticulatoryRenderer {
         return normalizedDegree <= 0.03;
     }
 
+    _hasTipContactGlow(ttcd, tbcd) {
+        return ttcd <= 0.03 || (ttcd <= 0.12 && ttcd <= tbcd);
+    }
+
+    _hasBodyContactGlow(tbcd, ttcd) {
+        return tbcd <= 0.03 || (tbcd <= 0.17 && tbcd <= ttcd);
+    }
+
+    _hasLipContactGlow(lipApertureNorm, labiodentalRetraction) {
+        return labiodentalRetraction < 0.5 && lipApertureNorm <= 0.09;
+    }
+
+    _hasLabiodentalContactGlow(labiodentalRetraction) {
+        return labiodentalRetraction >= 0.5;
+    }
+
     _isEffectiveLipClosure(lipAperture) {
         return lipAperture <= 2;
     }
@@ -778,7 +797,7 @@ export class SvgArticulatoryRenderer {
         let clipX = 0;
 
         if (this._isEffectiveLipClosure(lipAperture)) {
-            clipX = Math.max(clipX, 52 - lipProtrusion * 0.2);
+            clipX = Math.max(clipX, 46 - lipProtrusion * 0.2);
         }
 
         if (this._isEffectiveTongueClosure(ttcd, lateralDrop)) {
@@ -792,7 +811,7 @@ export class SvgArticulatoryRenderer {
         return clipX;
     }
 
-    _renderFrame() {
+    _renderFrame(options = {}) {
         const s = this.state;
         const jaw = this.$('jaw-group');
         const lowerTeeth = this.$('lower-teeth-group');
@@ -863,9 +882,10 @@ export class SvgArticulatoryRenderer {
         const upperLipMidX = 22 - lpOffset * 0.45;
         const upperLipTipX = 27 - lpOffset;
         const upperLipLowX = 32 - lpOffset * 0.45;
-        // Bilabial closure is in front of the incisors, not against their surface.
-        const upperLipCornerX = 30 - lpOffset * 0.2;
-        const upperLipC3X = 27 - lpOffset * 0.2;
+        const upperLipCornerX = 46 - lpOffset * 0.2;
+        const upperLipC3X = 43 - lpOffset * 0.2;
+        // Place bilabial contact glow/seal ahead of the incisors without truncating lip contours.
+        const bilabialContactX = 30 - lpOffset * 0.4;
 
         const retractX = ldr * 12;
         const elevateY = ldr * 6 * clamp(1 - la / LIP_APERTURE_MAX, 0.25, 1);
@@ -907,29 +927,75 @@ export class SvgArticulatoryRenderer {
 
         const tip = this._getTonguePoint(ttcl, ttcd, 'tip', roofTrack);
         const body = this._getTonguePoint(tbcl, tbcd, 'body', roofTrack);
+        const lowerLipG0 = transformJawPoint(lowerLipStartX, lowerLipStartY, jawTy, jawDeg);
         // Glow follows raw modeled closure, independently of exaggerated geometry.
-        for (const [name, closed, x, y] of [
-            ['tip-contact-glow', this._hasTongueSurfaceContact(s.tongue_tip_constriction_degree), tip.anchorX, tip.anchorY],
-            ['body-contact-glow', this._hasTongueSurfaceContact(s.tongue_body_constriction_degree), body.anchorX, body.anchorY],
-            ['upper-lip-contact-glow', ldr < 0.5 && this._isEffectiveLipClosure(s.lip_aperture * LIP_APERTURE_MAX), upperLipCornerX, 260],
+        const timeS = Number(options?.timeS);
+        const hasTimelineClock = Number.isFinite(timeS);
+        const resetGlow = Boolean(options?.resetGlow);
+        if (
+            resetGlow ||
+            (hasTimelineClock &&
+                this._lastGlowTimeS !== null &&
+                (timeS < this._lastGlowTimeS - 0.05 || timeS - this._lastGlowTimeS > 1.5))
+        ) {
+            this._contactGlowLastClosed = {
+                tip: -Infinity,
+                body: -Infinity,
+                lip: -Infinity,
+                labiodental: -Infinity,
+            };
+        }
+        this._lastGlowTimeS = hasTimelineClock ? timeS : null;
+        for (const [key, name, closed, x, y] of [
+            ['tip', 'tip-contact-glow', this._hasTipContactGlow(s.tongue_tip_constriction_degree, s.tongue_body_constriction_degree), tip.anchorX, tip.anchorY],
+            ['body', 'body-contact-glow', this._hasBodyContactGlow(s.tongue_body_constriction_degree, s.tongue_tip_constriction_degree), body.anchorX, body.anchorY],
+            ['lip', 'upper-lip-contact-glow', this._hasLipContactGlow(s.lip_aperture, ldr), bilabialContactX, 260],
+            ['labiodental', 'labiodental-contact-glow', this._hasLabiodentalContactGlow(ldr), 50, 263],
         ]) {
             const point = this.$(name);
             if (!point) continue;
             if (closed) {
                 point.setAttribute('cx', String(x));
                 point.setAttribute('cy', String(y));
+                if (hasTimelineClock) this._contactGlowLastClosed[key] = timeS;
             }
-            point.style.transition = closed ? 'none' : 'opacity 1100ms linear';
-            point.setAttribute('opacity', closed ? '1' : '0');
+            if (hasTimelineClock) {
+                point.style.transition = 'none';
+                const elapsed = timeS - this._contactGlowLastClosed[key];
+                const opacity = closed
+                    ? 1
+                    : (elapsed >= 0 && elapsed < CONTACT_GLOW_DECAY_S ? Math.max(0, 1 - elapsed / CONTACT_GLOW_DECAY_S) : 0);
+                point.setAttribute('opacity', opacity > 0 ? opacity.toFixed(3).replace(/\.?0+$/, '') : '0');
+            } else {
+                point.style.transition = resetGlow || closed ? 'none' : 'opacity 550ms linear';
+                point.setAttribute('opacity', closed ? '1' : '0');
+            }
         }
         const airJet = this.$('constriction-airflow');
         if (airJet) {
-            const narrow = Math.min(s.tongue_tip_constriction_degree, s.tongue_body_constriction_degree);
-            const constricted = narrow > 0.03 && narrow < 0.3 && s.lip_aperture > 0.05 && s.velic_aperture < 0.5 && s.lateral_tongue_drop < 0.5;
-            const exitY = (260 + lowerLipStartY + la * 0.2) / 2;
-            const exitX = upperLipCornerX - 2;
-            airJet.setAttribute('d', `M ${exitX} ${exitY} Q ${exitX - 14} ${exitY - 4} ${exitX - 30} ${exitY - 8} M ${exitX} ${exitY + 3} H ${exitX - 34} M ${exitX} ${exitY + 6} Q ${exitX - 14} ${exitY + 10} ${exitX - 30} ${exitY + 14}`);
-            airJet.setAttribute('opacity', constricted ? '0.9' : '0');
+            const hasAcousticSibilance = s.sibilance > 0;
+            const constricted = hasAcousticSibilance
+                ? (s.sibilance >= 0.45 && s.lip_aperture > 0.05 && s.velic_aperture < 0.5 && s.lateral_tongue_drop < 0.5)
+                : (
+                    s.tongue_tip_constriction_degree > 0.06 &&
+                    s.tongue_tip_constriction_degree < 0.16 &&
+                    s.tongue_tip_constriction_location >= 0.40 &&
+                    s.tongue_tip_constriction_location <= 0.56 &&
+                    s.tongue_body_constriction_degree > 0.18 &&
+                    s.lip_aperture > 0.08 &&
+                    s.velic_aperture < 0.5 &&
+                    s.lateral_tongue_drop < 0.35
+                );
+            const airOpacity = constricted
+                ? (hasAcousticSibilance ? String(Number(clamp(0.35 + 0.6 * s.sibilance, 0.35, 0.95).toFixed(2))) : '0.9')
+                : '0';
+            const exitY = (260 + lowerLipG0.y) / 2;
+            const exitX = Math.max(24, bilabialContactX - 1);
+            const tipX = Math.max(2, exitX - 20);
+            const wingX = Math.max(4, exitX - 18);
+            const midX = (exitX + tipX) / 2;
+            airJet.setAttribute('d', `M ${exitX} ${exitY} Q ${midX} ${exitY - 3} ${wingX} ${exitY - 6} M ${exitX} ${exitY + 3} H ${tipX} M ${exitX} ${exitY + 6} Q ${midX} ${exitY + 9} ${wingX} ${exitY + 12}`);
+            airJet.setAttribute('opacity', airOpacity);
         }
         const frPt = transformJawPoint(74, 296, jawTy, jawDeg);
         const frX = frPt.x;
@@ -1039,7 +1105,7 @@ export class SvgArticulatoryRenderer {
         }
         if (lipContactSeal) {
             if (showHighlight && ldr < 0.5 && this._isEffectiveLipClosure(la)) {
-                lipContactSeal.setAttribute('cx', String(upperLipCornerX));
+                lipContactSeal.setAttribute('cx', String(bilabialContactX));
                 lipContactSeal.setAttribute('cy', '260');
                 lipContactSeal.setAttribute('opacity', '0.95');
             } else {
@@ -1065,7 +1131,6 @@ export class SvgArticulatoryRenderer {
         const floorCtrlPt = transformJawPoint(67, 296, jawTy, jawDeg);
         const jawCornerPt = transformJawPoint(60, 290, jawTy, jawDeg);
         const lowerToothTipPt = transformJawPoint(50, 265, jawTy, jawDeg);
-        const lowerLipG0 = transformJawPoint(lowerLipStartX, lowerLipStartY, jawTy, jawDeg);
         const lowerLipG1 = transformJawPoint(lowerLipC1X, lowerLipC1Y, jawTy, jawDeg);
         const lowerLipG2 = transformJawPoint(lowerLipC2X, lowerLipC2Y, jawTy, jawDeg);
         const lowerLipG3 = transformJawPoint(42, 295, jawTy, jawDeg);

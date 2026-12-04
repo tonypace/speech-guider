@@ -74,6 +74,8 @@ def test_r5_coreml_split_and_torchscript_parity_against_fixtures() -> None:
             assert res_cm["tvs"].shape == (n_valid, 9)
             assert res_cm["tvs_11ch"].shape == (n_valid, 11)
             assert res_cm["bypass_43d"].shape == (n_valid, 43)
+            assert res_cm["sibilance"].shape == (n_valid,)
+            assert bool(((res_cm["sibilance"] >= 0.0) & (res_cm["sibilance"] <= 1.0)).all())
             assert torch.isfinite(res_cm["tvs_11ch"]).all()
             assert res_cm["metadata"]["model_version"] == "r5"
 

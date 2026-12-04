@@ -153,7 +153,11 @@ def _ssl_aai_to_animation_state(
             labiodental_array = (
                 labiodental_tensor.numpy() if labiodental_tensor is not None else None
             )
-            frames = r4_trajectory_to_canonical_frames(tvs_array, labiodental_array)
+            sibilance_tensor = prediction.get("sibilance")
+            sibilance_array = sibilance_tensor.numpy() if sibilance_tensor is not None else None
+            frames = r4_trajectory_to_canonical_frames(
+                tvs_array, labiodental_array, sibilance=sibilance_array
+            )
             logger.debug(f"[_ssl_aai_to_animation_state] Generated {len(frames)} trajectory frames")
             return animation_state, frames, ssl_meta
 
@@ -291,13 +295,15 @@ async def _run_analysis_pipeline(
     capture_parity: bool = False,
     view: str = "Analysis",
     side: str = "student",
+    auto_detect: bool = False,
 ) -> dict[str, Any]:
     """Run the full analysis pipeline.
 
     Args:
         audio_path: Path to temporary audio file
-        target_text: Target sentence to analyze
+        target_text: Target sentence to practice
         job_id: Job ID for progress updates
+        auto_detect: When True, identify spoken curated passage via offline CTC
 
     Returns:
         Analysis results dictionary with success status
@@ -308,21 +314,33 @@ async def _run_analysis_pipeline(
     """
     # Step 1: Load audio
     from src.audio import processor
+    from src.models.g2p import OfflineEnglishG2P
+    from src.models.passage_detector import (
+        decode_greedy_ctc_phones,
+        detect_known_passage,
+        score_text_match,
+    )
     from src.models.pronunciation_diagnostics import evaluate_pronunciation_diagnostics
 
     await send_progress_update(job_id, 0.1, "Loading audio file...", "load_audio")
 
     audio_context = await run_blocking(processor.AudioContext, audio_path)
 
-    # Step 2: Analyze pronunciation
-    await send_progress_update(job_id, 0.3, "Analyzing pronunciation...", "pronunciation")
+    # Step 2: Analyze pronunciation (overlap independent SSL and alignment inference)
+    await send_progress_update(
+        job_id,
+        0.3,
+        "Detecting passage & analyzing pronunciation..."
+        if auto_detect
+        else "Analyzing pronunciation...",
+        "pronunciation",
+    )
 
     # Extract downsampled mono SSL tensor from the already-loaded AudioContext
     audio_tensor, sample_rate = await run_blocking(_load_and_preprocess_audio, audio_context)
-    audio_sha256, preprocessing = await run_blocking(
-        _inspect_audio_file_meta, audio_path, getattr(audio_context, "sample_rate", sample_rate)
+    total_duration = (
+        float(audio_tensor.reshape(-1).numel()) / float(sample_rate) if sample_rate > 0 else 0.0
     )
-    audio_quality = compute_audio_quality_telemetry(audio_tensor.numpy(), sample_rate)
 
     ssl_animation_state: dict[str, float] | None = None
     ssl_trajectory: list[dict[str, float]] | None = None
@@ -330,35 +348,8 @@ async def _run_analysis_pipeline(
     ssl_extras: dict[str, Any] = {}
     ssl_error: str | None = None
 
-    # Run SSL AAI analysis in thread to avoid blocking
-    try:
-        ssl_animation_state, ssl_trajectory, ssl_meta = await run_blocking(
-            try_primary_ssl_analysis,
-            audio_tensor,
-            sample_rate,
-            True,
-            contact_enabled,
-            hinter_options,
-            ssl_extras,
-            capture_parity,
-        )
-        logger.debug(
-            "[analyze] SSL AAI analysis succeeded, animation state and trajectory generated"
-        )
-    except SSLAnalysisError as e:
-        ssl_error = str(e)
-        logger.warning(f"[analyze] SSL AAI analysis failed: {e}")
-    except Exception as e:
-        ssl_error = f"Unexpected SSL analysis error: {e}"
-        logger.exception("Unexpected SSL analysis error for job %s", job_id)
-    finally:
-        meta_device = ssl_meta.get("device")
-        device = (
-            meta_device if isinstance(meta_device, str) and meta_device else get_best_torch_device()
-        )
-        await run_blocking(clear_torch_device_cache, device)
-
-    # Step 2b: Forced alignment & 6-category pronunciation diagnostics (mHuBERT-147 + ctc_v1)
+    effective_target_text = target_text.strip()
+    detected_passage_payload: dict[str, Any] | None = None
     alignment_result = None
     alignment_payload: dict[str, Any] | None = None
     alignment_meta: dict[str, Any] = {"status": "unavailable"}
@@ -370,20 +361,176 @@ async def _run_analysis_pipeline(
     }
     enriched_errors: list[dict[str, Any]] = []
 
-    try:
-        aligner = await run_blocking(get_forced_aligner)
-        alignment_result = await run_blocking(
-            aligner.align_with_posteriors,
-            audio_tensor,
-            target_text,
-            sample_rate,
+    def _run_ssl_blocking() -> tuple[
+        dict[str, float] | None,
+        list[dict[str, float]] | None,
+        dict[str, Any],
+        str | None,
+    ]:
+        try:
+            anim, traj, meta = try_primary_ssl_analysis(
+                audio_tensor,
+                sample_rate,
+                True,
+                contact_enabled,
+                hinter_options,
+                ssl_extras,
+                capture_parity,
+            )
+            logger.debug(
+                "[analyze] SSL AAI analysis succeeded, animation state and trajectory generated"
+            )
+            return anim, traj, meta, None
+        except SSLAnalysisError as exc:
+            logger.warning(f"[analyze] SSL AAI analysis failed: {exc}")
+            return None, None, {}, str(exc)
+        except Exception as exc:
+            logger.exception("Unexpected SSL analysis error for job %s", job_id)
+            return None, None, {}, f"Unexpected SSL analysis error: {exc}"
+
+    def _run_alignment_blocking() -> tuple[
+        Any,
+        dict[str, Any],
+        str,
+        dict[str, Any] | None,
+        str | None,
+        str,
+    ]:
+        try:
+            aligner = get_forced_aligner()
+            resolved_text = effective_target_text
+            detected_payload: dict[str, Any] | None = None
+            if auto_detect:
+                log_probs = aligner.extract_log_probs(audio_tensor, sample_rate)
+                assert aligner.ctc_head is not None and aligner.g2p is not None
+                ipa_to_id = dict(aligner.ctc_head.ipa_to_id)
+                id_to_ipa = dict(aligner.ctc_head.id_to_ipa)
+                blank_id = int(aligner.ctc_head.blank_id)
+                match = detect_known_passage(
+                    log_probs,
+                    ipa_to_id,
+                    id_to_ipa,
+                    aligner.g2p,
+                    blank_id=blank_id,
+                )
+                if match is not None:
+                    resolved_text = match.passage.text
+                    detected_payload = {
+                        "id": match.passage.id,
+                        "title": match.passage.title,
+                        "text": match.passage.text,
+                        "confidence": round(match.confidence, 3),
+                        "auto_applied": True,
+                    }
+                elif not resolved_text:
+                    return (
+                        None,
+                        {"status": "unavailable"},
+                        "",
+                        None,
+                        "Could not match your recording to one of the practice passages. "
+                        "Please choose a passage or enter a target sentence.",
+                        "No known passage matched the recording.",
+                    )
+                res = aligner.align_from_log_probs(log_probs, resolved_text, total_duration)
+            else:
+                res = aligner.align_with_posteriors(audio_tensor, resolved_text, sample_rate)
+                if (
+                    isinstance(res.log_probs, np.ndarray)
+                    and res.log_probs.ndim == 2
+                    and isinstance(getattr(aligner, "g2p", None), OfflineEnglishG2P)
+                ):
+                    blank_id = int(res.log_probs.shape[1] - 1)
+                    g2p = aligner.g2p
+                    assert g2p is not None
+                    match = detect_known_passage(
+                        res.log_probs,
+                        res.ipa_to_id,
+                        res.id_to_ipa,
+                        g2p,
+                        blank_id=blank_id,
+                    )
+                    if match is not None and match.passage.text.strip() != resolved_text:
+                        obs = decode_greedy_ctc_phones(res.log_probs, res.id_to_ipa, blank_id)
+                        cur_score = score_text_match(obs, resolved_text, res.ipa_to_id, g2p)
+                        if match.confidence >= 0.60 and match.confidence - cur_score >= 0.18:
+                            detected_payload = {
+                                "id": match.passage.id,
+                                "title": match.passage.title,
+                                "text": match.passage.text,
+                                "confidence": round(match.confidence, 3),
+                                "auto_applied": False,
+                            }
+            meta = {
+                "status": "available",
+                "model": "mhubert-147-ipa-ctc-v1",
+                "word_count": len(res.alignment.words),
+            }
+            return res, meta, resolved_text, detected_payload, None, ""
+        except FileNotFoundError as exc:
+            logger.info("[analyze] Forced alignment unavailable (assets missing): %s", exc)
+            return (
+                None,
+                {"status": "unavailable"},
+                effective_target_text,
+                None,
+                None,
+                "mHuBERT-147 forced alignment assets are not staged.",
+            )
+        except Exception as exc:
+            logger.warning(
+                "[analyze] Forced alignment failed; falling back to acoustic prosody: %s", exc
+            )
+            return (
+                None,
+                {"status": "unavailable"},
+                effective_target_text,
+                None,
+                None,
+                "Forced alignment did not complete for this clip.",
+            )
+
+    meta_task = asyncio.create_task(
+        run_blocking(
+            _inspect_audio_file_meta, audio_path, getattr(audio_context, "sample_rate", sample_rate)
         )
-        alignment_meta = {
-            "status": "available",
-            "model": "mhubert-147-ipa-ctc-v1",
-            "word_count": len(alignment_result.alignment.words),
-        }
-        alignment_payload = _serialize_alignment(alignment_result.alignment)
+    )
+    ssl_task = asyncio.create_task(run_blocking(_run_ssl_blocking))
+    align_task = asyncio.create_task(run_blocking(_run_alignment_blocking))
+    quality_task = asyncio.create_task(
+        run_blocking(compute_audio_quality_telemetry, audio_tensor.numpy(), sample_rate)
+    )
+    try:
+        (
+            (audio_sha256, preprocessing),
+            (ssl_animation_state, ssl_trajectory, ssl_meta, ssl_error),
+            (
+                alignment_result,
+                alignment_meta,
+                effective_target_text,
+                detected_passage_payload,
+                unmatched_error,
+                align_reason,
+            ),
+            audio_quality,
+        ) = await asyncio.gather(meta_task, ssl_task, align_task, quality_task)
+    except asyncio.CancelledError:
+        for task in (meta_task, ssl_task, align_task, quality_task):
+            if not task.done():
+                task.cancel()
+        await asyncio.gather(meta_task, ssl_task, align_task, quality_task, return_exceptions=True)
+        raise
+    finally:
+        meta_device = ssl_meta.get("device")
+        device = (
+            meta_device if isinstance(meta_device, str) and meta_device else get_best_torch_device()
+        )
+        await run_blocking(clear_torch_device_cache, device)
+
+    if unmatched_error:
+        raise ValueError(unmatched_error)
+
+    if alignment_result is not None:
         diagnostics_payload, enriched_errors = await run_blocking(
             lambda: evaluate_pronunciation_diagnostics(
                 alignment_result,
@@ -395,14 +542,9 @@ async def _run_analysis_pipeline(
                 r5_badges=ssl_extras.get("r5_badges"),
             )
         )
-    except FileNotFoundError as exc:
-        logger.info("[analyze] Forced alignment unavailable (assets missing): %s", exc)
-        diagnostics_payload["reason"] = "mHuBERT-147 forced alignment assets are not staged."
-    except Exception as exc:
-        logger.warning(
-            "[analyze] Forced alignment failed; falling back to acoustic prosody: %s", exc
-        )
-        diagnostics_payload["reason"] = "Forced alignment did not complete for this clip."
+        alignment_payload = _serialize_alignment(alignment_result.alignment)
+    elif align_reason:
+        diagnostics_payload["reason"] = align_reason
 
     # Step 3: Extract prosody metrics
     await send_progress_update(job_id, 0.6, "Extracting prosody metrics...", "prosody")
@@ -448,13 +590,13 @@ async def _run_analysis_pipeline(
     feedback = _generate_comprehensive_feedback(prosody_metrics, diagnostics_payload)
     if ssl_animation_state is None:
         feedback = feedback.replace(
-            "Articulatory trajectory captured",
-            "Articulatory analysis unavailable; prosody feedback only",
+            "Your mouth movement was captured",
+            "Mouth animation unavailable; prosody feedback only",
         )
     elif ssl_meta.get("contact_augmentation") == "enabled":
         feedback = feedback.replace(
-            "Articulatory trajectory captured",
-            "Articulatory trajectory captured (tongue contact enhanced)",
+            "Your mouth movement was captured",
+            "Your mouth movement was captured (tongue contact enhanced)",
         )
     elif ssl_meta.get("contact_augmentation") == "unavailable":
         feedback += (
@@ -536,7 +678,8 @@ async def _run_analysis_pipeline(
             )
 
     result: dict[str, Any] = {
-        "target_text": target_text,
+        "target_text": effective_target_text,
+        "detected_passage": detected_passage_payload,
         "feedback": feedback,
         "prosody": serialize_prosody(prosody_metrics) if prosody_metrics else None,
         "ssl_animation_state": ssl_animation_state,
@@ -573,8 +716,8 @@ def _get_pitch_range_label() -> str:
 
 
 def _get_pitch_range_coaching() -> str:
-    """Avoid quality judgments without a speaker or task reference."""
-    return "Observed F0 spread; no target reference available"
+    """Describe pitch range in student-friendly language."""
+    return "How much your voice went up and down during this clip."
 
 
 def _get_mean_pitch_label(mean_f0_hz: float) -> str:
@@ -589,21 +732,21 @@ def _get_mean_pitch_label(mean_f0_hz: float) -> str:
 
 def _get_mean_pitch_coaching() -> str:
     """Return coaching text for mean pitch."""
-    return "Mean voiced F0; does not establish mood or speaking quality"
+    return "Your average speaking pitch in this recording."
 
 
 def _get_npvi_label(npvi: float | None) -> str:
     """Return a neutral duration-variability label for nPVI."""
     if npvi is None:
         return "unavailable"
-    return "duration variability"
+    return "speech rhythm"
 
 
 def _get_npvi_coaching(npvi: float | None) -> str:
     """Return coaching text for nPVI."""
     if npvi is None:
-        return "Not enough syllables detected for rhythm metric."
-    return "Duration variability; not a speaking-quality score."
+        return "Say a longer sentence to check your rhythm."
+    return "Shows how much vowel lengths varied between syllables (not a grade)."
 
 
 def _build_npvi_bar_html(npvi: float | None) -> str:
@@ -682,18 +825,41 @@ def _extract_aligned_intervals(
         return [], []
     vowel_intervals: list[tuple[float, float]] = []
     word_timestamps: list[tuple[str, float, float]] = []
-    prev_end = 0.0
+    reached_phones: list[tuple[Any, Any]] = []
     for word in alignment_result.alignment.words:
         if getattr(word, "not_reached", False):
             continue
         if word.end_time > word.start_time:
             word_timestamps.append((word.word, word.start_time, word.end_time))
         for ph in word.phonemes:
-            if ph.is_vowel and ph.end_time > ph.start_time:
-                start_t = max(prev_end, ph.start_time)
-                if ph.end_time > start_t:
-                    vowel_intervals.append((start_t, ph.end_time))
-                    prev_end = ph.end_time
+            if ph.end_time > ph.start_time:
+                reached_phones.append((word, ph))
+
+    # CTC emits single-frame vowel spikes separated by blanks; expand midpoints
+    # across adjacent blank gaps so nPVI reflects acoustic vowel durations.
+    prev_end = 0.0
+    for idx, (word, ph) in enumerate(reached_phones):
+        if not ph.is_vowel:
+            continue
+        s = float(ph.start_time)
+        e = float(ph.end_time)
+        if idx > 0:
+            prev_ph_end = float(reached_phones[idx - 1][1].end_time)
+            gap_l = max(0.0, s - prev_ph_end)
+            left = s - (gap_l / 2.0 if gap_l <= 0.20 else min(0.05, gap_l / 2.0))
+        else:
+            left = s
+        if idx + 1 < len(reached_phones):
+            next_ph_start = float(reached_phones[idx + 1][1].start_time)
+            gap_r = max(0.0, next_ph_start - e)
+            right = e + (gap_r / 2.0 if gap_r <= 0.20 else min(0.08, gap_r / 2.0))
+        else:
+            right = max(e, float(word.end_time))
+        start_t = max(prev_end, left)
+        end_t = max(start_t + 0.02, right) if idx + 1 == len(reached_phones) else right
+        if end_t > start_t:
+            vowel_intervals.append((start_t, end_t))
+            prev_end = end_t
     return vowel_intervals, word_timestamps
 
 
@@ -716,6 +882,7 @@ def _serialize_alignment(sentence_alignment: Any) -> dict[str, Any]:
                         "end_time": s.end_time,
                         "score": s.score,
                         "severity": s.severity,
+                        "phoneme_severities": list(getattr(s, "phoneme_severities", []) or []),
                     }
                     for s in getattr(w, "syllables", [])
                 ],
@@ -728,6 +895,7 @@ def _serialize_alignment(sentence_alignment: Any) -> dict[str, Any]:
                         "is_error": p.is_error,
                         "predicted_phoneme": p.predicted_phoneme,
                         "is_vowel": p.is_vowel,
+                        "severity": getattr(p, "severity", "clear"),
                     }
                     for p in w.phonemes
                 ],
@@ -749,15 +917,15 @@ def _generate_comprehensive_feedback(
     if diagnostics_payload and diagnostics_payload.get("status") == "available":
         flagged = int(diagnostics_payload.get("flagged_count", 0))
         cue_note = (
-            f"{flagged} pronunciation cue(s) highlighted below."
+            f"{flagged} sound(s) to listen to again below."
             if flagged > 0
-            else "All checked phoneme cues clear."
+            else "No practice points stood out — click any word above to listen."
         )
         sections.append(
-            f"<strong>Pronunciation:</strong> Articulatory trajectory captured — {cue_note}"
+            f"<strong>Pronunciation:</strong> Your mouth movement was captured — {cue_note}"
         )
     else:
-        sections.append("<strong>Pronunciation:</strong> Articulatory trajectory captured")
+        sections.append("<strong>Pronunciation:</strong> Your mouth movement was captured")
 
     # Prosody summary with student-friendly labels
     if prosody_metrics:
@@ -769,18 +937,22 @@ def _generate_comprehensive_feedback(
             range_coaching = _get_pitch_range_coaching()
             pitch_label = _get_mean_pitch_label(f0_mean)
             pitch_coaching = _get_mean_pitch_coaching()
-            sections.append(f"- Pitch range: {range_label} — {range_coaching} ({f0_range:.1f} Hz)")
-            sections.append(f"- Mean pitch: {pitch_label} — {pitch_coaching} ({f0_mean:.1f} Hz)")
+            sections.append(
+                f"- Voice movement: {range_label} — {range_coaching} ({f0_range:.1f} Hz)"
+            )
+            sections.append(f"- Average pitch: {pitch_label} — {pitch_coaching} ({f0_mean:.1f} Hz)")
         if prosody_metrics.stress and prosody_metrics.stress.primary_stress_word:
             sections.append(
-                f"- Primary stress word: <strong>{prosody_metrics.stress.primary_stress_word}</strong>"
+                f"- Strongest word: <strong>{prosody_metrics.stress.primary_stress_word}</strong>"
             )
         if prosody_metrics.rhythm:
             npvi = prosody_metrics.rhythm.npvi
             npvi_label = _get_npvi_label(npvi)
             npvi_coaching = _get_npvi_coaching(npvi)
             sections.append(
-                "- Rhythm: nPVI unavailable" if npvi is None else f"- Rhythm (nPVI {npvi:.2f})"
+                "- Rhythm: not enough syllables yet"
+                if npvi is None
+                else f"- Rhythm (nPVI {npvi:.2f})"
             )
             sections.append(f"  {npvi_label} — {npvi_coaching}")
             sections.append(_build_npvi_bar_html(npvi))
@@ -821,13 +993,16 @@ async def clear_parity_trace(request: ParityClearRequest | None = None) -> JSONR
 @router.post("/api/analyze")
 async def analyze_audio(
     audio: UploadFile = File(..., description="Audio file to analyze"),
-    target_text: str = Form(..., description="Target sentence to practice"),
+    target_text: str = Form(default="", description="Target sentence to practice"),
     job_id: str | None = Form(default=None, description="Optional reserved analysis job ID"),
     capture_parity: bool | None = Form(
         default=None, description="Override automatic decoder capture"
     ),
     view: str = Form(default="Analysis", description="UI view requesting analysis"),
     side: str = Form(default="student", description="Renderer side requesting analysis"),
+    auto_detect: bool = Form(
+        default=False, description="Auto-detect spoken passage from known practice texts"
+    ),
 ) -> JSONResponse:
     """
     Main analysis endpoint - performs articulatory and prosody analysis.
@@ -839,7 +1014,7 @@ async def analyze_audio(
     Returns:
         Analysis results with articulatory feedback, prosody metrics, and feedback.
     """
-    if not target_text.strip():
+    if not auto_detect and not target_text.strip():
         raise HTTPException(status_code=400, detail="Please enter the target sentence.")
 
     if not audio.filename:
@@ -870,6 +1045,7 @@ async def analyze_audio(
                 resolved_capture,
                 resolved_view,
                 resolved_side,
+                auto_detect,
             )
         )
         result["job_id"] = job.job_id

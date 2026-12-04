@@ -7,6 +7,7 @@ import json
 import os
 import re
 import subprocess
+import sys
 import uuid
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
@@ -101,6 +102,9 @@ def get_app_commit() -> str:
     configured = os.getenv("SPEECH_GUIDER_COMMIT", "").strip()
     if configured:
         return configured
+    # Never invoke macOS /usr/bin/git shim in frozen builds or non-git trees (triggers CLT prompt).
+    if getattr(sys, "frozen", False) or not (PROJECT_ROOT / ".git").exists():
+        return "unknown"
     try:
         proc = run_command(
             ["git", "-C", str(PROJECT_ROOT), "rev-parse", "--short", "HEAD"],
@@ -171,7 +175,7 @@ def _as_sample_index(value: Any, minimum: int = 0) -> int:
     return value
 
 
-def decoder_attachments(
+def _validate_decoder_stream(
     *,
     stream_id: str,
     build: dict[str, Any],
@@ -179,8 +183,8 @@ def decoder_attachments(
     raw_windows: np.ndarray,
     committed_11ch: np.ndarray,
     packets: list[dict[str, Any]],
-) -> dict[str, bytes]:
-    """Validate and serialize one parity capture stream into archive-relative byte files."""
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, dict[str, Any]]:
+    """Validate one R5 parity capture stream and return typed arrays + build metadata."""
     if not STREAM_ID_RE.fullmatch(stream_id):
         raise ValueError("stream_id must be a short filesystem-safe identifier")
     pcm = _f32_array("input_pcm", input_pcm, (None,))
@@ -221,6 +225,27 @@ def decoder_attachments(
         "frame_rate_hz": 50,
         "channels": list(R5_CHANNELS),
     }
+    return pcm, windows, outputs, metadata
+
+
+def decoder_attachments(
+    *,
+    stream_id: str,
+    build: dict[str, Any],
+    input_pcm: np.ndarray,
+    raw_windows: np.ndarray,
+    committed_11ch: np.ndarray,
+    packets: list[dict[str, Any]],
+) -> dict[str, bytes]:
+    """Validate and serialize one parity capture stream into archive-relative byte files."""
+    pcm, windows, outputs, metadata = _validate_decoder_stream(
+        stream_id=stream_id,
+        build=build,
+        input_pcm=input_pcm,
+        raw_windows=raw_windows,
+        committed_11ch=committed_11ch,
+        packets=packets,
+    )
     prefix = f"r5_parity/{stream_id}"
     return {
         f"{prefix}/build.json": json_bytes(metadata),
@@ -229,6 +254,42 @@ def decoder_attachments(
         f"{prefix}/committed_11ch.npy": npy_bytes(outputs),
         f"{prefix}/packet_index.json": json_bytes(packets),
     }
+
+
+def write_decoder_attachments(
+    packet_dir: Path,
+    *,
+    stream_id: str,
+    build: dict[str, Any],
+    input_pcm: np.ndarray,
+    raw_windows: np.ndarray,
+    committed_11ch: np.ndarray,
+    packets: list[dict[str, Any]],
+) -> list[str]:
+    """Validate and write one parity capture stream directly to disk without NPY RAM copies."""
+    pcm, windows, outputs, metadata = _validate_decoder_stream(
+        stream_id=stream_id,
+        build=build,
+        input_pcm=input_pcm,
+        raw_windows=raw_windows,
+        committed_11ch=committed_11ch,
+        packets=packets,
+    )
+    prefix = f"r5_parity/{stream_id}"
+    stream_dir = packet_dir / prefix
+    stream_dir.mkdir(parents=True, exist_ok=True)
+    (stream_dir / "build.json").write_bytes(json_bytes(metadata))
+    np.save(stream_dir / "input_pcm.npy", pcm, allow_pickle=False)
+    np.save(stream_dir / "raw_windows.npy", windows, allow_pickle=False)
+    np.save(stream_dir / "committed_11ch.npy", outputs, allow_pickle=False)
+    (stream_dir / "packet_index.json").write_bytes(json_bytes(packets))
+    return [
+        f"{prefix}/build.json",
+        f"{prefix}/input_pcm.npy",
+        f"{prefix}/raw_windows.npy",
+        f"{prefix}/committed_11ch.npy",
+        f"{prefix}/packet_index.json",
+    ]
 
 
 def validate_display_trace_text(raw_text: str, expected_stream_id: str) -> bytes:

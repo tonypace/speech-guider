@@ -86,4 +86,6 @@ def test_main_template_renders_with_public_starlette_api() -> None:
         response = client.get("/")
     assert response.status_code == 200
     assert "text/html" in response.headers["content-type"]
-    assert "phoneme" in response.text.lower()
+    assert "pronunciation & prosody evaluator" in response.text.lower()
+    assert 'id="target_text"' in response.text
+    assert 'id="articulatory-section"' not in response.text

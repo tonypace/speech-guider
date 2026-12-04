@@ -309,6 +309,29 @@ describe('Prosody Lab helpers', () => {
         expect(feedbackEl.querySelector('svg')).toBeNull();
         expect(feedbackEl.textContent).toContain(hostile);
     });
+
+    it('renders vocalic nPVI in the Prosody Lab current summary', () => {
+        const currentSummaryEl = document.createElement('div');
+        const recorder = Object.create(ProsodyLabRecorder.prototype);
+        recorder.currentSummaryEl = currentSummaryEl;
+        recorder.feedbackEl = null;
+        recorder.currentLabelEl = null;
+
+        recorder.renderCurrent({
+            summary: {
+                syllable_count: 5,
+                pause_count: 1,
+                rhythm_balance: 0.85,
+                npvi: 46.27,
+                mean_note: 'G3',
+                mean_f0_hz: 196,
+                speech_rate: 3.4,
+            },
+        });
+
+        expect(currentSummaryEl.textContent).toContain('Vocalic nPVI');
+        expect(currentSummaryEl.textContent).toContain('46.3');
+    });
 });
 
 describe('Prosody Lab pending audio ownership', () => {
@@ -543,6 +566,53 @@ describe('Prosody Lab pending audio ownership', () => {
         expect(createUrl).not.toHaveBeenCalled();
         expect(fetch).not.toHaveBeenCalled();
         expect(recorder.latestRecordedBlobUrl).toBeNull();
+    });
+
+    it('honors Toggle vs Hold mode, stops Flow Loop on record, cancels pending mic, and exposes ProsodyAudioPlayer.isPlaying', () => {
+        recorder.destroy();
+        document.body.innerHTML = '<button id="prosody-record-btn"><span class="btn-text">Hold to Record</span></button>';
+        window.currentTab = 'prosody';
+        window.__SPEECH_GUIDER_SETTINGS__ = { remote_record_mode: 'toggle' };
+        recorder = new ProsodyLabRecorder();
+        recorder.mediaRecorder = { state: 'inactive', start: vi.fn(), stop: vi.fn() };
+        recorder.analyser = { frequencyBinCount: 4, getByteTimeDomainData: vi.fn() };
+        recorder.canvas = { width: 100, height: 40 };
+        recorder.canvasCtx = { fillRect: vi.fn(), beginPath: vi.fn(), moveTo: vi.fn(), lineTo: vi.fn(), stroke: vi.fn(), fillStyle: '', strokeStyle: '', lineWidth: 1 };
+        const stopFlowSpy = vi.spyOn(recorder, 'stopFlowLoop');
+
+        // Toggle mode: click starts, clicking window elsewhere does NOT stop, second click stops.
+        recorder.recordBtn.click();
+        expect(recorder.isRecording).toBe(true);
+        expect(stopFlowSpy).toHaveBeenCalledOnce();
+        window.dispatchEvent(new MouseEvent('mouseup'));
+        expect(recorder.isRecording).toBe(true);
+        recorder.recordBtn.click();
+        expect(recorder.isRecording).toBe(false);
+
+        // stopRecording cancels pending mic permission
+        recorder.isStartingRecording = true;
+        const prevReqId = recorder.permissionRequestId;
+        recorder.stopRecording();
+        expect(recorder.isStartingRecording).toBe(false);
+        expect(recorder.permissionRequestId).toBe(prevReqId + 1);
+
+        // ProsodyAudioPlayer.isPlaying reflects active audio element and clears on ended
+        const player = new ProsodyAudioPlayer();
+        expect(player.isPlaying).toBe(false);
+        let paused = false;
+        let ended = false;
+        const fakeAudio = {
+            get paused() { return paused; },
+            get ended() { return ended; },
+            pause: () => { paused = true; },
+            addEventListener: vi.fn(),
+        };
+        player.activeAudioEl = fakeAudio;
+        expect(player.isPlaying).toBe(true);
+        ended = true;
+        expect(player.isPlaying).toBe(false);
+        player.destroy();
+        delete window.__SPEECH_GUIDER_SETTINGS__;
     });
 });
 

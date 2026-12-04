@@ -40,14 +40,21 @@ def main() -> None:
         key = _normalize_key(passage.text)
         print(f"[prebake] Analysis passage: {passage.id} ({len(key)} chars)", flush=True)
         ref_audio = provider.synthesize(passage.text, output_sample_rate=8000)
+        wpm = len(key.split()) / ref_audio.duration_seconds * 60.0
+        print(
+            f"[prebake]   -> {ref_audio.duration_seconds:.2f} s (~{wpm:.0f} WPM)",
+            flush=True,
+        )
         tensor = _prepare_reference_audio_tensor(ref_audio)
         pred = predictor.predict_with_metadata(
             tensor, sample_rate=DEFAULT_SSL_FEATURE_CONFIG.sample_rate
         )
         labio = pred.get("labiodental_retraction")
+        sib = pred.get("sibilance")
         frames = r4_trajectory_to_canonical_frames(
             pred["tvs"].numpy(),
             labio.numpy() if labio is not None else None,
+            sibilance=sib.numpy() if sib is not None else None,
         )
         # Round floats to 4 decimals to keep bundled JSON compact
         compact_frames = [{k: round(float(v), 4) for k, v in fr.items()} for fr in frames]
@@ -68,11 +75,22 @@ def main() -> None:
         print(f"[prebake] Prosody Lab phrase: {key}", flush=True)
         prosody_ref = generate_prosody_reference(text)
         ref_audio = provider.synthesize(text, output_sample_rate=8000)
+        wpm = len(key.split()) / ref_audio.duration_seconds * 60.0
+        print(
+            f"[prebake]   -> {ref_audio.duration_seconds:.2f} s (~{wpm:.0f} WPM)",
+            flush=True,
+        )
         tensor = _prepare_reference_audio_tensor(ref_audio)
         pred = predictor.predict_with_metadata(
             tensor, sample_rate=DEFAULT_SSL_FEATURE_CONFIG.sample_rate
         )
-        frames = r4_trajectory_to_canonical_frames(pred["tvs"].numpy())
+        labio = pred.get("labiodental_retraction")
+        sib = pred.get("sibilance")
+        frames = r4_trajectory_to_canonical_frames(
+            pred["tvs"].numpy(),
+            labio.numpy() if labio is not None else None,
+            sibilance=sib.numpy() if sib is not None else None,
+        )
         compact_frames = [{k: round(float(v), 4) for k, v in fr.items()} for fr in frames]
         entries[key] = {
             "kind": "prosody_lab",

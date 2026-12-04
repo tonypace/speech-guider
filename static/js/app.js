@@ -1,39 +1,8 @@
-import { SvgArticulatoryRenderer, DEFAULT_STATE } from './svg_articulatory_renderer.js';
 import { initFeedbackExport } from './feedback_export.js';
 import './ipa_tooltips.js';
 import './recorder.js';
 
 window.currentTab = 'analysis';
-window.currentAnimationParams = { left: { ...DEFAULT_STATE }, right: { ...DEFAULT_STATE } };
-window.currentHighlightParams = { zone: null };
-window.svgLeftRenderer = null;
-window.svgRightRenderer = null;
-
-function mountSvgRenderers() {
-    const leftContainer = document.getElementById('svg-articulatory-left');
-    const rightContainer = document.getElementById('svg-articulatory-right');
-    const contactExaggeration = { enabled: false, showContactHighlight: false };
-
-    if (leftContainer && !window.svgLeftRenderer) {
-        window.svgLeftRenderer = new SvgArticulatoryRenderer(leftContainer, {
-            prefix: 'left',
-            state: DEFAULT_STATE,
-            contactExaggeration,
-        });
-        window.svgLeftRenderer.mount();
-        leftContainer.addEventListener('click', () => togglePoseAnimation('left'));
-    }
-
-    if (rightContainer && !window.svgRightRenderer) {
-        window.svgRightRenderer = new SvgArticulatoryRenderer(rightContainer, {
-            prefix: 'right',
-            state: DEFAULT_STATE,
-            contactExaggeration,
-        });
-        window.svgRightRenderer.mount();
-        rightContainer.addEventListener('click', () => togglePoseAnimation('right'));
-    }
-}
 
 window.switchTab = function switchTab(tabName) {
     const previousTab = window.currentTab;
@@ -67,8 +36,6 @@ window.switchTab = function switchTab(tabName) {
     }
 
     if (previousTab === 'analysis' && tabName !== 'analysis') {
-        stopPoseAnimation('left');
-        stopPoseAnimation('right');
         void resetRecorderInput(window.recorder);
     }
     if (previousTab === 'prosody' && tabName !== 'prosody') {
@@ -94,133 +61,34 @@ window.addEventListener('speechguider:settingschange', ({ detail: { previous, ne
     }
 });
 
-window.updateVocalTractDescriptions = function updateVocalTractDescriptions(incorrectHtml, correctHtml, animationJson, highlightJson) {
-    stopPoseAnimation('left');
-    stopPoseAnimation('right');
-    document.getElementById('left-description')?.replaceChildren();
-    const leftDesc = document.getElementById('left-description');
-    const rightDesc = document.getElementById('right-description');
-    if (leftDesc) leftDesc.innerHTML = incorrectHtml || 'No error selected';
-    if (rightDesc) rightDesc.innerHTML = correctHtml || 'No error selected';
-
-    const leftMatch = incorrectHtml ? incorrectHtml.match(/\/([^/]+)\//) : null;
-    const rightMatch = correctHtml ? correctHtml.match(/\/([^/]+)\//) : null;
-    const leftPhonemeEl = document.getElementById('left-phoneme');
-    const rightPhonemeEl = document.getElementById('right-phoneme');
-    if (leftMatch && leftPhonemeEl) leftPhonemeEl.textContent = leftMatch[1];
-    if (rightMatch && rightPhonemeEl) rightPhonemeEl.textContent = rightMatch[1];
-
-    try {
-        if (animationJson && typeof animationJson === 'string' && animationJson.trim()) {
-            const params = JSON.parse(animationJson);
-            if (params?.left) window.currentAnimationParams.left = { ...DEFAULT_STATE, ...params.left };
-            if (params?.right) window.currentAnimationParams.right = { ...DEFAULT_STATE, ...params.right };
-        }
-    } catch (error) {
-        console.error('[updateVocalTractDescriptions] Failed to parse animation JSON:', error);
-    }
-
-    try {
-        if (highlightJson && typeof highlightJson === 'string' && highlightJson.trim()) {
-            const highlight = JSON.parse(highlightJson);
-            if (highlight?.zone) window.currentHighlightParams.zone = highlight.zone;
-        }
-    } catch (error) {
-        console.error('[updateVocalTractDescriptions] Failed to parse highlight JSON:', error);
-    }
-
-    if (window.currentAnimationParams.left) {
-        window.currentLeftState = window.currentAnimationParams.left;
-        window.svgLeftRenderer?.setState(window.currentAnimationParams.left);
-    }
-    if (window.currentAnimationParams.right) {
-        window.currentRightState = window.currentAnimationParams.right;
-        window.svgRightRenderer?.setState(window.currentAnimationParams.right);
-    }
-    if (window.currentHighlightParams.zone) {
-        window.svgLeftRenderer?.setHighlightZone(window.currentHighlightParams.zone);
-        window.svgRightRenderer?.setHighlightZone(window.currentHighlightParams.zone);
-    }
-};
-
-const POSE_TRANSITION_MS = 450;
-const poseTransitionIds = { left: null, right: null };
-const pausedPoseStates = { left: null, right: null };
-
-function stopPoseAnimation(side, preservePose = false) {
-    if (poseTransitionIds[side] !== null) {
-        cancelAnimationFrame(poseTransitionIds[side]);
-        poseTransitionIds[side] = null;
-    }
-    const renderer = side === 'left' ? window.svgLeftRenderer : window.svgRightRenderer;
-    pausedPoseStates[side] = preservePose && renderer ? { ...renderer.state } : null;
-    renderer?.stopAnimation();
-}
-
-function togglePoseAnimation(side) {
-    const renderer = side === 'left' ? window.svgLeftRenderer : window.svgRightRenderer;
-    if (!renderer) return;
-
-    if (renderer.isRunning || poseTransitionIds[side] !== null) {
-        stopPoseAnimation(side, true);
-        return;
-    }
-
-    const targetState = (side === 'left' ? window.currentLeftState : window.currentRightState)
-        || window.currentAnimationParams?.[side]
-        || DEFAULT_STATE;
-    const fromState = pausedPoseStates[side] || { ...DEFAULT_STATE };
-    pausedPoseStates[side] = null;
-    const keys = Object.keys(DEFAULT_STATE);
-    const startMs = performance.now();
-
-    renderer.setState(fromState);
-    renderer.startAnimation();
-
-    const step = (now) => {
-        if (!renderer.isRunning) {
-            poseTransitionIds[side] = null;
-            return;
-        }
-        const rawT = Math.min(1, Math.max(0, (now - startMs) / POSE_TRANSITION_MS));
-        const easedT = 1 - (1 - rawT) ** 3;
-        const interpolated = {};
-        for (const key of keys) {
-            const startVal = Number(fromState[key] ?? 0);
-            const endVal = Number(targetState[key] ?? startVal);
-            interpolated[key] = startVal + (endVal - startVal) * easedT;
-        }
-        renderer.setState(interpolated);
-        if (rawT < 1) {
-            poseTransitionIds[side] = requestAnimationFrame(step);
-        } else {
-            poseTransitionIds[side] = null;
-        }
-    };
-    poseTransitionIds[side] = requestAnimationFrame(step);
-}
-
-window.animateLeft = function animateLeft() {
-    togglePoseAnimation('left');
-};
-
-window.animateRight = function animateRight() {
-    togglePoseAnimation('right');
-};
-
-function autoResizeTextarea(el) {
+export function autoResizeTextarea(el) {
     if (!el || el.tagName !== 'TEXTAREA') return;
     el.style.height = 'auto';
-    if (el.scrollHeight > 0) {
-        el.style.height = `${el.scrollHeight}px`;
+    if (el.scrollHeight <= 0) return;
+    const style = typeof window !== 'undefined' ? window.getComputedStyle?.(el) : null;
+    const borderY = style
+        ? (parseFloat(style.borderTopWidth) || 0) + (parseFloat(style.borderBottomWidth) || 0)
+        : 0;
+    const needed = Math.ceil(el.scrollHeight + borderY);
+    const viewportHeight = typeof window !== 'undefined' && Number.isFinite(window.innerHeight) && window.innerHeight > 0
+        ? window.innerHeight
+        : 800;
+    const maxHeight = Math.max(200, Math.round(viewportHeight * 0.5));
+    if (needed > maxHeight) {
+        el.style.height = `${maxHeight}px`;
+        el.style.overflowY = 'auto';
+    } else {
+        el.style.height = `${needed}px`;
+        el.style.overflowY = 'hidden';
     }
 }
 
-function bindTargetSentenceSync() {
+export function bindTargetSentenceSync() {
     const inputIds = ['target_text', 'comparison-target-text', 'prosody-custom-text'];
     const inputs = inputIds
         .map((id) => document.getElementById(id))
         .filter(Boolean);
+    const resizeAll = () => inputs.forEach((el) => autoResizeTextarea(el));
 
     inputs.forEach((el) => {
         if (el.tagName === 'TEXTAREA') {
@@ -234,12 +102,28 @@ function bindTargetSentenceSync() {
                     }
                 }
             });
+            if (typeof ResizeObserver === 'function') {
+                let lastWidth = Math.round(el.clientWidth);
+                const observer = new ResizeObserver(() => {
+                    const width = Math.round(el.clientWidth);
+                    if (width > 0 && width !== lastWidth) {
+                        lastWidth = width;
+                        autoResizeTextarea(el);
+                    }
+                });
+                observer.observe(el);
+            }
         }
     });
 
-    window.addEventListener('speechguider:tabchange', () => {
-        inputs.forEach((el) => autoResizeTextarea(el));
-    });
+    if (typeof requestAnimationFrame === 'function') {
+        requestAnimationFrame(resizeAll);
+    }
+    window.addEventListener('load', resizeAll);
+    window.addEventListener('resize', resizeAll);
+    document.fonts?.ready?.then?.(resizeAll);
+    document.getElementById('analysis-input-panel')?.addEventListener('toggle', resizeAll);
+    window.addEventListener('speechguider:tabchange', resizeAll);
 
     if (inputs.length < 2) return;
 
@@ -266,42 +150,31 @@ function bindTargetSentenceSync() {
     });
 }
 
-window.selectError = async function selectError(index) {
+window.selectError = async function selectError(index, options = {}) {
     const errors = window.currentErrors;
     if (!errors || index < 0 || index >= errors.length) {
         console.error('[selectError] Invalid error index:', index);
         return;
     }
     const error = errors[index];
-    if (Number.isFinite(error.start_time) && window.recorder?.disposeTrajectory?.getComparisonSnapshot?.()) {
-        await window.recorder.reviewSyllable(error.word_context || error.target_phoneme,
-            error.start_time, error.end_time);
-        if (Number.isFinite(window.recorder.disposeTrajectory?.getComparisonSnapshot?.()?.context_start)) {
+    if (!Number.isFinite(error.start_time)) return;
+    const trajectory = window.recorder?.disposeTrajectory;
+    if (trajectory?.getComparisonSnapshot?.()) {
+        await window.recorder.reviewSyllable(
+            error.word_context || error.target_phoneme,
+            error.start_time,
+            error.end_time,
+            options,
+        );
+        if (Number.isFinite(trajectory.getComparisonSnapshot?.()?.context_start)) {
             document.getElementById('analysis-review')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
         }
         return;
     }
-    try {
-        const response = await fetch('/api/select-error', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ error_index: index, errors }),
-        });
-        if (!response.ok) throw new Error(`HTTP ${response.status}`);
-        const data = await response.json();
-        window.updateVocalTractDescriptions(
-            data.incorrect_desc,
-            data.correct_desc,
-            JSON.stringify(data.animation_params),
-            JSON.stringify(data.highlight_params),
-        );
-    } catch (err) {
-        console.error('[selectError] Failed:', err);
-    }
+    trajectory?.seekTo?.(error.start_time, error.end_time, error.word_context);
 };
 
 document.addEventListener('DOMContentLoaded', () => {
-    mountSvgRenderers();
     bindTargetSentenceSync();
     initFeedbackExport();
     window.switchTab(window.currentTab);

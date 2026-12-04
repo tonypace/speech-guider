@@ -527,14 +527,68 @@ describe('IntercomRecorder', () => {
                 const loading = recorder.submitAudioBlob(new Blob(['wav']), 'next.wav');
                 await vi.waitFor(() => expect(fetchSpy).toHaveBeenCalledWith('/api/analyze', expect.anything()));
                 expect(previousCard.isConnected).toBe(true);
+                expect(document.getElementById('feedback-container').getAttribute('aria-busy')).toBe('true');
+                expect(document.getElementById('feedback-container').classList.contains('opacity-60')).toBe(true);
                 expect(recorder.lastAnalysisResult).toBe(previous);
                 finish({ ok: true, json: async () => ({ success: true, feedback: '<p>New report</p>', errors: [] }) });
                 await loading;
                 expect(previousCard.isConnected).toBe(false);
+                expect(document.getElementById('feedback-container').hasAttribute('aria-busy')).toBe(false);
+                expect(document.getElementById('feedback-container').classList.contains('opacity-60')).toBe(false);
                 expect(document.getElementById('feedback-container').textContent).toContain('New report');
             } finally {
                 fetchSpy.mockRestore();
             }
+        });
+
+        it('supports auto-detect passage mode and non-intrusive switch suggestion banner', async () => {
+            document.body.innerHTML = `
+                <select id="diagnostic-passage-select">
+                    <option value="auto">Auto</option>
+                    <option value="quick_diagnostic" selected>Quick</option>
+                    <option value="vowel_pairs">Vowels</option>
+                    <option value="custom">Custom</option>
+                </select>
+                <div id="diagnostic-passage-badges"></div>
+                <textarea id="target_text">Quick sentence</textarea>
+                <div id="recorder"><button id="record-btn">Record</button></div>
+                <div id="progress-container" class="hidden"></div>
+                <div id="feedback-container"></div>
+            `;
+            recorder.destroy();
+            const mod = await import('../../static/js/recorder.js');
+            const localRecorder = new mod.IntercomRecorder({ location: { protocol: 'https:', hostname: 'localhost' } });
+            localRecorder.selectDiagnosticPassage('auto');
+            expect(document.getElementById('target_text').value).toBe('');
+
+            const fetchSpy = vi.spyOn(global, 'fetch').mockResolvedValue({
+                ok: true,
+                json: async () => ({
+                    success: true,
+                    feedback: '<p>Detected ok</p>',
+                    target_text: 'They bet a small bat...',
+                    detected_passage: { id: 'vowel_pairs', title: 'Vowels: ship / sheep and bat / bet', auto_applied: true },
+                    alignment: { words: [{ word: 'They', start_time: 0, end_time: 0.3, syllables: [] }] },
+                    errors: [],
+                }),
+            });
+            await localRecorder.submitAudioBlob(new Blob(['wav']), 'auto.wav');
+            const body = fetchSpy.mock.calls.at(-1)[1].body;
+            expect(body.get('auto_detect')).toBe('true');
+            expect(document.getElementById('diagnostic-passage-select').value).toBe('vowel_pairs');
+            expect(document.getElementById('syllable-diff-card').textContent).toContain('Auto-detected');
+
+            // Mismatch suggestion banner
+            localRecorder.displayResults({
+                success: true,
+                feedback: '<p>Mismatch ok</p>',
+                detected_passage: { id: 'vowel_pairs', title: 'Vowels: ship / sheep and bat / bet', auto_applied: false },
+                alignment: { words: [{ word: 'Hello', start_time: 0, end_time: 0.3, syllables: [] }] },
+                errors: [],
+            }, new Blob(['wav']));
+            expect(document.getElementById('detected-passage-banner').textContent).toContain('Vowels: ship / sheep');
+            fetchSpy.mockRestore();
+            localRecorder.destroy();
         });
 
         it('retains previous report and audio when a new analysis fails', () => {
@@ -547,6 +601,21 @@ describe('IntercomRecorder', () => {
             expect(recorder.lastAnalysisResult).toBe(previous);
             expect(recorder.lastAudioBlob).toBe(audio);
             expect(document.getElementById('analysis-alert').textContent).toBe('Model unavailable');
+        });
+
+        it('cancels pending mic permission on stopRecording and stops active recording on prepareNewTake', () => {
+            recorder.isStartingRecording = true;
+            const prevReq = recorder.permissionRequestId;
+            recorder.stopRecording();
+            expect(recorder.isStartingRecording).toBe(false);
+            expect(recorder.permissionRequestId).toBe(prevReq + 1);
+
+            recorder.isRecording = true;
+            const stopSpy = vi.spyOn(recorder, 'stopRecording').mockImplementation(() => {
+                recorder.isRecording = false;
+            });
+            recorder.prepareNewTake();
+            expect(stopSpy).toHaveBeenCalledOnce();
         });
     });
 });

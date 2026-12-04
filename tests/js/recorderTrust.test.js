@@ -1,17 +1,35 @@
-import { describe, expect, it, vi } from 'vitest';
+import { describe, expect, it } from 'vitest';
 import { IntercomRecorder } from '../../static/js/recorder.js';
 
 describe('analysis text rendering', () => {
-    it('renders hostile error context as text while retaining IPA tooltips', () => {
-        document.body.innerHTML = '<div id="error-list"></div>';
+    it('renders hostile word context and diagnostics as text without injecting HTML', () => {
+        document.body.innerHTML = '<div id="feedback-container"></div>';
         const recorder = new IntercomRecorder();
-        window.wrapIPATooltip = vi.fn(() => '<span class="ipa-tooltip-wrapper">p</span>');
-        recorder.populateErrors([{
-            word_context: '<img src=x onerror=alert(1)>', target_phoneme: 'p', predicted_phoneme: 'b'
-        }]);
-        expect(document.querySelector('#error-list img')).toBeNull();
-        expect(document.querySelector('#error-list').textContent).toContain('<img src=x onerror=alert(1)>');
-        expect(document.querySelectorAll('.ipa-tooltip-wrapper')).toHaveLength(2);
+        recorder.displayResults({
+            success: true,
+            feedback: '<strong>Pronunciation:</strong> ok',
+            alignment: {
+                words: [{ word: '<img src=x onerror=alert(1)>', start_time: 0, end_time: 0.4, syllables: [] }],
+            },
+            errors: [{
+                word_context: '<img src=x onerror=alert(1)>', target_phoneme: 'p', predicted_phoneme: 'b',
+            }],
+            pronunciation_diagnostics: {
+                status: 'available',
+                categories: [{
+                    id: 'coda',
+                    title: 'Word endings',
+                    contrast: '/p/',
+                    status: 'watch',
+                    summary: '<img src=y onerror=alert(1)>',
+                    flagged_words: [{ word: '<svg onload=alert(1)>', target_phoneme: 'p', start_time: 0, end_time: 0.4 }],
+                }],
+            },
+        });
+        expect(document.querySelector('#feedback-container img')).toBeNull();
+        expect(document.querySelector('#pronunciation-diagnostics-grid svg')).toBeNull();
+        expect(document.getElementById('syllable-diff-card').textContent).toContain('<img src=x onerror=alert(1)>');
+        expect(window.currentErrors).toHaveLength(1);
         recorder.destroy();
     });
 });

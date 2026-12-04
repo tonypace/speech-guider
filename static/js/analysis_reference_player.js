@@ -29,6 +29,8 @@ export class AnalysisReferencePlayer {
         this.pending = false;
         this.disposed = false;
         this.animation = null;
+        this._cancelPendingReady = null;
+        this._lastSyncedIndex = -1;
         this.request = new AbortController();
         this.listeners = [];
         audio.preservesPitch = true;
@@ -36,8 +38,8 @@ export class AnalysisReferencePlayer {
         this.listen(audio, 'playing', () => this.onPlaying());
         this.listen(audio, 'waiting', () => this.stopAnimation());
         this.listen(audio, 'pause', () => this.stopAnimation());
-        this.listen(audio, 'ended', () => { this.stopAnimation(); this.sync(); });
-        this.listen(audio, 'seeked', () => this.sync());
+        this.listen(audio, 'ended', () => { this.stopAnimation(); this.sync(true); });
+        this.listen(audio, 'seeked', () => this.sync(true));
         this.listen(audio, 'error', () => {
             if (!this.pending) this.fail('Audio could not play. Select the word again.');
         });
@@ -85,6 +87,7 @@ export class AnalysisReferencePlayer {
         this.switching ||= { time: this.currentTime(), playing: !this.audio.paused };
         const resume = this.switching;
         const generation = ++this.generation;
+        this._cancelPendingReady?.();
         this.pending = true;
         this.audio.pause();
         this.stopAnimation();
@@ -93,7 +96,7 @@ export class AnalysisReferencePlayer {
             if (this.disposed || generation !== this.generation) return;
             this.pending = false;
             this.switching = null;
-            this.sync();
+            this.sync(true);
             if (resume.playing) await this.audio.play();
         } catch (error) {
             if (generation !== this.generation || this.disposed) return;
@@ -133,7 +136,7 @@ export class AnalysisReferencePlayer {
             this.referencePromise = (async () => {
                 const response = await fetch('/api/reference-animation', {
                     method: 'POST', headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({ target_text: this.options.targetText, include_alignment: true, capture_parity: true }),
+                    body: JSON.stringify({ target_text: this.options.targetText, include_alignment: true, capture_parity: true, view: 'Analysis' }),
                     signal: this.request.signal,
                 });
                 const data = await response.json();
@@ -151,7 +154,12 @@ export class AnalysisReferencePlayer {
     prepareClip(student, reference, anchors) {
         if (student.sampleRate !== reference.sampleRate) throw new Error('Audio sample rates do not match.');
         const key = JSON.stringify(anchors);
-        if (this.clips.has(key)) return this.clips.get(key);
+        if (this.clips.has(key)) {
+            const existing = this.clips.get(key);
+            this.clips.delete(key);
+            this.clips.set(key, existing);
+            return existing;
+        }
         const warped = stretchReference(reference, anchors);
         const sampleRate = warped.sampleRate;
         const start = Math.round(anchors[0].time * sampleRate);
@@ -167,11 +175,14 @@ export class AnalysisReferencePlayer {
                 numberOfChannels: 1, getChannelData: () => recording })),
             reference: URL.createObjectURL(encodePcmWav(warped)),
         };
-        // Keep a few recent selections without retaining every contextual waveform.
+        // Keep a few recent selections without retaining every contextual waveform or evicting the active clip.
         if (this.clips.size >= 12) {
-            const oldest = this.clips.keys().next().value;
-            Object.values(this.clips.get(oldest)).forEach(url => URL.revokeObjectURL(url));
-            this.clips.delete(oldest);
+            for (const [candidateKey, candidateClip] of this.clips.entries()) {
+                if (candidateClip === this.activeClip) continue;
+                Object.values(candidateClip).forEach(url => URL.revokeObjectURL(url));
+                this.clips.delete(candidateKey);
+                break;
+            }
         }
         this.clips.set(key, clip);
         return clip;
@@ -182,16 +193,19 @@ export class AnalysisReferencePlayer {
         await new Promise((resolve, reject) => {
             const cleanup = () => {
                 clearTimeout(timer);
+                if (this._cancelPendingReady === cancel) this._cancelPendingReady = null;
                 for (const type of ['canplay', 'seeked']) this.audio.removeEventListener(type, check);
                 this.audio.removeEventListener('error', fail);
                 this.request.signal.removeEventListener('abort', abort);
             };
+            const cancel = () => { cleanup(); resolve(); };
             const check = () => {
                 if (this.disposed || generation !== this.generation) { cleanup(); resolve(); }
                 else if (this.audio.readyState >= 3 && !this.audio.seeking) { cleanup(); resolve(); }
             };
             const fail = () => { cleanup(); reject(new Error('Audio could not load. Select the word again.')); };
             const abort = () => { cleanup(); reject(new DOMException('Playback cancelled', 'AbortError')); };
+            this._cancelPendingReady = cancel;
             const timer = setTimeout(fail, 15000);
             for (const type of ['canplay', 'seeked']) this.audio.addEventListener(type, check);
             this.audio.addEventListener('error', fail, { once: true });
@@ -200,8 +214,8 @@ export class AnalysisReferencePlayer {
         });
     }
 
-    async playContext(start, end, label, error = null) {
-        try { await this.prepare(selectContext(this.options.alignment, start, end, label, error?.target_phoneme), error); }
+    async playContext(start, end, label, error = null, options = {}) {
+        try { await this.prepare(selectContext(this.options.alignment, start, end, label, error?.target_phoneme), error, options); }
         catch (failure) { this.fail(failure.message); }
     }
 
@@ -210,14 +224,18 @@ export class AnalysisReferencePlayer {
         catch (failure) { this.fail(failure.message); }
     }
 
-    async prepare(context, error = null) {
+    async prepare(context, error = null, options = {}) {
         const generation = ++this.generation;
+        const seekToMoment = Boolean(options?.seekToMoment);
+        const resolvedContext = { ...context, isErrorMoment: error?.is_error_moment !== false };
+        this._cancelPendingReady?.();
         this.audio.pause();
         this.stopAnimation();
         this.pending = true;
         this.switching = null;
         this.context = null;
         this.anchors = null;
+        this._lastSyncedIndex = -1;
         this.section.classList.remove('review-error-moment');
         this.status('Preparing cached audio and animations…');
         this.section.querySelector('[data-review-play]').textContent = 'Cancel preparation';
@@ -227,30 +245,40 @@ export class AnalysisReferencePlayer {
             if (this.disposed || generation !== this.generation) return;
             const [data, student] = await Promise.all([this.loadReference(), this.loadStudent()]);
             if (this.disposed || generation !== this.generation) return;
-            const anchors = referenceTimeMap(this.options.alignment, data.alignment, context);
+            const anchors = referenceTimeMap(this.options.alignment, data.alignment, resolvedContext);
             const clip = this.prepareClip(student, data.audioBuffer, anchors);
             this.referenceData = data;
             if (data.parity_stream_id && this.displayStreamId !== data.parity_stream_id) {
                 this.displayTrace?.stop();
-                this.displayTrace = createDisplayTrace({ streamId: data.parity_stream_id, view: 'Analysis', side: 'reference' });
+                this.displayTrace = createDisplayTrace({ streamId: data.parity_stream_id, view: 'Analysis', side: 'reference', maxFrames: 3000 });
                 this.displayStreamId = data.parity_stream_id;
             }
             this.activeClip = clip;
-            await this.useVoice(0, generation);
+            let initialOffset = 0;
+            if (seekToMoment && Number.isFinite(resolvedContext.errorStart) && Number.isFinite(resolvedContext.errorEnd)) {
+                const moment = (resolvedContext.errorStart + resolvedContext.errorEnd) / 2;
+                initialOffset = Math.max(0, Math.min(resolvedContext.end - resolvedContext.start, moment - resolvedContext.start));
+            }
+            await this.useVoice(initialOffset, generation);
             if (this.disposed || generation !== this.generation) return;
-            this.context = context;
+            this.context = resolvedContext;
             this.anchors = anchors;
             this.pending = false;
             this.audio.playbackRate = Number(this.speed.value) || .5;
             this.section.querySelector('[data-review-voice="reference"]').disabled = false;
-            this.section.querySelector('[data-review-context]').textContent = context.text;
+            this.section.querySelector('[data-review-context]').textContent = resolvedContext.text;
             this.section.querySelector('[data-review-cue]').textContent = error?.student_feedback || 'Compare the two mouth movements. Choose a voice or Animation only.';
-            this.section.querySelector('[data-review-target]').textContent = error?.target_phoneme ? `Target /${error.target_phoneme}/` : context.label;
+            this.section.querySelector('[data-review-target]').textContent = error?.target_phoneme ? `Target /${error.target_phoneme}/` : resolvedContext.label;
             this.section.querySelector('[data-review-heard]').textContent = error?.predicted_phoneme && !error.predicted_phoneme.startsWith('<')
                 ? `Heard closer to /${error.predicted_phoneme}/` : 'Your recording';
-            this.sync();
-            this.status('Ready · one synchronized playback');
-            await this.audio.play();
+            this.sync(true);
+            if (seekToMoment) {
+                this.section.querySelector('[data-review-play]').textContent = 'Play synced';
+                this.status('Paused on this sound · click Play or either mouth to listen');
+            } else {
+                this.status('Ready · one synchronized playback');
+                await this.audio.play();
+            }
         } catch (failure) {
             if (this.disposed || generation !== this.generation || failure.name === 'AbortError') return;
             this.pending = false;
@@ -272,24 +300,32 @@ export class AnalysisReferencePlayer {
         tick();
     }
 
-    sync() {
+    sync(force = false) {
         if (!this.context || !this.anchors || this.disposed) return;
         const time = this.clampTime(this.currentTime());
         const mapped = mappedReferenceTime(this.anchors, time);
         const data = this.referenceData;
         const index = Math.min(data.frames.length - 1, Math.max(0, Math.floor(mapped.time * data.frame_rate)));
-        const frame = { ...DEFAULT_STATE, ...data.frames[index] };
-        this.renderer.setState(frame);
-        this.options.onFrame?.(time);
-        if (this.displayTrace) {
-            const center = data.center_samples?.[index] ?? index * 320 + 160;
-            this.displayTrace.record({ renderer: this.renderer, input: frame, audioTimeS: mapped.time,
-                playbackRate: Number(this.speed.value) || .5,
-                selection: { left_center_sample: center, right_center_sample: center, alpha: 0 } });
+        const frameChanged = index !== this._lastSyncedIndex;
+        if (frameChanged || force) {
+            this._lastSyncedIndex = index;
+            const frame = { ...DEFAULT_STATE, ...data.frames[index] };
+            this.renderer.setState(frame, { timeS: mapped.time });
+            if (this.displayTrace) {
+                const center = data.center_samples?.[index] ?? index * 320 + 160;
+                this.displayTrace.record({ renderer: this.renderer, input: frame, audioTimeS: mapped.time,
+                    playbackRate: Number(this.speed.value) || .5,
+                    selection: { left_center_sample: center, right_center_sample: center, alpha: 0 } });
+            }
         }
-        const inError = Number.isFinite(this.context.errorStart) && time >= this.context.errorStart && time <= this.context.errorEnd;
+        this.options.onFrame?.(time);
+        const inMoment = Number.isFinite(this.context.errorStart) && time >= this.context.errorStart && time <= this.context.errorEnd;
+        const inError = inMoment && this.context.isErrorMoment !== false;
         this.section.classList.toggle('review-error-moment', inError);
-        this.section.querySelector('[data-review-moment]').textContent = inError ? 'Sound to check — now' : 'Two mouths · one synchronized timeline';
+        let momentText = 'Two mouths · one synchronized timeline';
+        if (inError) momentText = 'Sound to check — now';
+        else if (inMoment && this.context.phone) momentText = `Showing /${this.context.phone}/`;
+        this.section.querySelector('[data-review-moment]').textContent = momentText;
         this.options.onTime?.(time, this.context);
         if (time >= this.context.end && !this.audio.paused) this.audio.pause();
     }
@@ -298,10 +334,15 @@ export class AnalysisReferencePlayer {
 
     seek(time) {
         this.audio.currentTime = this.clampTime(time) - (this.context?.start || 0);
-        this.sync();
+        this.sync(true);
     }
 
     toggle() {
+        if (this.switching) {
+            this.switching.playing = !this.switching.playing;
+            this.section.querySelector('[data-review-play]').textContent = this.switching.playing ? 'Preparing…' : 'Play synced';
+            return;
+        }
         if (this.pending) { this.reset(); return; }
         if (!this.context) { void this.playWhole(); return; }
         if (!this.audio.paused && !this.audio.ended) { this.audio.pause(); return; }
@@ -325,14 +366,23 @@ export class AnalysisReferencePlayer {
 
     reset() {
         this.generation++;
+        this._cancelPendingReady?.();
         this.pending = false;
         this.switching = null;
         this.audio.pause();
         this.stopAnimation();
         this.context = null;
         this.anchors = null;
+        this.activeClip = null;
+        this._lastSyncedIndex = -1;
+        if (this.options.studentUrl && this.audio.getAttribute('src') !== this.options.studentUrl) {
+            this.audio.src = this.options.studentUrl;
+            this.audio.load();
+        }
         this.audio.currentTime = 0;
-        this.renderer.setState({ ...DEFAULT_STATE, ...this.referenceData?.frames?.[0] });
+        const refVoiceBtn = this.section.querySelector('[data-review-voice="reference"]');
+        if (refVoiceBtn) refVoiceBtn.disabled = true;
+        this.renderer.setState({ ...DEFAULT_STATE, ...this.referenceData?.frames?.[0] }, { resetGlow: true });
         this.options.onFrame?.(0);
         this.options.onTime?.(0, null);
         this.section.classList.remove('review-error-moment');
@@ -343,6 +393,7 @@ export class AnalysisReferencePlayer {
     destroy() {
         this.disposed = true;
         this.generation++;
+        this._cancelPendingReady?.();
         this.request.abort();
         this.audio.pause();
         this.stopAnimation();
@@ -350,6 +401,10 @@ export class AnalysisReferencePlayer {
         this.listeners.forEach(([target, type, handler]) => target.removeEventListener(type, handler));
         for (const clip of this.clips.values()) Object.values(clip).forEach(url => URL.revokeObjectURL(url));
         this.clips.clear();
+        this.activeClip = null;
+        this.studentPromise = null;
+        this.referencePromise = null;
+        this.referenceData = null;
         this.audioContext = null;
         this.renderer.destroy();
     }

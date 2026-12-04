@@ -23,6 +23,12 @@ def test_provider_file_and_language_identity_changes(tmp_path: Path) -> None:
     assert provider.cache_identity() != original
     provider.language = "French"
     assert provider.cache_identity()["language"] == "French"
+    provider.target_wpm = 110.0
+    assert provider.cache_identity()["target_wpm"] == 110.0
+    provider.instruct = "male, american accent"
+    assert provider.cache_identity()["instruct"] == "male, american accent"
+    provider.seed = 99
+    assert provider.cache_identity()["seed"] == 99
 
 
 def test_reference_cache_partitions_provider_and_model_revisions() -> None:

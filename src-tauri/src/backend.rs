@@ -93,6 +93,12 @@ impl Backend {
             .stdin(Stdio::null())
             .stdout(Stdio::from(log.try_clone()?))
             .stderr(Stdio::from(log));
+        if std::env::var_os("SPEECH_GUIDER_COMMIT").is_none() {
+            command.env(
+                "SPEECH_GUIDER_COMMIT",
+                option_env!("SPEECH_GUIDER_BUILD_COMMIT").unwrap_or("unknown"),
+            );
+        }
         if std::env::var_os("SPEECH_GUIDER_PRESETS_FILE").is_none() {
             command.env("SPEECH_GUIDER_PRESETS_FILE", data_dir.join("presets.json"));
         }

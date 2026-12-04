@@ -44,6 +44,8 @@ class ComparisonLab {
         this.lastStudentMeta = null;
         this.lastReferenceResult = null;
         this.lastStudentResult = null;
+        this.lastRefFrameIdx = -1;
+        this.lastStudentFrameIdx = -1;
 
         // Bind methods
         this.handleTextInput = this.handleTextInput.bind(this);
@@ -367,17 +369,17 @@ class ComparisonLab {
             // Check if text still matches what we expected
             if (this.currentTargetText !== text) {
                 console.log('[ComparisonLab] Text changed during generation, ignoring result for:', text);
-                this.showReferenceStatus('preparing');
                 return;
             }
 
             this.refDisplayTrace?.stop();
+            this.lastRefFrameIdx = -1;
             this.refDisplayTrace = captureParity && data.parity_stream_id
                 ? createDisplayTrace({
                     streamId: data.parity_stream_id,
                     view: 'Comparison',
                     side: 'reference',
-                    maxFrames: 1200,
+                    maxFrames: 3000,
                 })
                 : null;
             this.lastReferenceMeta = {
@@ -627,14 +629,16 @@ class ComparisonLab {
    * Callback when reference frame updates
    */
     onReferenceFrame(frame, time, frameIdx = 0) {
-        this.refRenderer?.setState(frame);
-        if (this.refDisplayTrace && frame) {
+        const audioTimeS = Math.max(0, Number(time) || 0);
+        this.refRenderer?.setState(frame, { timeS: audioTimeS });
+        if (this.refDisplayTrace && frame && frameIdx !== this.lastRefFrameIdx) {
+            this.lastRefFrameIdx = frameIdx;
             const center = this._resolveCenterSample(this.lastReferenceMeta, frameIdx);
             const playbackRate = Number(this.controller?.playbackSpeed) || 1;
             this.refDisplayTrace.record({
                 renderer: this.refRenderer,
                 input: { ...DEFAULT_STATE, ...frame },
-                audioTimeS: Math.max(0, Number(time) || 0),
+                audioTimeS,
                 playbackRate,
                 selection: { left_center_sample: center, right_center_sample: center, alpha: 0 },
             });
@@ -646,14 +650,16 @@ class ComparisonLab {
    * Callback when student frame updates
    */
     onStudentFrame(frame, time, frameIdx = 0) {
-        this.studentRenderer?.setState(frame);
-        if (this.studentDisplayTrace && frame) {
+        const audioTimeS = Math.max(0, Number(time) || 0);
+        this.studentRenderer?.setState(frame, { timeS: audioTimeS });
+        if (this.studentDisplayTrace && frame && frameIdx !== this.lastStudentFrameIdx) {
+            this.lastStudentFrameIdx = frameIdx;
             const center = this._resolveCenterSample(this.lastStudentMeta, frameIdx);
             const playbackRate = (Number(this.controller?.playbackSpeed) || 1) * (Number(this.controller?.getTimingRate?.('student')) || 1);
             this.studentDisplayTrace.record({
                 renderer: this.studentRenderer,
                 input: { ...DEFAULT_STATE, ...frame },
-                audioTimeS: Math.max(0, Number(time) || 0),
+                audioTimeS,
                 playbackRate,
                 selection: { left_center_sample: center, right_center_sample: center, alpha: 0 },
             });
@@ -791,12 +797,13 @@ class ComparisonLab {
                 throw new Error(data?.ssl_warning || data?.error || 'No mouth movement was returned. Try recording again.');
             }
             this.studentDisplayTrace?.stop();
+            this.lastStudentFrameIdx = -1;
             this.studentDisplayTrace = captureParity && data.parity_stream_id
                 ? createDisplayTrace({
                     streamId: data.parity_stream_id,
                     view: 'Comparison',
                     side: 'student',
-                    maxFrames: 1200,
+                    maxFrames: 3000,
                 })
                 : null;
             this.lastStudentMeta = {
@@ -945,8 +952,14 @@ class ComparisonLab {
         toggle.disabled = busy || rate === null;
         toggle.checked = this.controller.durationMatching;
         if (!hasBoth) status.textContent = 'Record the full target text to match durations.';
-        else if (rate === null) status.textContent = 'Timing match unavailable. Check that the whole sentence was recorded at a similar pace.';
-        else if (toggle.checked) {
+        else if (rate === null) {
+            const refSpeech = this.controller.tracks?.reference?.speech;
+            const stuSpeech = this.controller.tracks?.student?.speech;
+            const minSpan = Math.min(refSpeech?.span ?? 0, stuSpeech?.span ?? 0);
+            status.textContent = (!refSpeech || !stuSpeech || minSpan < 0.35)
+                ? 'Clip is too short (< 0.35 s of speech) for timing match; record a slightly longer phrase.'
+                : 'Timing match unavailable. Check that the whole sentence was recorded at a similar pace.';
+        } else if (toggle.checked) {
             status.textContent = `Recording plays at ${Math.round(rate * 100)}% of its original pace before the Speed setting.`;
         } else {
             status.textContent = 'Turn on after confirming you recorded all the words.';

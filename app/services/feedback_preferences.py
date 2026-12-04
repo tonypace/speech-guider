@@ -1,9 +1,9 @@
 """Persist classroom report selections and pseudonymous speaker attributes."""
 
 import logging
-from typing import Literal
+from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
 
 from app.services import state
 from app.services.atomic_json import write_json_atomic
@@ -47,6 +47,18 @@ class ReportSelections(BaseModel):
     animation_note: str = Field(default="", max_length=4000)
     not_for_training: bool = True
 
+    @field_validator(
+        "finals",
+        "sounds",
+        "fluency",
+        "missed_contacts",
+        "spurious_contacts",
+        mode="after",
+    )
+    @classmethod
+    def _dedupe_preserving_order(cls, values: list[Any]) -> list[Any]:
+        return list(dict.fromkeys(values))
+
 
 class FeedbackPreferences(BaseModel):
     selections: ReportSelections = Field(default_factory=ReportSelections)
@@ -81,7 +93,9 @@ def complete_report(selections: ReportSelections) -> FeedbackPreferences:
         preferences = load_preferences()
         preferences.speakers[selections.speaker_id] = selections.speaker.model_copy(deep=True)
         number = int(selections.speaker_id.split("_")[-1])
-        preferences.next_speaker_number = max(preferences.next_speaker_number, number) + 1
+        preferences.next_speaker_number = min(
+            999_999_999, max(preferences.next_speaker_number, number) + 1
+        )
         preferences.selections = selections.model_copy(
             update={"speaker_id": f"spk_{preferences.next_speaker_number:03d}"}
         )

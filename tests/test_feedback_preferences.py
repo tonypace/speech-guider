@@ -136,3 +136,39 @@ def test_failed_export_keeps_number_and_reused_speaker_still_advances(
         client.post("/api/export-feedback", data={"report_json": json.dumps(labels)}).status_code
         == 400
     )
+
+
+def test_report_dedupes_lists_writes_structured_note_and_rejects_oversize_note() -> None:
+    client = TestClient(app)
+    labels = ReportSelections(
+        grade="G10",
+        level="A",
+        judgment="weak",
+        finals=["k", "k", "td"],
+        sounds=["th", "th"],
+        fluency=["pause", "pause"],
+        missed_contacts=["t", "t"],
+        spurious_contacts=["s", "s"],
+    ).model_dump()
+    assert labels["finals"] == ["k", "td"]
+    assert labels["sounds"] == ["th"]
+    assert labels["fluency"] == ["pause"]
+    assert labels["missed_contacts"] == ["t"]
+    assert labels["spurious_contacts"] == ["s"]
+
+    res = client.post(
+        "/api/export-feedback",
+        data={"report_json": json.dumps(labels), "note": "Check note.txt labels"},
+    )
+    assert res.status_code == 200
+    note_text = (Path(res.json()["packet_dir"]) / "note.txt").read_text(encoding="utf-8")
+    assert "Classroom Report:" in note_text
+    assert "grade=G10 level=A" in note_text
+    assert "judgment=weak" in note_text
+    assert "Training: excluded" in note_text
+
+    too_long = client.post(
+        "/api/export-feedback",
+        data={"note": "x" * 12001},
+    )
+    assert too_long.status_code == 400

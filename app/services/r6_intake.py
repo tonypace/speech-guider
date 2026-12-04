@@ -110,11 +110,14 @@ def _ensure_16k_mono_pcm16_wav(audio_bytes: bytes) -> bytes:
     except (wave.Error, EOFError):
         pass
 
-    import soundfile as sf
+    import soundfile as sf  # type: ignore[import-untyped]
 
     from src.audio.processor import resample_audio, to_mono_float32
 
-    audio_data, sample_rate = sf.read(BytesIO(audio_bytes), dtype="float32")
+    try:
+        audio_data, sample_rate = sf.read(BytesIO(audio_bytes), dtype="float32")
+    except (sf.LibsndfileError, RuntimeError) as exc:
+        raise ValueError(f"Could not decode uploaded audio: {exc}") from exc
     mono = to_mono_float32(audio_data)
     resampled = resample_audio(mono, int(sample_rate), 16000)
     out = BytesIO()

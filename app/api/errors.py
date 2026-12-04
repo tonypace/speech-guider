@@ -41,7 +41,10 @@ def _resolve_animation_params(
             # Re-raise as specific error type for better handling
             raise AAIPayloadError(f"Invalid AAI payload: {exc}") from exc
 
-    return mapper.get_animation_params(phoneme)
+    params = dict(mapper.get_animation_params(phoneme))
+    if phoneme.strip().strip("/") in {"s", "z", "ʃ", "ʒ"} and "sibilance" not in params:
+        params["sibilance"] = 0.9
+    return params
 
 
 @router.post("/api/select-error", response_model=SelectErrorResponse)

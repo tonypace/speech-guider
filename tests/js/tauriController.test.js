@@ -360,5 +360,35 @@ describe('TauriController', () => {
             expect(controller.isRecording).toBe(false);
             expect(window.prosodyLabRecorder.stopRecording).toHaveBeenCalledOnce();
         });
+
+        it('ignores Tab and Arrow keys when the feedback modal is open', () => {
+            window.__SPEECH_GUIDER_TAURI__ = true;
+            window.currentTab = 'analysis';
+            window.recorder = {
+                isRecording: false,
+                startRecording: vi.fn(),
+                stopRecording: vi.fn(),
+            };
+            window.selectError = vi.fn();
+            window.currentErrors = [{ id: 0 }];
+
+            const controller = new TauriController();
+            controller.handleLaunch('pronunciation');
+
+            document.body.classList.add('feedback-open');
+            try {
+                const tabEv = new KeyboardEvent('keydown', { key: 'Tab', cancelable: true });
+                document.dispatchEvent(tabEv);
+                expect(tabEv.defaultPrevented).toBe(false);
+                expect(window.recorder.startRecording).not.toHaveBeenCalled();
+
+                const arrowEv = new KeyboardEvent('keydown', { key: 'ArrowRight', cancelable: true });
+                document.dispatchEvent(arrowEv);
+                expect(arrowEv.defaultPrevented).toBe(false);
+                expect(window.selectError).not.toHaveBeenCalled();
+            } finally {
+                document.body.classList.remove('feedback-open');
+            }
+        });
     });
 });

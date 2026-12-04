@@ -201,7 +201,7 @@ mod macos {
         ffi::{c_char, c_void},
         ptr,
         sync::{
-            atomic::{AtomicPtr, Ordering},
+            atomic::{AtomicBool, AtomicPtr, Ordering},
             Arc,
         },
     };
@@ -287,7 +287,7 @@ mod macos {
     struct InstalledTap {
         port: *mut c_void,
         source: *mut c_void,
-        context: Box<TapContext>,
+        context: *mut TapContext,
     }
 
     impl Drop for InstalledTap {
@@ -299,23 +299,21 @@ mod macos {
                 CFMachPortInvalidate(self.port);
                 CFRelease(self.source);
                 CFRelease(self.port);
+                let context = Box::from_raw(self.context);
+                context.state.tap_active.store(false, Ordering::Release);
+                context.state.tap_started.store(false, Ordering::Release);
             }
-            self.context
-                .state
-                .tap_active
-                .store(false, Ordering::Release);
-            self.context
-                .state
-                .tap_started
-                .store(false, Ordering::Release);
         }
     }
+
+    static SHUTTING_DOWN: AtomicBool = AtomicBool::new(false);
 
     thread_local! {
         static INSTALLED_TAP: RefCell<Option<InstalledTap>> = const { RefCell::new(None) };
     }
 
     pub fn shutdown() {
+        SHUTTING_DOWN.store(true, Ordering::Release);
         INSTALLED_TAP.with(|tap| {
             tap.borrow_mut().take();
         });
@@ -365,6 +363,13 @@ mod macos {
             if ns_event.is_null() {
                 return None;
             }
+            // Only NSEventTypeSystemDefined (14) supports -subtype and -data1 without throwing.
+            let sel_type = sel_registerName(c"type".as_ptr());
+            let msg_type: unsafe extern "C" fn(*mut c_void, *mut c_void) -> usize =
+                std::mem::transmute(objc_msgSend as *const ());
+            if msg_type(ns_event, sel_type) != NX_SYSDEFINED_EVENT_TYPE as usize {
+                return None;
+            }
             let sel_subtype = sel_registerName(c"subtype".as_ptr());
             let msg_subtype: unsafe extern "C" fn(*mut c_void, *mut c_void) -> i16 =
                 std::mem::transmute(objc_msgSend as *const ());
@@ -404,6 +409,9 @@ mod macos {
         if event_type != NX_SYSDEFINED_EVENT_TYPE || event.is_null() {
             return event;
         }
+        if !ctx.state.focused.load(Ordering::Acquire) || !ctx.state.wants_tap() {
+            return event;
+        }
 
         let Some((subtype, data1)) = (unsafe { decode_cg_system_event(event) }) else {
             return event;
@@ -438,7 +446,26 @@ mod macos {
     }
 
     pub fn ensure_tap_if_needed(app: &AppHandle, state: &Arc<MediaKeyState>) {
-        if !state.wants_tap() || !is_accessibility_trusted() {
+        if SHUTTING_DOWN.load(Ordering::Acquire) {
+            return;
+        }
+        if !state.wants_tap() {
+            if state.tap_started.load(Ordering::Acquire) {
+                let state_arc = Arc::clone(state);
+                let _ = app.run_on_main_thread(move || {
+                    if !state_arc.wants_tap() {
+                        INSTALLED_TAP.with(|tap| {
+                            if tap.borrow_mut().take().is_none() {
+                                state_arc.tap_active.store(false, Ordering::Release);
+                                state_arc.tap_started.store(false, Ordering::Release);
+                            }
+                        });
+                    }
+                });
+            }
+            return;
+        }
+        if !is_accessibility_trusted() {
             return;
         }
         if state
@@ -452,13 +479,16 @@ mod macos {
         let app_handle = app.clone();
         let state_arc = Arc::clone(state);
         let dispatch_result = app.run_on_main_thread(move || {
+            if SHUTTING_DOWN.load(Ordering::Acquire) || !state_arc.wants_tap() {
+                state_arc.tap_started.store(false, Ordering::Release);
+                return;
+            }
             INSTALLED_TAP.with(|tap| {
-                let mut ctx = Box::new(TapContext {
+                let ctx_ptr = Box::into_raw(Box::new(TapContext {
                     app: app_handle,
                     state: Arc::clone(&state_arc),
                     port: AtomicPtr::new(ptr::null_mut()),
-                });
-                let ctx_ptr = ptr::from_mut(ctx.as_mut());
+                }));
                 let mask: u64 = 1u64 << (NX_SYSDEFINED_EVENT_TYPE as u64);
                 let port = unsafe {
                     CGEventTapCreate(
@@ -471,7 +501,8 @@ mod macos {
                     )
                 };
                 if port.is_null() {
-                    // Tap creation failed; allow future retry once permission is granted.
+                    // Tap creation failed; reclaim context and allow future retry.
+                    unsafe { drop(Box::from_raw(ctx_ptr)) };
                     state_arc.tap_active.store(false, Ordering::Release);
                     state_arc.tap_started.store(false, Ordering::Release);
                     return;
@@ -481,6 +512,7 @@ mod macos {
                     let source = CFMachPortCreateRunLoopSource(ptr::null(), port, 0);
                     if source.is_null() {
                         CFRelease(port.cast::<c_void>());
+                        drop(Box::from_raw(ctx_ptr));
                         state_arc.tap_active.store(false, Ordering::Release);
                         state_arc.tap_started.store(false, Ordering::Release);
                         return;
@@ -493,7 +525,7 @@ mod macos {
                     *tap.borrow_mut() = Some(InstalledTap {
                         port,
                         source,
-                        context: ctx,
+                        context: ctx_ptr,
                     });
                 }
             });

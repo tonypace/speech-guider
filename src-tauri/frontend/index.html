@@ -17,11 +17,17 @@
   <main aria-live="polite">
     <h1>Speech Guider</h1>
     <p id="status" role="status">Starting the local backend…</p>
+    <p id="version" hidden>Version <span id="version-value"></span></p>
     <p id="help" hidden>Quit Speech Guider and reopen it to try again.</p>
     <p id="log" hidden>Backend log: <code id="log-path"></code></p>
   </main>
   <script>
     const params = new URLSearchParams(window.location.search);
+    const version = params.get('version');
+    if (version) {
+      document.getElementById('version-value').textContent = version;
+      document.getElementById('version').hidden = false;
+    }
     const error = params.get('error');
     if (error) {
       document.getElementById('status').textContent = error;

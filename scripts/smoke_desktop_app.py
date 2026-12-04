@@ -197,10 +197,12 @@ def smoke(bundle: Path) -> None:
             with _launch(executable, scratch, 1) as first:
                 if first.port == DEFAULT_PORT:
                     raise RuntimeError("The desktop backend reused the occupied development port.")
-                if json.loads(_request(first.base, "/health")) != {
-                    "status": "ok",
-                    "service": "pronunciation-evaluator",
-                }:
+                health = json.loads(_request(first.base, "/health"))
+                if (
+                    health.get("status") != "ok"
+                    or health.get("service") != "pronunciation-evaluator"
+                    or health.get("version") != str(metadata["CFBundleShortVersionString"])
+                ):
                     raise RuntimeError("Unexpected desktop health response.")
                 root = _request(first.base, "/")
                 version_label = f"Version {metadata['CFBundleShortVersionString']}".encode()

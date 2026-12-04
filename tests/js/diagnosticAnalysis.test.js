@@ -5,7 +5,9 @@ describe('Diagnostic Analysis Tab UI', () => {
 
     beforeEach(async () => {
         document.body.innerHTML = `
+            <details id="analysis-input-panel" open>
             <select id="diagnostic-passage-select">
+                <option value="auto">Auto</option>
                 <option value="full_diagnostic" selected>Full</option>
                 <option value="vowel_pairs">Vowels</option>
                 <option value="custom">Custom</option>
@@ -19,11 +21,9 @@ describe('Diagnostic Analysis Tab UI', () => {
                 <canvas id="waveform"></canvas>
             </div>
             <div id="file-upload-section"><input type="file" id="audio" /></div>
+            </details>
             <div id="progress-container" class="hidden"></div>
             <div id="feedback-container"></div>
-            <section id="articulatory-section" class="hidden">
-                <div id="error-list"></div>
-            </section>
         `;
 
         vi.spyOn(global, 'fetch').mockResolvedValue({
@@ -125,13 +125,17 @@ describe('Diagnostic Analysis Tab UI', () => {
 
         expect(document.getElementById('pronunciation-diagnostics-grid')).not.toBeNull();
         expect(document.getElementById('syllable-diff-card')).not.toBeNull();
+        expect(document.getElementById('articulatory-section')).toBeNull();
+        expect(window.currentErrors).toHaveLength(1);
         expect(document.body.textContent).toContain('R5 audio-based estimate');
 
         const wordBtn = Array.from(document.querySelectorAll('#pronunciation-diagnostics-grid button'))
             .find((b) => b.textContent.includes('Thursday'));
         wordBtn.click();
         expect(window.selectError).toHaveBeenCalledWith(0);
-        expect(document.querySelector('[data-focus-badge]').textContent).toContain('Thursday');
+        const badgeText = document.querySelector('[data-focus-badge]').textContent;
+        expect(badgeText).toContain('Thursday');
+        expect(badgeText).not.toMatch(/\d+\.\d+s/);
 
         const compare = vi.spyOn(recorder.disposeTrajectory, 'playContext').mockResolvedValue();
         const compareBtn = Array.from(document.querySelectorAll('#pronunciation-diagnostics-grid button'))
@@ -222,7 +226,8 @@ describe('Diagnostic Analysis Tab UI', () => {
         expect(diffCard.querySelector('.line-through')).not.toBeNull();
 
         const redBtn = Array.from(diffCard.querySelectorAll('button')).find((b) => b.textContent.includes('/θ/'));
-        expect(redBtn.className).toContain('bg-rose-100');
+        expect(redBtn.dataset.severity).toBe('red');
+        expect(redBtn.querySelector('[data-phoneme-severity="red"]').className).toContain('bg-rose-200');
         redBtn.click();
 
         expect(compare).toHaveBeenCalledWith(0.2, 0.4, 'Thursday', undefined);
@@ -235,6 +240,154 @@ describe('Diagnostic Analysis Tab UI', () => {
         const drillBtn = Array.from(summaryCard.querySelectorAll('button')).find((b) => b.textContent.includes('Try a practice sentence'));
         drillBtn.click();
         expect(document.getElementById('target_text').value).toContain('sheep');
+        // Keeps the previous report visible and reopens input controls for the next take.
+        expect(document.getElementById('syllable-diff-card')).not.toBeNull();
+        expect(document.getElementById('analysis-input-panel').open).toBe(true);
+    });
+
+    it('highlights only problem phonemes inside multi-phoneme syllables and reviews clicked phoneme timing', async () => {
+        window.selectError = vi.fn();
+
+        const mockResult = {
+            success: true,
+            feedback: '<strong>Pronunciation:</strong> ok',
+            integration_meta: { model_version: 'r5' },
+            ssl_trajectory: {
+                frame_rate: 50,
+                frames: Array.from({ length: 80 }, (_, idx) => ({ lip_aperture: idx * 0.01 })),
+            },
+            alignment: {
+                words: [
+                    {
+                        word: 'desks',
+                        start_time: 0.1,
+                        end_time: 0.6,
+                        not_reached: false,
+                        phonemes: [
+                            { phoneme: 'd', predicted_phoneme: 'd', start_time: 0.10, end_time: 0.18, score: 0.0, severity: 'clear' },
+                            { phoneme: 'ɛ', predicted_phoneme: 'ɛ', start_time: 0.18, end_time: 0.30, score: -0.2, severity: 'clear' },
+                            { phoneme: 's', predicted_phoneme: 'θ', start_time: 0.30, end_time: 0.40, score: -2.4, severity: 'yellow' },
+                            { phoneme: 'k', predicted_phoneme: '<deleted>', start_time: 0.40, end_time: 0.50, score: -5.2, severity: 'red' },
+                            { phoneme: 's', predicted_phoneme: 's', start_time: 0.50, end_time: 0.60, score: 0.0, severity: 'clear' },
+                        ],
+                        syllables: [
+                            {
+                                syllable_index: 0,
+                                start_time: 0.1,
+                                end_time: 0.6,
+                                severity: 'red',
+                                phonemes_target: ['d', 'ɛ', 's', 'k', 's'],
+                                phonemes_predicted: ['d', 'ɛ', 'θ', '<deleted>', 's'],
+                                phoneme_severities: ['clear', 'clear', 'yellow', 'red', 'clear'],
+                            },
+                        ],
+                    },
+                    {
+                        word: 'Thursday',
+                        start_time: 0.7,
+                        end_time: 1.2,
+                        not_reached: false,
+                        syllables: [
+                            {
+                                syllable_index: 0,
+                                start_time: 0.7,
+                                end_time: 0.95,
+                                severity: 'yellow',
+                                phonemes_target: ['θ', 'ɜ'],
+                                phonemes_predicted: ['t', 'ɜ'],
+                                phoneme_severities: ['yellow', 'clear'],
+                            },
+                            {
+                                syllable_index: 1,
+                                start_time: 0.95,
+                                end_time: 1.2,
+                                severity: 'red',
+                                phonemes_target: ['d', 'eɪ'],
+                                phonemes_predicted: ['d', 'aɪ'],
+                                phoneme_severities: ['clear', 'red'],
+                            },
+                        ],
+                    },
+                ],
+            },
+            errors: [
+                {
+                    error_index: 0,
+                    word_context: 'desks',
+                    target_phoneme: 'k',
+                    predicted_phoneme: '<deleted>',
+                    start_time: 0.40,
+                    end_time: 0.50,
+                    severity: 'red',
+                },
+            ],
+            pronunciation_diagnostics: { status: 'available', categories: [] },
+        };
+
+        recorder.displayResults(mockResult);
+        const compare = vi.spyOn(recorder.disposeTrajectory, 'playContext').mockResolvedValue();
+
+        const diffCard = document.getElementById('syllable-diff-card');
+        const deskBtn = Array.from(diffCard.querySelectorAll('button')).find((b) => b.textContent === '/dɛsks/');
+        expect(deskBtn).toBeTruthy();
+        expect(deskBtn.dataset.severity).toBe('red');
+        expect(deskBtn.className).not.toContain('bg-rose-100');
+
+        const clearSyllableBtn = Array.from(diffCard.querySelectorAll('button')).find((b) => b.textContent === '/deɪ/');
+        expect(clearSyllableBtn.title).toContain('click a sound to jump');
+        expect(clearSyllableBtn.title).not.toMatch(/\d+\.\d+s/);
+        const spans = Array.from(deskBtn.querySelectorAll('.analysis-diff-phoneme'));
+        expect(spans.map((s) => [s.textContent, s.dataset.phonemeSeverity])).toEqual([
+            ['d', 'clear'],
+            ['ɛ', 'clear'],
+            ['s', 'yellow'],
+            ['k', 'red'],
+            ['s', 'clear'],
+        ]);
+        expect(spans[2].className).toContain('bg-amber-200');
+        expect(spans[3].className).toContain('bg-rose-200');
+        expect(spans[0].className).not.toContain('bg-rose-200');
+        expect(spans[4].className).not.toContain('bg-amber-200');
+
+        // Multi-syllable word label prioritizes red over yellow even when yellow comes first
+        const thursdayWordBtn = Array.from(diffCard.querySelectorAll('.analysis-diff-word'))
+            .find((b) => b.textContent === 'Thursday');
+        expect(thursdayWordBtn.dataset.severity).toBe('red');
+
+        // Clicking a highlighted phoneme with an error selects that error index with seekToMoment
+        spans[3].dispatchEvent(new MouseEvent('click', { bubbles: true }));
+        expect(window.selectError).toHaveBeenCalledWith(0, { seekToMoment: true });
+
+        delete window.selectError;
+        compare.mockClear();
+        spans[3].dispatchEvent(new MouseEvent('click', { bubbles: true }));
+        expect(compare).toHaveBeenCalledWith(
+            0.40,
+            0.50,
+            'desks',
+            expect.objectContaining({ target_phoneme: 'k' }),
+            { seekToMoment: true },
+        );
+
+        compare.mockClear();
+        spans[2].dispatchEvent(new MouseEvent('click', { bubbles: true }));
+        expect(compare).toHaveBeenCalledWith(
+            0.30,
+            0.40,
+            'desks',
+            expect.objectContaining({ target_phoneme: 's', predicted_phoneme: 'θ', is_error_moment: true }),
+            { seekToMoment: true },
+        );
+
+        compare.mockClear();
+        spans[0].dispatchEvent(new MouseEvent('click', { bubbles: true }));
+        expect(compare).toHaveBeenCalledWith(
+            0.10,
+            0.18,
+            'desks',
+            expect.objectContaining({ target_phoneme: 'd', is_error_moment: false }),
+            { seekToMoment: true },
+        );
     });
 
 });

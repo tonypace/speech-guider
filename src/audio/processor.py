@@ -244,7 +244,9 @@ class ProsodyAnalyzer:
         differences = np.abs(durations[:-1] - durations[1:])
         means = (durations[:-1] + durations[1:]) / 2
 
-        npvi = 100 * np.sum(differences / means) / (num_vowels - 1)
+        npvi = float(100 * np.sum(differences / means) / (num_vowels - 1))
+        if npvi < 1e-9:
+            npvi = 0.0
 
         classification = "stress-timed" if npvi > 40 else "syllable-timed"
 

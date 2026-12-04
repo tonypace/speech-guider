@@ -14,13 +14,13 @@ const DEFAULT_DIAGNOSTIC_PASSAGES = [
     {
         id: 'full_diagnostic',
         title: 'Long sound check',
-        target_contrasts: ['/θ/', '/ð/', '/v/ vs /w/', '/r/ vs /l/', 'Final clusters', '/ɪ/ vs /iː/, /æ/ vs /ɛ/'],
+        target_contrasts: ['/θ/', '/ð/', '/v/ vs /w/', '/r/ vs /l/', 'Word endings', 'ship / sheep, bat / bet'],
         text: 'Every Thursday morning, Ruth and Phil drive their silver van past the busy harbor. Phil loves fresh fruit, so he grabs six sweet peaches and three red apples at the market. A thick fog rolls over the water, making the paths wet and slick. Ruth checks her watch, smiles, and says, "They\'ll ship those crates before noon if we hurry." Then they bet a small bat can reach the big ship before the sheep cross.',
     },
     {
         id: 'dental_fricatives',
         title: 'TH sounds: think / this',
-        target_contrasts: ['/θ/ vs /s, f, t/', '/ð/ vs /d, z/'],
+        target_contrasts: ['TH as in think', 'TH as in this'],
         text: 'Ruth thinks those three thick paths lead to the harbor, though they breathe better in the northern weather on Thursday.',
     },
     {
@@ -32,31 +32,31 @@ const DEFAULT_DIAGNOSTIC_PASSAGES = [
     {
         id: 'liquid_contrast',
         title: 'R and L: right / light',
-        target_contrasts: ['/r, ɹ̩/ vs /l, l̩/'],
+        target_contrasts: ['R and L'],
         text: 'Right by the light, Ruth rolls red apples across fresh grass while Phil smiles and lifts a small silver glass.',
     },
     {
         id: 'final_clusters',
         title: 'Word endings: back / backs',
-        target_contrasts: ['Coda stops', 'Final -ks / -ts / -st / -θs'],
+        target_contrasts: ['Word endings', '-ks / -ts / -st / -ths'],
         text: 'Phil grabs six crates, checks five desks and wet masks, and walks past the slick paths before work.',
     },
     {
         id: 'vowel_pairs',
         title: 'Vowels: ship / sheep and bat / bet',
-        target_contrasts: ['/ɪ/ vs /iː/', '/æ/ vs /ɛ/'],
+        target_contrasts: ['ship / sheep', 'bat / bet'],
         text: 'They bet a small bat can reach the big ship before the sheep cross; please sit in this seat and let the bad bed rest.',
     },
     {
         id: 'g2_block_a_codas',
         title: 'Practice A: word endings /k, p, t/',
-        target_contrasts: ['Coda /k, p, t/', 'walk /k/, work /k/, trip /p/'],
+        target_contrasts: ['Word endings /k, p, t/', 'walk, work, trip'],
         text: 'I walk to work as it\'s only a short trip. He took a short cab ride back.',
     },
     {
         id: 'g2_block_b_dentals_sibilants',
         title: 'Practice B: TH, S and SH',
-        target_contrasts: ['/θ, ð/', '/s, ʃ/'],
+        target_contrasts: ['TH (/θ, ð/)', 'S / SH (/s, ʃ/)'],
         text: 'Think about this thing. She sees six thin trees.',
     },
     {
@@ -68,7 +68,7 @@ const DEFAULT_DIAGNOSTIC_PASSAGES = [
     {
         id: 'g2_block_d_diphthongs_rhythm',
         title: 'Practice D: vowels, R, L and rhythm',
-        target_contrasts: ['/r/ vs /l/', 'Diphthongs & rhythm'],
+        target_contrasts: ['/r/ vs /l/', 'Vowels and rhythm'],
         text: 'Wait right here until the cold rain clears.',
     },
 ];
@@ -200,13 +200,28 @@ class IntercomRecorder {
             this.passageBadges.replaceChildren();
             contrasts.forEach((label) => {
                 const chip = document.createElement('span');
-                chip.className = 'rounded-full bg-blue-50 border border-blue-200 px-2 py-0.5 text-blue-700 font-medium';
+                chip.className = 'rounded-full bg-blue-50 border border-blue-200 px-2.5 py-0.5 text-xs sm:text-sm text-blue-700 font-medium';
                 chip.textContent = label;
                 this.passageBadges.appendChild(chip);
             });
         };
 
-        this.selectDiagnosticPassage = (passageId, { clearResults = false } = {}) => {
+        this.selectDiagnosticPassage = (passageId, { clearResults = false, focusRecorder = false } = {}) => {
+            if (passageId === 'auto') {
+                this.passageSelect.value = 'auto';
+                if (this.targetTextInput) {
+                    this.targetTextInput.placeholder = 'Speak any practice passage — Speech Guider will detect it automatically.';
+                    if (this.targetTextInput.value !== '') {
+                        this.targetTextInput.value = '';
+                        this.targetTextInput.dispatchEvent(new Event('input', { bubbles: true }));
+                    }
+                }
+                renderBadges([]);
+                return;
+            }
+            if (this.targetTextInput) {
+                this.targetTextInput.placeholder = 'Enter the sentence to practice...';
+            }
             const found = this.passages.find((p) => p.id === passageId);
             if (!found) {
                 renderBadges([]);
@@ -222,8 +237,12 @@ class IntercomRecorder {
                 this.disposeTrajectory?.();
                 this.disposeTrajectory = null;
                 document.getElementById('feedback-container')?.replaceChildren();
-                document.getElementById('articulatory-section')?.classList.add('hidden');
                 this.targetTextInput?.scrollIntoView?.({ behavior: 'smooth', block: 'center' });
+            } else if (focusRecorder) {
+                const panel = document.getElementById('analysis-input-panel');
+                if (panel) panel.open = true;
+                (panel || this.targetTextInput)?.scrollIntoView?.({ behavior: 'smooth', block: 'start' });
+                this.recordBtn?.focus?.({ preventScroll: true });
             }
         };
 
@@ -234,9 +253,14 @@ class IntercomRecorder {
         if (this.targetTextInput) {
             listen(this, this.targetTextInput, 'input', () => {
                 const current = this.targetTextInput.value.trim();
+                if (!current && this.passageSelect.value === 'auto') {
+                    renderBadges([]);
+                    return;
+                }
                 const matched = this.passages.find((p) => p.text.trim() === current);
                 if (matched) {
                     this.passageSelect.value = matched.id;
+                    this.targetTextInput.placeholder = 'Enter the sentence to practice...';
                     renderBadges(matched.target_contrasts || []);
                 } else {
                     this.passageSelect.value = 'custom';
@@ -274,7 +298,7 @@ class IntercomRecorder {
         });
 
         listen(this, this.playRefBtn, 'click', async () => {
-            if (!this.refAudioEl.paused) {
+            if (this.playRefBtn.dataset.loading === 'true' || !this.refAudioEl.paused) {
                 stopRef();
                 return;
             }
@@ -282,8 +306,8 @@ class IntercomRecorder {
             if (!text) return;
             this.disposeTrajectory?.pause?.();
             const requestId = ++this.referencePlaybackRequestId;
-            this.playRefBtn.disabled = true;
-            this.playRefBtn.textContent = 'Loading…';
+            this.playRefBtn.dataset.loading = 'true';
+            this.playRefBtn.textContent = 'Cancel loading';
             try {
                 const resp = await fetch('/api/reference-animation', {
                     method: 'POST',
@@ -295,8 +319,8 @@ class IntercomRecorder {
                 if (this.destroyed || requestId !== this.referencePlaybackRequestId) return;
                 const mime = data.audio_format === 'wav' ? 'audio/wav' : 'audio/ogg';
                 this.refAudioEl.src = `data:${mime};base64,${data.audio_base64}`;
+                delete this.playRefBtn.dataset.loading;
                 this.playRefBtn.textContent = '■ Stop Reference';
-                this.playRefBtn.disabled = false;
                 await this.refAudioEl.play();
             } catch (err) {
                 if (this.destroyed || requestId !== this.referencePlaybackRequestId) return;
@@ -315,6 +339,7 @@ class IntercomRecorder {
             catch { /* WebKit may not have audio metadata yet. */ }
         }
         if (this.playRefBtn) {
+            delete this.playRefBtn.dataset.loading;
             this.playRefBtn.textContent = '▶ Play Reference';
             this.playRefBtn.disabled = false;
         }
@@ -423,10 +448,11 @@ class IntercomRecorder {
     }
 
     prepareNewTake() {
+        if (this.isRecording || this.isStartingRecording) {
+            this.stopRecording();
+        }
         this.disposeTrajectory?.resetPlayback?.();
         this.stopReferencePlayback();
-        window.svgLeftRenderer?.stopAnimation();
-        window.svgRightRenderer?.stopAnimation();
         const panel = document.getElementById('analysis-input-panel');
         if (panel) {
             panel.open = true;
@@ -679,7 +705,18 @@ class IntercomRecorder {
 
     stopRecording() {
         if (this.destroyed) return;
-        if (!this.isRecording) return;
+        if (!this.isRecording) {
+            if (this.isStartingRecording) {
+                this.permissionRequestId += 1;
+                this.isStartingRecording = false;
+                if (this.recordBtn) {
+                    this.recordBtn.classList.remove('recording');
+                    const btnText = this.recordBtn.querySelector('.btn-text');
+                    if (btnText) btnText.textContent = this.usesHoldRecording() ? 'Hold to Record' : 'Press to Record';
+                }
+            }
+            return;
+        }
 
         this.isRecording = false;
         clearInterval(this.timerInterval);
@@ -779,8 +816,9 @@ class IntercomRecorder {
     async submitAudioBlob(wavBlob, filename) {
         const targetTextInput = document.getElementById('target_text');
         const targetText = targetTextInput ? targetTextInput.value : '';
+        const isAutoDetect = this.passageSelect?.value === 'auto';
 
-        if (!targetText.trim()) {
+        if (!isAutoDetect && !targetText.trim()) {
             this.showAlert('Please enter the target sentence first');
             return;
         }
@@ -792,10 +830,16 @@ class IntercomRecorder {
         const formData = new FormData();
         formData.append('audio', wavBlob, filename);
         formData.append('target_text', targetText);
+        formData.append('auto_detect', String(isAutoDetect));
         formData.append('capture_parity', String(captureParity));
         formData.append('view', 'Analysis');
         formData.append('side', 'student');
 
+        const feedbackContainer = document.getElementById('feedback-container');
+        if (feedbackContainer) {
+            feedbackContainer.setAttribute('aria-busy', 'true');
+            feedbackContainer.classList.add('opacity-60', 'transition-opacity');
+        }
         const progressContainer = document.getElementById('progress-container');
         if (progressContainer) progressContainer.classList.remove('hidden');
 
@@ -825,14 +869,19 @@ class IntercomRecorder {
         } finally {
             if (progress) progress.close();
             if (progressContainer) progressContainer.classList.add('hidden');
+            if (feedbackContainer) {
+                feedbackContainer.removeAttribute('aria-busy');
+                feedbackContainer.classList.remove('opacity-60');
+            }
         }
     }
 
     async handleFileUpload(file) {
         const targetTextInput = document.getElementById('target_text');
         const targetText = targetTextInput ? targetTextInput.value : '';
+        const isAutoDetect = this.passageSelect?.value === 'auto';
 
-        if (!targetText.trim()) {
+        if (!isAutoDetect && !targetText.trim()) {
             this.showAlert('Please enter the target sentence first');
             this._clearFileInput();
             return;
@@ -874,23 +923,132 @@ class IntercomRecorder {
         return encodePcmWav(buffer, length);
     }
 
-    async reviewSyllable(targetLabel, startTime, endTime) {
+    async reviewSyllable(targetLabel, startTime, endTime, options = {}) {
         this.stopReferencePlayback();
-        window.svgLeftRenderer?.stopAnimation();
-        window.svgRightRenderer?.stopAnimation();
-        const error = (this.lastAnalysisResult?.errors || []).find(item =>
-            item.start_time >= startTime - 0.02 && item.start_time < endTime,
-        );
+        const cue = options?.phonemeCue || null;
+        let matchedError;
+        if (cue?.is_error_moment !== false) {
+            const errors = this.lastAnalysisResult?.errors || [];
+            if (cue?.target_phoneme) {
+                matchedError = errors.find(item =>
+                    item.target_phoneme === cue.target_phoneme
+                    && item.start_time >= startTime - 0.02
+                    && item.start_time < endTime,
+                );
+            }
+            if (!matchedError) {
+                matchedError = errors.find(item =>
+                    item.start_time >= startTime - 0.02 && item.start_time < endTime,
+                );
+            }
+        }
+        const error = matchedError || cue || undefined;
         if (!this.disposeTrajectory?.playContext) {
             this.showAlert('Animation comparison is unavailable for this recording.');
             return;
         }
-        await this.disposeTrajectory.playContext(
-            error?.start_time ?? startTime, error?.end_time ?? endTime, targetLabel, error,
-        );
+        if (options?.seekToMoment) {
+            await this.disposeTrajectory.playContext(
+                matchedError?.start_time ?? startTime,
+                matchedError?.end_time ?? endTime,
+                targetLabel,
+                error,
+                { seekToMoment: true },
+            );
+        } else {
+            await this.disposeTrajectory.playContext(
+                matchedError?.start_time ?? startTime,
+                matchedError?.end_time ?? endTime,
+                targetLabel,
+                error,
+            );
+        }
     }
 
-    _buildSyllableDiffSection(alignment, errors = []) {
+    _resolveSyllablePhonemes(wordObj, syl, errors = []) {
+        const rank = { clear: 0, yellow: 1, red: 2 };
+        const higher = (a, b) => ((rank[b] || 0) > (rank[a] || 0) ? b : (rank[a] ? a : 'clear'));
+        const targets = Array.isArray(syl.phonemes_target) ? syl.phonemes_target : [];
+        const preds = Array.isArray(syl.phonemes_predicted) ? syl.phonemes_predicted : [];
+        const sylStart = Number(syl.start_time);
+        const sylEnd = Number(syl.end_time);
+        const wordPhonemes = (wordObj.phonemes || []).filter(
+            (p) => Number(p.start_time) >= sylStart - 0.015 && Number(p.end_time) <= sylEnd + 0.015,
+        );
+        const hasExplicitSev = Array.isArray(syl.phoneme_severities)
+            && syl.phoneme_severities.length === targets.length;
+        const hasWordPhones = wordPhonemes.length === targets.length && targets.length > 0;
+        const fallbackSev = ['red', 'yellow'].includes(syl.severity) ? syl.severity : 'clear';
+        const hasMismatchInFallback = fallbackSev !== 'clear'
+            && targets.some((target, idx) => preds[idx] && preds[idx] !== target);
+
+        return targets.map((target, idx) => {
+            const wp = hasWordPhones ? wordPhonemes[idx] : null;
+            let predicted = preds[idx] || wp?.predicted_phoneme || target;
+            let severity = 'clear';
+            if (hasExplicitSev) {
+                severity = rank[syl.phoneme_severities[idx]] !== undefined
+                    ? syl.phoneme_severities[idx]
+                    : 'clear';
+            } else if (wp) {
+                if (rank[wp.severity] !== undefined) {
+                    severity = wp.severity;
+                } else if (wp.is_error) {
+                    severity = 'red';
+                } else if (
+                    Number(wp.score) < -1.5
+                    && wp.predicted_phoneme
+                    && wp.predicted_phoneme !== wp.phoneme
+                ) {
+                    severity = 'yellow';
+                }
+            } else if (fallbackSev !== 'clear') {
+                severity = !hasMismatchInFallback || (preds[idx] && preds[idx] !== target)
+                    ? fallbackSev
+                    : 'clear';
+            }
+
+            let startTime = wp && Number.isFinite(Number(wp.start_time)) ? Number(wp.start_time) : null;
+            let endTime = wp && Number.isFinite(Number(wp.end_time)) ? Number(wp.end_time) : null;
+
+            const errorIndex = (errors || []).findIndex((err) => {
+                if (err.word_context !== wordObj.word || err.target_phoneme !== target) return false;
+                const es = Number(err.start_time);
+                const ee = Number(err.end_time);
+                if (!Number.isFinite(es) || !Number.isFinite(ee)) return false;
+                if (startTime !== null && endTime !== null) {
+                    return Math.abs(es - startTime) <= 0.02 && Math.abs(ee - endTime) <= 0.02;
+                }
+                return es >= sylStart - 0.02 && ee <= sylEnd + 0.02;
+            });
+
+            if (errorIndex !== -1) {
+                const matched = errors[errorIndex];
+                const errSev = rank[matched.severity] !== undefined ? matched.severity : 'yellow';
+                severity = higher(severity, errSev);
+                if (matched.predicted_phoneme && predicted === target) {
+                    predicted = matched.predicted_phoneme;
+                }
+                if (startTime === null && Number.isFinite(Number(matched.start_time))) {
+                    startTime = Number(matched.start_time);
+                }
+                if (endTime === null && Number.isFinite(Number(matched.end_time))) {
+                    endTime = Number(matched.end_time);
+                }
+            }
+
+            return {
+                target,
+                predicted,
+                severity,
+                startTime,
+                endTime,
+                errorIndex,
+            };
+        });
+    }
+
+    _buildSyllableDiffSection(alignment, errors = [], detectedPassage = null) {
         if (!alignment?.words?.length) return null;
 
         const card = document.createElement('div');
@@ -899,22 +1057,31 @@ class IntercomRecorder {
 
         const header = document.createElement('div');
         header.className = 'flex flex-wrap items-baseline justify-between gap-2 mb-3';
+        const titleGroup = document.createElement('div');
+        titleGroup.className = 'flex flex-wrap items-baseline gap-2';
         const title = document.createElement('h3');
-        title.className = 'text-lg font-semibold text-gray-800';
+        title.className = 'text-xl font-semibold text-gray-800';
         title.textContent = 'Speech Diff';
+        titleGroup.appendChild(title);
+        if (detectedPassage?.auto_applied && detectedPassage.title) {
+            const autoBadge = document.createElement('span');
+            autoBadge.className = 'rounded-full bg-emerald-100 border border-emerald-200 px-2.5 py-0.5 text-xs sm:text-sm font-medium text-emerald-800';
+            autoBadge.textContent = `Auto-detected: ${detectedPassage.title}`;
+            titleGroup.appendChild(autoBadge);
+        }
         const report = document.createElement('button');
         report.type = 'button';
         report.dataset.devExportTab = 'analysis';
         report.className = 'analysis-report-button';
         report.textContent = 'Send to Developer…';
         const legend = document.createElement('div');
-        legend.className = 'flex flex-wrap items-center gap-2 text-xs text-gray-600';
+        legend.className = 'flex flex-wrap items-center gap-3 text-sm text-gray-700';
         legend.innerHTML = `
-            <span class="inline-flex items-center gap-1"><span class="inline-block w-2.5 h-2.5 rounded-full bg-rose-400"></span> Mismatch</span>
-            <span class="inline-flex items-center gap-1"><span class="inline-block w-2.5 h-2.5 rounded-full bg-amber-400"></span> Borderline</span>
+            <span class="inline-flex items-center gap-1"><span class="inline-block w-2.5 h-2.5 rounded-full bg-rose-400"></span> Try again</span>
+            <span class="inline-flex items-center gap-1"><span class="inline-block w-2.5 h-2.5 rounded-full bg-amber-400"></span> Listen closely</span>
             <span class="inline-flex items-center gap-1"><span class="inline-block w-2.5 h-2.5 rounded-full bg-gray-300"></span> Clear / Not reached</span>
         `;
-        header.append(title, report, legend);
+        header.append(titleGroup, report, legend);
         card.appendChild(header);
 
         const flow = document.createElement('div');
@@ -930,17 +1097,33 @@ class IntercomRecorder {
                 return;
             }
 
-            const syls = Array.isArray(wordObj.syllables) && wordObj.syllables.length > 0
-                ? wordObj.syllables
-                : [{
+            let syls;
+            if (Array.isArray(wordObj.syllables) && wordObj.syllables.length > 0) {
+                syls = wordObj.syllables;
+            } else {
+                const fallbackPhones = wordObj.phonemes || [];
+                const fallbackSevs = fallbackPhones.map((p) => {
+                    if (['red', 'yellow', 'clear'].includes(p.severity)) return p.severity;
+                    if (p.is_error) return 'red';
+                    if (Number(p.score) < -1.5 && p.predicted_phoneme && p.predicted_phoneme !== p.phoneme) {
+                        return 'yellow';
+                    }
+                    return 'clear';
+                });
+                const fallbackSev = fallbackSevs.includes('red')
+                    ? 'red'
+                    : (fallbackSevs.includes('yellow') ? 'yellow' : 'clear');
+                syls = [{
                     syllable_index: 0,
-                    phonemes_target: (wordObj.phonemes || []).map((p) => p.phoneme),
-                    phonemes_predicted: (wordObj.phonemes || []).map((p) => p.predicted_phoneme || p.phoneme),
+                    phonemes_target: fallbackPhones.map((p) => p.phoneme),
+                    phonemes_predicted: fallbackPhones.map((p) => p.predicted_phoneme || p.phoneme),
+                    phoneme_severities: fallbackSevs,
                     start_time: wordObj.start_time,
                     end_time: wordObj.end_time,
                     score: 0,
-                    severity: 'clear',
+                    severity: fallbackSev,
                 }];
+            }
 
             const wordGroup = document.createElement('div');
             wordGroup.className = 'analysis-diff-word-group';
@@ -949,7 +1132,9 @@ class IntercomRecorder {
             wordLabel.type = 'button';
             wordLabel.className = 'analysis-diff-word';
             wordLabel.textContent = wordObj.word;
-            const primary = syls.find(syl => ['red', 'yellow'].includes(syl.severity)) || syls[0];
+            const primary = syls.find(syl => syl.severity === 'red')
+                || syls.find(syl => syl.severity === 'yellow')
+                || syls[0];
             wordLabel.dataset.severity = primary.severity || 'clear';
             wordLabel.dataset.syllableStart = wordObj.start_time;
             wordLabel.dataset.syllableEnd = wordObj.end_time;
@@ -963,13 +1148,19 @@ class IntercomRecorder {
 
             syls.forEach((syl) => {
                 const targetStr = (syl.phonemes_target || []).join('');
-                const predStr = (syl.phonemes_predicted || []).join('');
-                const sev = syl.severity || 'clear';
-                let cls = 'px-1.5 py-1 text-xs font-mono transition ';
+                const phonemeItems = this._resolveSyllablePhonemes(wordObj, syl, errors);
+                let sev = 'clear';
+                if (syl.severity === 'red' || phonemeItems.some((item) => item.severity === 'red')) {
+                    sev = 'red';
+                } else if (syl.severity === 'yellow' || phonemeItems.some((item) => item.severity === 'yellow')) {
+                    sev = 'yellow';
+                }
+
+                let cls = 'analysis-diff-syllable px-1.5 py-1 text-xs font-mono transition rounded ';
                 if (sev === 'red') {
-                    cls += 'bg-rose-100 text-rose-900 hover:bg-rose-200 font-semibold';
+                    cls += 'bg-gray-50 text-gray-500 border border-rose-200 hover:bg-rose-50/60';
                 } else if (sev === 'yellow') {
-                    cls += 'bg-amber-100 text-amber-900 hover:bg-amber-200 font-semibold';
+                    cls += 'bg-gray-50 text-gray-500 border border-amber-200 hover:bg-amber-50/60';
                 } else {
                     cls += 'bg-gray-50 text-gray-600 hover:bg-gray-100';
                 }
@@ -977,22 +1168,102 @@ class IntercomRecorder {
                 const btn = document.createElement('button');
                 btn.type = 'button';
                 btn.className = cls;
+                btn.dataset.severity = sev;
                 btn.dataset.syllableStart = syl.start_time;
                 btn.dataset.syllableEnd = syl.end_time;
-                btn.textContent = `/${targetStr}/`;
-                btn.title = sev === 'clear'
-                    ? `/${targetStr}/ (${Number(syl.start_time).toFixed(2)}s)`
-                    : `Expected /${targetStr}/ · heard closer to /${predStr}/ — click to compare here`;
-                btn.addEventListener('click', () => {
+
+                btn.appendChild(document.createTextNode('/'));
+                phonemeItems.forEach((item) => {
+                    const span = document.createElement('span');
+                    span.textContent = item.target;
+                    span.dataset.phoneme = item.target;
+                    span.dataset.phonemeSeverity = item.severity;
+                    if (item.predicted) {
+                        span.dataset.predicted = item.predicted;
+                    }
+                    if (item.startTime !== null && item.endTime !== null) {
+                        span.dataset.phonemeStart = item.startTime;
+                        span.dataset.phonemeEnd = item.endTime;
+                    }
+                    if (item.errorIndex !== -1) {
+                        span.dataset.errorIndex = item.errorIndex;
+                    }
+                    if (item.severity === 'red') {
+                        span.className = 'analysis-diff-phoneme bg-rose-200 text-rose-950 font-bold';
+                        span.title = item.predicted === '<deleted>'
+                            ? `/${item.target}/ — very quiet or dropped · click to jump to this sound`
+                            : `Expected /${item.target}/ · heard closer to /${item.predicted}/ · click to jump to this sound`;
+                    } else if (item.severity === 'yellow') {
+                        span.className = 'analysis-diff-phoneme bg-amber-200 text-amber-950 font-bold';
+                        span.title = item.predicted === '<deleted>'
+                            ? `/${item.target}/ — quiet or soft ending · click to jump to this sound`
+                            : `Expected /${item.target}/ · heard closer to /${item.predicted}/ · click to jump to this sound`;
+                    } else {
+                        span.className = 'analysis-diff-phoneme';
+                        span.title = `/${item.target}/ — click to jump to this sound`;
+                    }
+                    btn.appendChild(span);
+                });
+                btn.appendChild(document.createTextNode('/'));
+
+                const flaggedItems = phonemeItems.filter((item) => item.severity !== 'clear');
+                btn.title = flaggedItems.length === 0
+                    ? `/${targetStr}/ — click a sound to jump here in the animations`
+                    : `Check ${flaggedItems.map((item) => (
+                        item.predicted === '<deleted>'
+                            ? `/${item.target}/ (quiet or dropped)`
+                            : `/${item.target}/ -> /${item.predicted}/`
+                    )).join(', ')} — click a sound to jump there in the animations`;
+
+                btn.addEventListener('click', (event) => {
+                    const clickedPhoneme = event.target?.closest?.('.analysis-diff-phoneme');
+                    const hasSelectError = typeof window !== 'undefined' && typeof window.selectError === 'function';
+                    if (clickedPhoneme) {
+                        const phSev = clickedPhoneme.dataset.phonemeSeverity || 'clear';
+                        const phTarget = clickedPhoneme.dataset.phoneme;
+                        const phPred = clickedPhoneme.dataset.predicted;
+                        const matchingErrIndex = clickedPhoneme.dataset.errorIndex !== undefined
+                            ? Number(clickedPhoneme.dataset.errorIndex)
+                            : -1;
+                        const hasPhonemeSpan = Number.isFinite(Number(clickedPhoneme.dataset.phonemeStart))
+                            && Number.isFinite(Number(clickedPhoneme.dataset.phonemeEnd));
+                        const reviewStart = hasPhonemeSpan ? Number(clickedPhoneme.dataset.phonemeStart) : syl.start_time;
+                        const reviewEnd = hasPhonemeSpan ? Number(clickedPhoneme.dataset.phonemeEnd) : syl.end_time;
+                        const phonemeCue = phTarget ? {
+                            target_phoneme: phTarget,
+                            predicted_phoneme: phSev !== 'clear' && phPred && phPred !== phTarget ? phPred : null,
+                            start_time: reviewStart,
+                            end_time: reviewEnd,
+                            is_error_moment: phSev !== 'clear',
+                        } : null;
+
+                        if (matchingErrIndex !== -1 && hasSelectError && this.disposeTrajectory?.getComparisonSnapshot?.()) {
+                            window.selectError(matchingErrIndex, { seekToMoment: true });
+                        } else {
+                            if (matchingErrIndex !== -1 && hasSelectError) {
+                                window.selectError(matchingErrIndex, { seekToMoment: true });
+                            }
+                            void this.reviewSyllable(wordObj.word, reviewStart, reviewEnd, {
+                                seekToMoment: true,
+                                phonemeCue,
+                            });
+                        }
+                        return;
+                    }
+
                     const matchingErrIndex = errors.findIndex(
                         (err) => err.word_context === wordObj.word
                             && Number(err.start_time) >= Number(syl.start_time) - 0.02
                             && Number(err.end_time) <= Number(syl.end_time) + 0.02,
                     );
-                    if (matchingErrIndex !== -1) {
-                        window.selectError?.(matchingErrIndex);
+                    if (matchingErrIndex !== -1 && hasSelectError && this.disposeTrajectory?.getComparisonSnapshot?.()) {
+                        window.selectError(matchingErrIndex);
+                    } else {
+                        if (matchingErrIndex !== -1 && hasSelectError) {
+                            window.selectError(matchingErrIndex);
+                        }
+                        void this.reviewSyllable(wordObj.word, syl.start_time, syl.end_time);
                     }
-                    void this.reviewSyllable(wordObj.word, syl.start_time, syl.end_time);
                 });
                 syllableGroup.appendChild(btn);
             });
@@ -1004,6 +1275,38 @@ class IntercomRecorder {
         return card;
     }
 
+    _buildDetectedPassageBanner(detectedPassage) {
+        if (!detectedPassage || detectedPassage.auto_applied || !this.lastAudioBlob) return null;
+        const banner = document.createElement('div');
+        banner.id = 'detected-passage-banner';
+        banner.className = 'mb-4 flex flex-wrap items-center justify-between gap-3 rounded-lg border border-blue-200 bg-blue-50 px-4 py-3 text-base text-blue-900';
+
+        const msg = document.createElement('span');
+        msg.textContent = `Sounds like you read "${detectedPassage.title}".`;
+
+        const actions = document.createElement('div');
+        actions.className = 'flex flex-wrap items-center gap-2';
+
+        const switchBtn = document.createElement('button');
+        switchBtn.type = 'button';
+        switchBtn.className = 'rounded bg-blue-600 px-3 py-1.5 text-sm font-medium text-white hover:bg-blue-700 transition';
+        switchBtn.textContent = 'Switch & re-analyze';
+        switchBtn.addEventListener('click', () => {
+            this.selectDiagnosticPassage?.(detectedPassage.id);
+            void this.submitAudioBlob(this.lastAudioBlob, 'recording.wav');
+        });
+
+        const dismissBtn = document.createElement('button');
+        dismissBtn.type = 'button';
+        dismissBtn.className = 'rounded border border-blue-300 bg-white px-3 py-1.5 text-sm font-medium text-blue-800 hover:bg-blue-100 transition';
+        dismissBtn.textContent = 'Dismiss';
+        dismissBtn.addEventListener('click', () => banner.remove());
+
+        actions.append(switchBtn, dismissBtn);
+        banner.append(msg, actions);
+        return banner;
+    }
+
     _buildWeaknessSummarySection(diagnostics) {
         const items = diagnostics?.weakness_summary;
         if (!Array.isArray(items) || items.length === 0) return null;
@@ -1013,7 +1316,7 @@ class IntercomRecorder {
         card.className = 'bg-amber-50/70 border border-amber-200 rounded-lg p-5 mb-6';
 
         const title = document.createElement('h3');
-        title.className = 'text-base font-semibold text-amber-950 mb-2';
+        title.className = 'text-lg font-semibold text-amber-950 mb-2';
         title.textContent = 'Sounds to practise';
         card.appendChild(title);
 
@@ -1022,7 +1325,7 @@ class IntercomRecorder {
 
         items.forEach((item) => {
             const li = document.createElement('li');
-            li.className = 'flex flex-wrap items-center justify-between gap-2 rounded bg-white border border-amber-200/80 px-3 py-2 text-sm';
+            li.className = 'flex flex-wrap items-center justify-between gap-2 rounded bg-white border border-amber-200/80 px-3 py-2 text-base';
 
             const textSpan = document.createElement('span');
             textSpan.className = 'text-gray-800';
@@ -1034,7 +1337,7 @@ class IntercomRecorder {
             if (item.sample_word) {
                 const compareBtn = document.createElement('button');
                 compareBtn.type = 'button';
-                compareBtn.className = 'rounded border border-blue-300 bg-blue-50 px-2.5 py-1 text-xs font-medium text-blue-700 hover:bg-blue-100 transition';
+                compareBtn.className = 'rounded border border-blue-300 bg-blue-50 px-3 py-1.5 text-sm font-medium text-blue-700 hover:bg-blue-100 transition';
                 compareBtn.textContent = `Compare "${item.sample_word.word}" →`;
                 compareBtn.addEventListener('click', () => {
                     void this.reviewSyllable(
@@ -1048,10 +1351,10 @@ class IntercomRecorder {
 
             const drillBtn = document.createElement('button');
             drillBtn.type = 'button';
-            drillBtn.className = 'rounded bg-amber-600 px-2.5 py-1 text-xs font-medium text-white hover:bg-amber-700 transition';
+            drillBtn.className = 'rounded bg-amber-600 px-3 py-1.5 text-sm font-medium text-white hover:bg-amber-700 transition';
             drillBtn.textContent = 'Try a practice sentence →';
             drillBtn.addEventListener('click', () => {
-                this.selectDiagnosticPassage?.(item.drill_passage_id, { clearResults: true });
+                this.selectDiagnosticPassage?.(item.drill_passage_id, { focusRecorder: true });
             });
             actions.appendChild(drillBtn);
 
@@ -1074,10 +1377,10 @@ class IntercomRecorder {
         const header = document.createElement('div');
         header.className = 'flex flex-wrap items-baseline justify-between gap-2 mb-4';
         const title = document.createElement('h3');
-        title.className = 'text-lg font-semibold text-gray-800';
+        title.className = 'text-xl font-semibold text-gray-800';
         title.textContent = 'Your sound check';
         const badgeCount = document.createElement('span');
-        badgeCount.className = 'text-xs text-gray-500';
+        badgeCount.className = 'text-sm text-gray-600';
         badgeCount.textContent = `${diagnostics.flagged_count || 0} sound(s) to listen to again`;
         header.append(title, badgeCount);
         wrapper.appendChild(header);
@@ -1095,27 +1398,27 @@ class IntercomRecorder {
             const cardHeader = document.createElement('div');
             cardHeader.className = 'flex items-start justify-between gap-2 mb-1';
             const catTitle = document.createElement('h4');
-            catTitle.className = 'text-sm font-semibold text-gray-800';
+            catTitle.className = 'text-base font-semibold text-gray-800';
             catTitle.textContent = cat.title;
 
             const meta = STATUS_BADGE_META[cat.status] || STATUS_BADGE_META.not_tested;
             const statusBadge = document.createElement('span');
-            statusBadge.className = `shrink-0 rounded-full border px-2 py-0.5 text-[11px] font-medium ${meta.className}`;
+            statusBadge.className = `shrink-0 rounded-full border px-2.5 py-0.5 text-xs sm:text-sm font-medium ${meta.className}`;
             statusBadge.textContent = meta.label;
             cardHeader.append(catTitle, statusBadge);
 
             const contrastEl = document.createElement('div');
-            contrastEl.className = 'text-xs font-mono text-blue-700 mb-2';
+            contrastEl.className = 'text-sm font-mono text-blue-700 mb-2';
             contrastEl.textContent = cat.contrast;
 
             const summaryEl = document.createElement('p');
-            summaryEl.className = 'text-xs text-gray-600 mb-3';
+            summaryEl.className = 'text-sm text-gray-600 mb-3';
             summaryEl.textContent = cat.summary;
 
             top.append(cardHeader, contrastEl, summaryEl);
             if (cat.description) {
                 const tip = document.createElement('p');
-                tip.className = 'text-sm text-gray-700 mb-3';
+                tip.className = 'text-base text-gray-700 mb-3';
                 tip.textContent = cat.description;
                 top.appendChild(tip);
             }
@@ -1127,11 +1430,14 @@ class IntercomRecorder {
 
                 cat.flagged_words.forEach((item) => {
                     const chipGroup = document.createElement('div');
-                    chipGroup.className = 'inline-flex items-center rounded border border-amber-300 bg-white overflow-hidden text-xs';
+                    const chipBorder = item.severity === 'red'
+                        ? 'border-rose-300 bg-rose-50/40'
+                        : 'border-amber-300 bg-white';
+                    chipGroup.className = `inline-flex items-center rounded border ${chipBorder} overflow-hidden text-sm`;
 
                     const seekBtn = document.createElement('button');
                     seekBtn.type = 'button';
-                    seekBtn.className = 'px-2 py-1 font-medium text-gray-800 hover:bg-amber-50 transition';
+                    seekBtn.className = 'px-2.5 py-1 font-medium text-gray-800 hover:bg-amber-50 transition';
                     seekBtn.textContent = `${item.word} (/${item.target_phoneme}/)`;
                     seekBtn.title = item.student_feedback || 'Listen to this word again.';
                     seekBtn.addEventListener('click', () => {
@@ -1143,7 +1449,7 @@ class IntercomRecorder {
 
                     const compareBtn = document.createElement('button');
                     compareBtn.type = 'button';
-                    compareBtn.className = 'px-1.5 py-1 border-l border-amber-200 text-blue-600 hover:bg-blue-50 font-medium transition';
+                    compareBtn.className = 'px-2 py-1 border-l border-amber-200 text-blue-600 hover:bg-blue-50 font-medium transition';
                     compareBtn.textContent = 'Compare →';
                     compareBtn.title = `Compare your "${item.word}" with the reference here`;
                     compareBtn.addEventListener('click', () => {
@@ -1168,7 +1474,7 @@ class IntercomRecorder {
 
         if (diagnostics.disclaimer) {
             const disclaimer = document.createElement('p');
-            disclaimer.className = 'mt-4 text-xs text-gray-500';
+            disclaimer.className = 'mt-4 text-sm text-gray-600';
             disclaimer.textContent = diagnostics.disclaimer;
             wrapper.appendChild(disclaimer);
         }
@@ -1185,6 +1491,16 @@ class IntercomRecorder {
         this.disposeTrajectory = null;
         this.lastAudioBlob = blob;
         this.lastAnalysisResult = result;
+        window.currentErrors = Array.isArray(result.errors) ? result.errors : [];
+
+        if (result.detected_passage?.auto_applied) {
+            if (result.detected_passage.id && this.passageSelect?.querySelector(`option[value="${result.detected_passage.id}"]`)) {
+                this.selectDiagnosticPassage?.(result.detected_passage.id);
+            } else if (this.targetTextInput && result.target_text) {
+                this.targetTextInput.value = result.target_text;
+                this.targetTextInput.dispatchEvent(new Event('input', { bubbles: true }));
+            }
+        }
 
         this.clearAlert();
         const feedbackContainer = document.getElementById('feedback-container');
@@ -1192,18 +1508,27 @@ class IntercomRecorder {
             if (result.success || result.status === 'partial') {
                 feedbackContainer.innerHTML = `
                     <div class="bg-white rounded-lg shadow-md p-6 mb-6">
-                        <div class="prose max-w-none">
+                        <div class="prose max-w-none text-base">
                             ${result.feedback}
                         </div>
                     </div>
                 `;
-                const diffEl = this._buildSyllableDiffSection(result.alignment, result.errors || []);
+                const diffEl = this._buildSyllableDiffSection(
+                    result.alignment,
+                    result.errors || [],
+                    result.detected_passage || null,
+                );
                 if (diffEl) {
                     const workspace = document.createElement('div');
                     workspace.id = 'analysis-review';
                     workspace.className = 'analysis-review';
                     workspace.appendChild(diffEl);
                     feedbackContainer.prepend(workspace);
+                }
+
+                const bannerEl = this._buildDetectedPassageBanner(result.detected_passage || null);
+                if (bannerEl) {
+                    feedbackContainer.prepend(bannerEl);
                 }
 
                 const weaknessEl = this._buildWeaknessSummarySection(result.pronunciation_diagnostics);
@@ -1242,9 +1567,16 @@ class IntercomRecorder {
             review: Boolean(workspace),
             targetText: result.target_text || this.targetTextInput?.value || '',
             alignment: result.alignment,
-            onTime: (time) => workspace?.querySelectorAll('[data-syllable-start]').forEach(node => {
-                node.classList.toggle('analysis-now', time >= Number(node.dataset.syllableStart) && time < Number(node.dataset.syllableEnd));
-            }),
+            onTime: (time) => {
+                workspace?.querySelectorAll('[data-syllable-start]').forEach(node => {
+                    node.classList.toggle('analysis-now', time >= Number(node.dataset.syllableStart) && time < Number(node.dataset.syllableEnd));
+                });
+                workspace?.querySelectorAll('[data-phoneme-start]').forEach(node => {
+                    const start = Number(node.dataset.phonemeStart);
+                    const end = Number(node.dataset.phonemeEnd);
+                    node.classList.toggle('analysis-phoneme-now', time >= start && time <= end);
+                });
+            },
             modelVersion,
             parityStreamId,
             parityCaptureEnabled,
@@ -1254,19 +1586,6 @@ class IntercomRecorder {
         if (inputPanel && workspace) inputPanel.open = false;
         document.getElementById('analysis-dev-export')?.classList.toggle('hidden', Boolean(workspace));
         document.getElementById('analysis-record-new')?.classList.toggle('hidden', !workspace);
-        const artSection = document.getElementById('articulatory-section');
-        if (Array.isArray(result.errors) && result.errors.length > 0) {
-            if (artSection) {
-                artSection.classList.remove('hidden');
-                this.populateErrors(result.errors);
-            }
-        } else {
-            artSection?.classList.add('hidden');
-            document.getElementById('error-list')?.replaceChildren();
-            window.currentErrors = [];
-            window.svgLeftRenderer?.stopAnimation();
-            window.svgRightRenderer?.stopAnimation();
-        }
         // Scroll after the recording panel collapses and all report sections mount.
         requestAnimationFrame(() => {
             if (this.lastAnalysisResult === result && (!workspace || !inputPanel?.open)) {
@@ -1314,53 +1633,6 @@ class IntercomRecorder {
             parityStreams,
             parityUnavailableReason: res?.parity_trace_unavailable_reason || null,
         };
-    }
-
-    populateErrors(errors) {
-        window.currentErrors = errors;
-
-        const errorList = document.getElementById('error-list');
-        if (!errorList) {
-            return;
-        }
-
-        errorList.innerHTML = '';
-
-        errors.forEach((error, index) => {
-            const btn = document.createElement('button');
-            btn.type = 'button';
-            btn.className = 'w-full text-left px-4 py-3 border border-gray-200 rounded hover:bg-gray-50 transition mb-2';
-            const wrap = window.wrapIPATooltip || ((p) => p);
-            btn.innerHTML = `
-                <div class="flex items-center justify-between gap-2">
-                    <div>
-                        <span class="font-medium">${index + 1}.</span>
-                        <span class="text-gray-700" data-word-context></span>
-                        <span class="text-green-600">${wrap(error.target_phoneme)}</span>
-                        <span class="text-gray-400">→</span>
-                        <span class="text-red-600">${wrap(error.predicted_phoneme)}</span>
-                    </div>
-                    <span class="text-xs text-gray-500" data-time-span></span>
-                </div>
-                <div class="text-xs text-gray-500 mt-1" data-evidence></div>
-            `;
-            btn.querySelector('[data-word-context]').textContent = `'${error.word_context}':`;
-            const timeEl = btn.querySelector('[data-time-span]');
-            if (timeEl && Number.isFinite(Number(error.start_time))) {
-                timeEl.textContent = `${Number(error.start_time).toFixed(2)}s`;
-            }
-            const evidenceEl = btn.querySelector('[data-evidence]');
-            if (evidenceEl) {
-                evidenceEl.textContent = error.evidence_summary || '';
-            }
-            btn.onclick = () => {
-                if (Number.isFinite(Number(error.start_time))) {
-                    this.disposeTrajectory?.seekTo?.(error.start_time, error.end_time, error.word_context);
-                }
-                window.selectError?.(index);
-            };
-            errorList.appendChild(btn);
-        });
     }
 }
 

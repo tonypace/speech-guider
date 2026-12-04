@@ -151,57 +151,90 @@ class ProsodyLabRecorder {
         }
     }
 
+    usesHoldRecording() {
+        return getSettings().remote_record_mode === 'hold';
+    }
+
+    toggleRecording() {
+        if (this.isRecording || this.isStartingRecording) {
+            this.stopRecording();
+        } else {
+            this.startRecording();
+        }
+    }
+
+    _syncRecordButtonLabel() {
+        const btnText = this.recordBtn?.querySelector('.btn-text');
+        if (!btnText || this.isRecording) return;
+        btnText.textContent = this.usesHoldRecording() ? 'Hold to Record' : 'Press to Record';
+    }
+
     bindEvents() {
         if (this.eventsBound || this.destroyed) return;
         this.eventsBound = true;
         listen(this, window, 'beforeunload', () => this.destroy());
+        this._syncRecordButtonLabel();
+
+        let heldKey = null;
+        let heldPointer = false;
+        const releaseHold = () => {
+            if (!heldKey && !heldPointer) return;
+            heldKey = null;
+            heldPointer = false;
+            if (this.isRecording || this.isStartingRecording) this.stopRecording();
+        };
+        listen(this, window, 'blur', releaseHold);
+        listen(this, window, 'keyup', (event) => {
+            if (event.key === heldKey) releaseHold();
+        });
+        listen(this, window, 'speechguider:settingschange', (event) => {
+            if (event.detail.previous?.remote_record_mode !== event.detail.next?.remote_record_mode) {
+                releaseHold();
+                this._syncRecordButtonLabel();
+            }
+        });
 
         // F5 key listener (disabled in Tauri mode - Tauri uses Tab instead)
         if (!window.__SPEECH_GUIDER_TAURI__ && !window.__TAURI__) {
             listen(this, document, 'keydown', (event) => {
-                if (event.key === 'F5' && window.currentTab === 'prosody') {
+                if (event.key === 'F5' && window.currentTab === 'prosody' && !event.repeat) {
                     event.preventDefault();
-                    if (!this.isRecording) {
+                    if (this.usesHoldRecording()) {
+                        heldKey = event.key;
                         this.startRecording();
+                    } else {
+                        this.toggleRecording();
                     }
-                }
-            });
-
-            listen(this, document, 'keyup', (event) => {
-                if (event.key === 'F5' && window.currentTab === 'prosody' && this.isRecording) {
-                    event.preventDefault();
-                    this.stopRecording();
                 }
             });
         }
 
         if (this.recordBtn) {
-            listen(this, this.recordBtn, 'mousedown', () => this.startRecording());
-            listen(this, window, 'mouseup', () => {
-                if (this.isRecording || this.isStartingRecording) this.stopRecording();
+            listen(this, this.recordBtn, 'click', () => {
+                if (!this.usesHoldRecording()) this.toggleRecording();
             });
-            listen(this, window, 'blur', () => {
-                if (this.isRecording || this.isStartingRecording) this.stopRecording();
+            listen(this, this.recordBtn, 'pointerdown', (event) => {
+                if (event.button !== 0 || !this.usesHoldRecording()) return;
+                event.preventDefault();
+                heldPointer = true;
+                this.startRecording();
+            });
+            listen(this, window, 'pointerup', () => {
+                if (heldPointer) releaseHold();
+            });
+            listen(this, window, 'pointercancel', () => {
+                if (heldPointer) releaseHold();
             });
             listen(this, this.recordBtn, 'keydown', (event) => {
                 if ((event.key === ' ' || event.key === 'Enter') && !event.repeat) {
                     event.preventDefault();
-                    this.startRecording();
+                    if (this.usesHoldRecording()) {
+                        heldKey = event.key;
+                        this.startRecording();
+                    } else {
+                        this.toggleRecording();
+                    }
                 }
-            });
-            listen(this, this.recordBtn, 'keyup', (event) => {
-                if (event.key === ' ' || event.key === 'Enter') {
-                    event.preventDefault();
-                    this.stopRecording();
-                }
-            });
-            listen(this, this.recordBtn, 'touchstart', (event) => {
-                event.preventDefault();
-                this.startRecording();
-            });
-            listen(this, this.recordBtn, 'touchend', (event) => {
-                event.preventDefault();
-                this.stopRecording();
             });
         }
 
@@ -489,14 +522,15 @@ class ProsodyLabRecorder {
         this.flowAutoRecording = false;
         this.flowAnalyzing = false;
         this.flowPhase = 'idle';
+        this.flowCountdownDots = 0;
         this.flowBannerMessage = '';
         this.flowBannerIsError = false;
         this.cancelOnStop = false;
         this.isRecording = true;
         this.audioChunks = [];
-        this.setStatus('Recording... release to analyze.');
+        this.setStatus(this.usesHoldRecording() ? 'Recording... release to analyze.' : 'Recording... press again to analyze.');
         this.mediaRecorder.start(100);
-        this._startRecordingIndicators('Recording...');
+        this._startRecordingIndicators(this.usesHoldRecording() ? 'Release to Stop' : 'Stop Recording');
 
         this.recordingTimeout = setTimeout(() => {
             if (this.isRecording) {
@@ -507,7 +541,15 @@ class ProsodyLabRecorder {
 
     stopRecording() {
         if (this.destroyed) return;
-        if (!this.isRecording) return;
+        if (!this.isRecording) {
+            if (this.isStartingRecording) {
+                this.permissionRequestId += 1;
+                this.isStartingRecording = false;
+                this._syncRecordButtonLabel();
+                this.setStatus('Recording cancelled.');
+            }
+            return;
+        }
 
         this.isRecording = false;
         this._stopRecordingIndicators();
@@ -1061,6 +1103,7 @@ class ProsodyLabRecorder {
                 ['Syllables', summary.syllable_count],
                 ['Pauses', summary.pause_count],
                 ['Rhythm balance', formatMetricValue(summary.rhythm_balance)],
+                ['Vocalic nPVI', Number.isFinite(summary.npvi) ? summary.npvi.toFixed(1) : '—'],
                 ['Mean note', summary.mean_note],
                 ['Melody range', formatMetricValue(summary.pitch_range_st, ' st')],
                 ['Stress contrast', formatStressContrastLabel(summary.stress_contrast)],
@@ -1241,8 +1284,7 @@ class ProsodyLabRecorder {
         clearTimeout(this.recordingTimeout);
         if (this.recordBtn) {
             this.recordBtn.classList.remove('recording');
-            const btnText = this.recordBtn.querySelector('.btn-text');
-            if (btnText) btnText.textContent = 'Hold to Record';
+            this._syncRecordButtonLabel();
         }
         if (this.animationId) {
             cancelAnimationFrame(this.animationId);

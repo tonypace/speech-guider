@@ -29,6 +29,7 @@ const speakerKeys = ['gender', 'l1', 'mask', 'shy', 'distant'];
 const issueNames = ['rhythm', 'finals', 'sounds', 'fluency'];
 
 export function buildReportFields(container) {
+    container.replaceChildren();
     for (const [title, rows] of groups) {
         const section = document.createElement('fieldset');
         section.className = 'report-section';

@@ -104,7 +104,12 @@ async def root(request: Request) -> HTMLResponse:
 @app.get("/health")
 async def health() -> dict[str, str]:
     """Health check endpoint."""
-    return {"status": "ok", "service": "pronunciation-evaluator"}
+    return {
+        "status": "ok",
+        "service": "pronunciation-evaluator",
+        "version": get_app_version(),
+        "commit": get_app_commit(),
+    }
 
 
 if __name__ == "__main__":

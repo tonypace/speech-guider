@@ -71,5 +71,71 @@ def test_forced_aligner_placeholder() -> None:
     assert alignment.total_duration == 2.0
 
 
+def test_ctc_single_frame_vowel_spikes_yield_nonzero_npvi(
+    dummy_wav_factory: Callable[..., Path],
+) -> None:
+    """Voronoi gap expansion prevents 20ms CTC spikes from collapsing nPVI to ~0."""
+    from types import SimpleNamespace
+
+    from app.api.analyze import _extract_aligned_intervals
+
+    words = [
+        SimpleNamespace(
+            word="the",
+            start_time=0.10,
+            end_time=0.22,
+            not_reached=False,
+            phonemes=[
+                SimpleNamespace(phoneme="ð", start_time=0.10, end_time=0.12, is_vowel=False),
+                SimpleNamespace(phoneme="ə", start_time=0.18, end_time=0.20, is_vowel=True),
+            ],
+        ),
+        SimpleNamespace(
+            word="sheep",
+            start_time=0.30,
+            end_time=0.66,
+            not_reached=False,
+            phonemes=[
+                SimpleNamespace(phoneme="ʃ", start_time=0.30, end_time=0.32, is_vowel=False),
+                SimpleNamespace(phoneme="i", start_time=0.44, end_time=0.46, is_vowel=True),
+                SimpleNamespace(phoneme="p", start_time=0.64, end_time=0.66, is_vowel=False),
+            ],
+        ),
+        SimpleNamespace(
+            word="left",
+            start_time=0.80,
+            end_time=1.00,
+            not_reached=False,
+            phonemes=[
+                SimpleNamespace(phoneme="l", start_time=0.80, end_time=0.82, is_vowel=False),
+                SimpleNamespace(phoneme="ɛ", start_time=0.88, end_time=0.90, is_vowel=True),
+                SimpleNamespace(phoneme="f", start_time=0.94, end_time=0.96, is_vowel=False),
+                SimpleNamespace(phoneme="t", start_time=0.98, end_time=1.00, is_vowel=False),
+            ],
+        ),
+    ]
+    alignment_result = SimpleNamespace(alignment=SimpleNamespace(words=words))
+    vowel_intervals, word_timestamps = _extract_aligned_intervals(alignment_result)
+
+    assert len(vowel_intervals) == 3
+    assert len(word_timestamps) == 3
+
+    wav_path = dummy_wav_factory(duration=1.2, frequency=200.0)
+    analyzer = ProsodyAnalyzer(AudioContext(str(wav_path)))
+    rhythm = analyzer.analyze_rhythm(vowel_intervals)
+    assert rhythm.npvi is not None
+    assert rhythm.npvi > 25.0
+
+
+def test_equal_vowel_durations_suppress_ieee754_noise(
+    dummy_wav_factory: Callable[..., Path],
+) -> None:
+    """Truly equal vowel durations should yield exact 0.0, not ~1e-12."""
+    wav_path = dummy_wav_factory(duration=1.2, frequency=200.0)
+    analyzer = ProsodyAnalyzer(AudioContext(str(wav_path)))
+    rhythm = analyzer.analyze_rhythm([(0.10, 0.12), (0.30, 0.32), (0.50, 0.52), (0.70, 0.72)])
+    assert rhythm.npvi == 0.0
+
+
 if __name__ == "__main__":
     pytest.main([__file__, "-v"])

@@ -52,7 +52,9 @@ fn is_local_page(url: &Url) -> bool {
 fn display_backend_failure(window: &WebviewWindow, message: &str, log: Option<&Path>) {
     eprintln!("Speech Guider backend: {message}");
     let mut page = Url::parse(START_PAGE).expect("valid startup page URL");
-    page.query_pairs_mut().append_pair("error", message);
+    page.query_pairs_mut()
+        .append_pair("error", message)
+        .append_pair("version", env!("CARGO_PKG_VERSION"));
     if let Some(log) = log {
         page.query_pairs_mut()
             .append_pair("log", &log.to_string_lossy());
