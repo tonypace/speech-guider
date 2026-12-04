@@ -150,7 +150,7 @@ export function bindTargetSentenceSync() {
     });
 }
 
-window.selectError = async function selectError(index) {
+window.selectError = async function selectError(index, options = {}) {
     const errors = window.currentErrors;
     if (!errors || index < 0 || index >= errors.length) {
         console.error('[selectError] Invalid error index:', index);
@@ -164,6 +164,7 @@ window.selectError = async function selectError(index) {
             error.word_context || error.target_phoneme,
             error.start_time,
             error.end_time,
+            options,
         );
         if (Number.isFinite(trajectory.getComparisonSnapshot?.()?.context_start)) {
             document.getElementById('analysis-review')?.scrollIntoView({ behavior: 'smooth', block: 'start' });

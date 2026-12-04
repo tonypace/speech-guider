@@ -17,7 +17,35 @@ from src.models.mhubert_encoder import DEFAULT_MHUBERT_BUNDLE, MHuBERTEncoder
 logger = logging.getLogger(__name__)
 
 FRAME_STEP_SECONDS = 0.02  # 50 Hz (320-sample stride @ 16 kHz)
-DEFAULT_GOP_ERROR_THRESHOLD = -2.0
+DEFAULT_GOP_WARNING_THRESHOLD = -1.5
+DEFAULT_GOP_ERROR_THRESHOLD = -4.5
+
+_SEVERITY_RANK: dict[str, int] = {"clear": 0, "yellow": 1, "red": 2}
+
+
+def merge_severity(current: str, candidate: str) -> str:
+    """Return whichever pronunciation severity label ranks higher."""
+    curr = current if current in _SEVERITY_RANK else "clear"
+    cand = candidate if candidate in _SEVERITY_RANK else "clear"
+    return cand if _SEVERITY_RANK[cand] > _SEVERITY_RANK[curr] else curr
+
+
+def classify_phoneme_severity(
+    score: float,
+    *,
+    target_phoneme: str | None = None,
+    predicted_phoneme: str | None = None,
+    error_threshold: float = DEFAULT_GOP_ERROR_THRESHOLD,
+    warning_threshold: float = DEFAULT_GOP_WARNING_THRESHOLD,
+) -> str:
+    """Classify a single phoneme's GOP score into clear, yellow, or red severity."""
+    if target_phoneme is not None and predicted_phoneme == target_phoneme:
+        return "clear"
+    if score < error_threshold:
+        return "red"
+    if score < warning_threshold:
+        return "yellow"
+    return "clear"
 
 
 @dataclass
@@ -32,6 +60,7 @@ class PhonemeAlignment:
     predicted_phoneme: Optional[str]  # Top competing non-blank phone in span
     is_vowel: bool
     is_voiced: bool
+    severity: str = "clear"
 
 
 @dataclass
@@ -45,6 +74,7 @@ class SyllableAlignment:
     end_time: float
     score: float
     severity: str  # "clear" | "yellow" | "red"
+    phoneme_severities: list[str] = field(default_factory=list)
 
 
 @dataclass
@@ -263,7 +293,12 @@ def _classify_phoneme(phoneme: str) -> tuple[bool, bool]:
     return is_vowel, is_voiced
 
 
-def syllabify_word_phonemes(phonemes: list[PhonemeAlignment]) -> list[SyllableAlignment]:
+def syllabify_word_phonemes(
+    phonemes: list[PhonemeAlignment],
+    *,
+    error_threshold: float = DEFAULT_GOP_ERROR_THRESHOLD,
+    warning_threshold: float = DEFAULT_GOP_WARNING_THRESHOLD,
+) -> list[SyllableAlignment]:
     """Group a word's aligned phonemes into syllables around vowel nuclei."""
     if not phonemes:
         return []
@@ -293,10 +328,25 @@ def syllabify_word_phonemes(phonemes: list[PhonemeAlignment]) -> list[SyllableAl
         if not grp:
             continue
         min_score = min(p.score for p in grp)
-        has_err = any(p.is_error for p in grp)
-        if has_err or min_score < -2.0:
+        phoneme_severities: list[str] = []
+        for p in grp:
+            inferred = (
+                "red"
+                if p.is_error
+                else classify_phoneme_severity(
+                    p.score,
+                    target_phoneme=p.phoneme,
+                    predicted_phoneme=p.predicted_phoneme,
+                    error_threshold=error_threshold,
+                    warning_threshold=warning_threshold,
+                )
+            )
+            ph_sev = merge_severity(p.severity, inferred)
+            p.severity = ph_sev
+            phoneme_severities.append(ph_sev)
+        if "red" in phoneme_severities:
             severity = "red"
-        elif min_score < -1.1:
+        elif "yellow" in phoneme_severities:
             severity = "yellow"
         else:
             severity = "clear"
@@ -309,6 +359,7 @@ def syllabify_word_phonemes(phonemes: list[PhonemeAlignment]) -> list[SyllableAl
                 end_time=grp[-1].end_time,
                 score=round(float(min_score), 3),
                 severity=severity,
+                phoneme_severities=phoneme_severities,
             )
         )
     return syllables
@@ -477,12 +528,14 @@ class ForcedAligner:
         ctc_head: CTCHeadProto | None = None,
         g2p: OfflineEnglishG2P | None = None,
         error_threshold: float = DEFAULT_GOP_ERROR_THRESHOLD,
+        warning_threshold: float = DEFAULT_GOP_WARNING_THRESHOLD,
     ) -> None:
         self.bundle_path = Path(bundle_path or DEFAULT_MHUBERT_BUNDLE).expanduser().resolve()
         self.encoder: Any = encoder
         self.ctc_head: Any = ctc_head
         self.g2p: OfflineEnglishG2P | None = g2p
         self.error_threshold = error_threshold
+        self.warning_threshold = warning_threshold
         self._loaded = encoder is not None and ctc_head is not None
 
     def load(self) -> None:
@@ -587,6 +640,13 @@ class ForcedAligner:
             top_id = int(np.argmax(speech_lp))
             gop = float(mean_lp[target_id] - speech_lp[top_id])
             predicted_phone = id_to_ipa.get(top_id, target_phone)
+            ph_severity = classify_phoneme_severity(
+                gop,
+                target_phoneme=target_phone,
+                predicted_phoneme=predicted_phone,
+                error_threshold=self.error_threshold,
+                warning_threshold=self.warning_threshold,
+            )
             is_err = gop < self.error_threshold and predicted_phone != target_phone
 
             is_vowel, is_voiced = _classify_phoneme(target_phone)
@@ -599,6 +659,7 @@ class ForcedAligner:
                 predicted_phoneme=predicted_phone,
                 is_vowel=is_vowel,
                 is_voiced=is_voiced,
+                severity=ph_severity,
             )
             phonemes_by_word[w_idx].append(pa)
             all_scores.append(gop)
@@ -636,7 +697,11 @@ class ForcedAligner:
                     end_time=phs[-1].end_time,
                     phonemes=phs,
                     not_reached=False,
-                    syllables=syllabify_word_phonemes(phs),
+                    syllables=syllabify_word_phonemes(
+                        phs,
+                        error_threshold=self.error_threshold,
+                        warning_threshold=self.warning_threshold,
+                    ),
                 )
             )
 

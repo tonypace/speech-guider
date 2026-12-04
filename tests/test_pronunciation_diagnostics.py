@@ -356,7 +356,7 @@ def test_weakness_summary_syllable_severity_and_skips_not_reached() -> None:
     lp = np.full((50, 46), -5.0, dtype=np.float32)
     lp[:, 45] = -1.0
     # Make θ weak and s strong in frames 2..8
-    lp[2:8, 42] = -4.0
+    lp[2:8, 42] = -3.9
     lp[2:8, 21] = -0.1
 
     sent = SentenceAlignment(
@@ -367,7 +367,7 @@ def test_weakness_summary_syllable_severity_and_skips_not_reached() -> None:
                 start_time=0.04,
                 end_time=0.40,
                 phonemes=[
-                    PhonemeAlignment("θ", 0.04, 0.16, -4.0, True, "s", False, False),
+                    PhonemeAlignment("θ", 0.04, 0.16, -3.9, False, "s", False, False),
                     PhonemeAlignment("ɜ", 0.16, 0.24, -0.2, False, "ɜ", True, True),
                     PhonemeAlignment("d", 0.24, 0.30, -0.2, False, "d", False, False),
                     PhonemeAlignment("eɪ", 0.30, 0.40, -0.2, False, "eɪ", True, True),
@@ -398,15 +398,126 @@ def test_weakness_summary_syllable_severity_and_skips_not_reached() -> None:
         id_to_ipa={v: k for k, v in ipa_to_id.items()},
     )
 
-    out, _enriched = evaluate_pronunciation_diagnostics(alignment_res)
+    out, enriched = evaluate_pronunciation_diagnostics(alignment_res)
     assert out["status"] == "available"
     assert len(out["weakness_summary"]) >= 1
     first = out["weakness_summary"][0]
     assert first["drill_passage_id"] == "dental_fricatives"
     assert first["sample_word"]["word"] == "Thursday"
-    # Syllable severity should be updated from clear -> red/yellow
-    assert sent.words[0].syllables[0].severity in {"red", "yellow"}
+    # Mild diagnostic margin (-3.8 between -4.5 and -1.2) should classify yellow,
+    # leaving unaffected phonemes clear inside the same syllable.
+    assert enriched[0]["severity"] == "yellow"
+    assert sent.words[0].phonemes[0].severity == "yellow"
+    assert sent.words[0].phonemes[1].severity == "clear"
+    assert sent.words[0].syllables[0].severity == "yellow"
+    assert sent.words[0].syllables[0].phoneme_severities == ["yellow", "clear"]
     assert sent.words[0].syllables[1].severity == "clear"
     # Unread word should not appear in flagged words
     flagged_words = [fw["word"] for cat in out["categories"] for fw in cat["flagged_words"]]
     assert "unread" not in flagged_words
+
+
+def test_diagnostics_merge_multiple_errors_per_syllable_and_serialize_in_api(
+    dummy_wav_factory: Callable[..., Path],
+) -> None:
+    from src.models.alignment import SyllableAlignment
+
+    ipa_to_id = {
+        "d": 4,
+        "ɛ": 36,
+        "s": 22,
+        "k": 12,
+        "sil": 0,
+    }
+    lp = np.full((50, 46), -6.0, dtype=np.float32)
+    lp[:, 45] = -0.5
+    # Word "desks" in frames [2..20]: mild vowel substitution (-2.5), dropped final /k/ (-5.5 < -4.5)
+    lp[2:6, ipa_to_id["d"]] = -0.1
+    lp[6:10, ipa_to_id["ɛ"]] = -2.6
+    lp[6:10, 29] = -0.1  # 'æ'
+    ipa_to_id["æ"] = 29
+    lp[10:15, ipa_to_id["s"]] = -0.1
+    lp[15:20, 45] = -0.1  # blank-dominated final /k/
+    lp[15:20, ipa_to_id["k"]] = -5.6
+
+    sent = SentenceAlignment(
+        text="desk",
+        words=[
+            WordAlignment(
+                word="desk",
+                start_time=0.04,
+                end_time=0.40,
+                phonemes=[
+                    PhonemeAlignment("d", 0.04, 0.12, -0.1, False, "d", False, True),
+                    PhonemeAlignment("ɛ", 0.12, 0.20, -2.5, False, "æ", True, True, "yellow"),
+                    PhonemeAlignment("s", 0.20, 0.30, -0.1, False, "s", False, False),
+                    PhonemeAlignment("k", 0.30, 0.40, -0.2, False, "k", False, False),
+                ],
+                not_reached=False,
+                syllables=[
+                    SyllableAlignment(
+                        0,
+                        ["d", "ɛ", "s", "k"],
+                        ["d", "æ", "s", "k"],
+                        0.04,
+                        0.40,
+                        -2.5,
+                        "clear",
+                        ["clear", "yellow", "clear", "clear"],
+                    )
+                ],
+            )
+        ],
+        total_duration=1.0,
+        overall_score=-0.7,
+    )
+    ar = AlignmentResult(
+        errors=[],
+        alignment=sent,
+        log_probs=lp,
+        ipa_to_id=ipa_to_id,
+        id_to_ipa={v: k for k, v in ipa_to_id.items()},
+    )
+    diag, errs = evaluate_pronunciation_diagnostics(ar)
+    assert diag["flagged_count"] == 2
+    assert [e["severity"] for e in errs] == ["yellow", "red"]
+    # Both errors in the single syllable must merge without breaking after the first one.
+    assert sent.words[0].syllables[0].severity == "red"
+    assert sent.words[0].syllables[0].phoneme_severities == ["clear", "yellow", "clear", "red"]
+    assert sent.words[0].phonemes[3].predicted_phoneme == "<deleted>"
+
+    # Verify /api/analyze serializes AFTER evaluate_pronunciation_diagnostics merges severities.
+    sent.words[0].syllables[0].severity = "clear"
+    sent.words[0].syllables[0].phoneme_severities = ["clear", "yellow", "clear", "clear"]
+    sent.words[0].phonemes[3].severity = "clear"
+    sent.words[0].phonemes[3].predicted_phoneme = "k"
+
+    client = TestClient(app)
+    wav_path = dummy_wav_factory(duration=1.0, frequency=220.0)
+    fake_ssl_predictor = MagicMock()
+    fake_ssl_predictor.device = "cpu"
+    fake_ssl_predictor.predict_with_metadata.return_value = {
+        "tvs": torch.full((50, 9), 0.5),
+        "tvs_raw": torch.full((50, 9), 0.5),
+        "labiodental_retraction": torch.zeros(50),
+        "metadata": {"model_version": "r5", "device": "cpu"},
+    }
+    fake_aligner = MagicMock()
+    fake_aligner.align_with_posteriors.return_value = ar
+
+    with (
+        patch("app.api.analyze.get_ssl_predictor", return_value=fake_ssl_predictor),
+        patch("app.api.analyze.get_forced_aligner", return_value=fake_aligner),
+    ):
+        with wav_path.open("rb") as f:
+            resp = client.post(
+                "/api/analyze",
+                files={"audio": ("test.wav", f, "audio/wav")},
+                data={"target_text": "desk"},
+            )
+    assert resp.status_code == 200
+    payload = resp.json()
+    syl_payload = payload["alignment"]["words"][0]["syllables"][0]
+    assert syl_payload["severity"] == "red"
+    assert syl_payload["phoneme_severities"] == ["clear", "yellow", "clear", "red"]
+    assert payload["alignment"]["words"][0]["phonemes"][3]["severity"] == "red"

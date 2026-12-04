@@ -516,7 +516,6 @@ async def _run_analysis_pipeline(
         raise ValueError(unmatched_error)
 
     if alignment_result is not None:
-        alignment_payload = _serialize_alignment(alignment_result.alignment)
         diagnostics_payload, enriched_errors = await run_blocking(
             lambda: evaluate_pronunciation_diagnostics(
                 alignment_result,
@@ -528,6 +527,7 @@ async def _run_analysis_pipeline(
                 r5_badges=ssl_extras.get("r5_badges"),
             )
         )
+        alignment_payload = _serialize_alignment(alignment_result.alignment)
     elif align_reason:
         diagnostics_payload["reason"] = align_reason
 
@@ -867,6 +867,7 @@ def _serialize_alignment(sentence_alignment: Any) -> dict[str, Any]:
                         "end_time": s.end_time,
                         "score": s.score,
                         "severity": s.severity,
+                        "phoneme_severities": list(getattr(s, "phoneme_severities", []) or []),
                     }
                     for s in getattr(w, "syllables", [])
                 ],
@@ -879,6 +880,7 @@ def _serialize_alignment(sentence_alignment: Any) -> dict[str, Any]:
                         "is_error": p.is_error,
                         "predicted_phoneme": p.predicted_phoneme,
                         "is_vowel": p.is_vowel,
+                        "severity": getattr(p, "severity", "clear"),
                     }
                     for p in w.phonemes
                 ],

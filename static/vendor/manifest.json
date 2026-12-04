@@ -3,7 +3,7 @@
     "tailwindcss": "3.4.19"
   },
   "sha256": {
-    "css/tailwind.min.css": "4641d0231aadc18c958d0204f75a6855dc1447fc2f4a62a3faa5e77e4c597a69",
+    "css/tailwind.min.css": "f25eb87310edf7672817af2af90320e0f536b7920db94d41b7c4cf34f5c29b5b",
     "vendor/Tailwind-LICENSE.txt": "60e0b68c0f35c078eef3a5d29419d0b03ff84ec1df9c3f9d6e39a519a5ae7985"
   }
 }

@@ -10,7 +10,13 @@ from typing import Any
 import numpy as np
 import parselmouth
 
-from src.models.alignment import AlignmentResult, PhonemeAlignment, WordAlignment
+from src.models.alignment import (
+    DEFAULT_GOP_ERROR_THRESHOLD,
+    AlignmentResult,
+    PhonemeAlignment,
+    WordAlignment,
+    merge_severity,
+)
 from src.models.r5_badges import R5Stage5Badges
 
 logger = logging.getLogger(__name__)
@@ -250,6 +256,7 @@ def evaluate_pronunciation_diagnostics(
     r5_badges: R5Stage5Badges | None = None,
     margin_threshold: float = -1.2,
     coda_blank_margin: float = 1.4,
+    red_threshold: float = DEFAULT_GOP_ERROR_THRESHOLD,
 ) -> tuple[dict[str, Any], list[dict[str, Any]]]:
     """Evaluate 6 learner-weakness categories and produce enriched UI error entries."""
     log_probs = alignment_result.log_probs
@@ -290,6 +297,7 @@ def evaluate_pronunciation_diagnostics(
             if predicted == "<deleted>"
             else f"Listen again to '{word_obj.word}' — your /{pa.phoneme}/ sounded closer to /{predicted}/. {spec.description}"
         )
+        severity = "red" if margin < red_threshold else "yellow"
         err_index = len(enriched_errors)
         item: dict[str, Any] = {
             "error_index": err_index,
@@ -302,6 +310,7 @@ def evaluate_pronunciation_diagnostics(
             "start_time": pa.start_time,
             "end_time": pa.end_time,
             "score": round(margin, 3),
+            "severity": severity,
             "evidence_summary": evidence_summary,
             "student_feedback": feedback_text,
             "comparison_prompt": _comparison_prompt_for(spec.id, word_obj.word, pa.phoneme),
@@ -319,6 +328,7 @@ def evaluate_pronunciation_diagnostics(
                 "start_time": pa.start_time,
                 "end_time": pa.end_time,
                 "error_index": err_index,
+                "severity": severity,
                 "evidence_summary": evidence_summary,
                 "student_feedback": item["student_feedback"],
                 "comparison_prompt": item["comparison_prompt"],
@@ -507,21 +517,70 @@ def evaluate_pronunciation_diagnostics(
     }
 
     for word_obj in words:
-        if getattr(word_obj, "not_reached", False) or not getattr(word_obj, "syllables", None):
+        if getattr(word_obj, "not_reached", False):
             continue
-        for syl in word_obj.syllables:
+        for err in enriched_errors:
+            if err["word_context"] != word_obj.word:
+                continue
+            err_sev = str(
+                err.get("severity") or ("red" if float(err["score"]) < red_threshold else "yellow")
+            )
+            err_start = float(err["start_time"])
+            err_end = float(err["end_time"])
+            for pa in word_obj.phonemes:
+                if (
+                    pa.phoneme == err["target_phoneme"]
+                    and abs(err_start - pa.start_time) <= 0.015
+                    and abs(err_end - pa.end_time) <= 0.015
+                ):
+                    pa.severity = merge_severity(getattr(pa, "severity", "clear"), err_sev)
+                    if err["predicted_phoneme"] == "<deleted>" and (
+                        pa.predicted_phoneme is None or pa.predicted_phoneme == pa.phoneme
+                    ):
+                        pa.predicted_phoneme = "<deleted>"
+
+        syllables = getattr(word_obj, "syllables", None)
+        if not syllables:
+            continue
+        for syl in syllables:
+            n_target = len(syl.phonemes_target)
+            if not getattr(syl, "phoneme_severities", None) or len(syl.phoneme_severities) != n_target:
+                syl.phoneme_severities = ["clear"] * n_target
+
+            syl_phs = [
+                pa
+                for pa in word_obj.phonemes
+                if pa.start_time >= syl.start_time - 0.01 and pa.end_time <= syl.end_time + 0.01
+            ]
+            if len(syl_phs) == n_target:
+                for idx, pa in enumerate(syl_phs):
+                    syl.phoneme_severities[idx] = merge_severity(
+                        syl.phoneme_severities[idx], getattr(pa, "severity", "clear")
+                    )
+                    if pa.predicted_phoneme == "<deleted>" and idx < len(syl.phonemes_predicted):
+                        syl.phonemes_predicted[idx] = "<deleted>"
+
             for err in enriched_errors:
                 if (
                     err["word_context"] == word_obj.word
-                    and err["start_time"] >= syl.start_time - 0.01
-                    and err["end_time"] <= syl.end_time + 0.01
+                    and float(err["start_time"]) >= syl.start_time - 0.01
+                    and float(err["end_time"]) <= syl.end_time + 0.01
                 ):
-                    score_val = float(err["score"])
-                    if score_val < -2.0 or syl.severity == "red":
-                        syl.severity = "red"
-                    elif score_val < margin_threshold and syl.severity == "clear":
-                        syl.severity = "yellow"
-                    break
+                    err_sev = str(
+                        err.get("severity")
+                        or ("red" if float(err["score"]) < red_threshold else "yellow")
+                    )
+                    syl.severity = merge_severity(syl.severity, err_sev)
+                    if len(syl_phs) != n_target:
+                        for idx, target_p in enumerate(syl.phonemes_target):
+                            if target_p == err["target_phoneme"]:
+                                syl.phoneme_severities[idx] = merge_severity(
+                                    syl.phoneme_severities[idx], err_sev
+                                )
+                                break
+
+            for ph_sev in syl.phoneme_severities:
+                syl.severity = merge_severity(syl.severity, ph_sev)
 
     categories_payload: list[dict[str, Any]] = []
     weakness_summary: list[dict[str, Any]] = []

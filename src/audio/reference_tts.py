@@ -12,6 +12,7 @@ Required env vars:
 
 import io
 import os
+import re
 import subprocess
 import tempfile
 from abc import ABC, abstractmethod
@@ -25,6 +26,65 @@ import soundfile as sf
 from src.audio.processor import resample_audio, to_mono_float32
 from src.services.commands import run_command
 from src.services.desktop_assets import asset_override
+
+DEFAULT_OMNIVOICE_INSTRUCT = "female, young adult, moderate pitch, american accent"
+DEFAULT_OMNIVOICE_SEED = 42
+DEFAULT_OMNIVOICE_TARGET_WPM = 130.0
+_OMNIVOICE_TRIM_COMPENSATION = 0.85  # OmniVoice post-proc trims ~15% silence
+_INTER_CHUNK_PAUSE_SECONDS = 0.22
+
+
+def split_tts_chunks(text: str, max_words: int = 26) -> list[str]:
+    """Split text into sentence-sized chunks so each gets an accurate --duration budget."""
+    normalized = " ".join(text.strip().split())
+    if not normalized:
+        return []
+
+    raw_sentences = [
+        part.strip()
+        for part in re.split(r'(?<=[.!?])\s+|(?<=[.!?]["”\'])\s+', normalized)
+        if part.strip()
+    ]
+    if len(raw_sentences) <= 1:
+        raw_sentences = [normalized]
+
+    merged: list[str] = []
+    for part in raw_sentences:
+        if merged and (len(part.split()) < 4 or len(merged[-1].split()) < 4):
+            merged[-1] = f"{merged[-1]} {part}"
+        else:
+            merged.append(part)
+
+    chunks: list[str] = []
+    for chunk in merged:
+        if len(chunk.split()) <= max_words:
+            chunks.append(chunk)
+            continue
+        clauses = [c.strip() for c in re.split(r"(?<=[,;:])\s+", chunk) if c.strip()]
+        buf = ""
+        for clause in clauses:
+            candidate = f"{buf} {clause}".strip() if buf else clause
+            if buf and len(candidate.split()) > max_words:
+                chunks.append(buf)
+                buf = clause
+            else:
+                buf = candidate
+        if buf:
+            chunks.append(buf)
+    return [c for c in chunks if c]
+
+
+def estimate_target_duration(text: str, target_wpm: float = DEFAULT_OMNIVOICE_TARGET_WPM) -> float:
+    """Estimate OmniVoice --duration (seconds) needed to land near target_wpm after trimming."""
+    words = text.split()
+    non_space_chars = len(re.sub(r"\s+", "", text))
+    effective_words = max(float(len(words)), non_space_chars / 5.0)
+    pause_bonus = 0.16 * len(re.findall(r"[,;:]", text)) + 0.24 * max(
+        0, len(re.findall(r"[.!?]", text)) - 1
+    )
+    request_wpm = max(40.0, float(target_wpm) * _OMNIVOICE_TRIM_COMPENSATION)
+    seconds = effective_words / (request_wpm / 60.0) + pause_bonus
+    return round(max(0.9, min(18.0, seconds)), 2)
 
 
 @dataclass
@@ -93,6 +153,9 @@ class OmniVoiceTTSProvider(TTSProvider):
         model_path: Optional[str] = None,
         codec_path: Optional[str] = None,
         language: Optional[str] = None,
+        instruct: Optional[str] = None,
+        seed: Optional[int] = None,
+        target_wpm: Optional[float] = None,
     ) -> None:
         self.tts_path = _require_file(
             tts_path or asset_override("OMNIVOICE_TTS_PATH", "omnivoice/omnivoice-tts"),
@@ -114,12 +177,28 @@ class OmniVoiceTTSProvider(TTSProvider):
             "omnivoice codec",
         )
         self.language = language or os.environ.get("OMNIVOICE_LANGUAGE", "English")
+        self.instruct = (
+            instruct
+            if instruct is not None
+            else os.environ.get("OMNIVOICE_INSTRUCT", DEFAULT_OMNIVOICE_INSTRUCT)
+        )
+        self.seed = (
+            seed if seed is not None else int(os.environ.get("OMNIVOICE_SEED", str(DEFAULT_OMNIVOICE_SEED)))
+        )
+        self.target_wpm = (
+            target_wpm
+            if target_wpm is not None
+            else float(os.environ.get("OMNIVOICE_TARGET_WPM", str(DEFAULT_OMNIVOICE_TARGET_WPM)))
+        )
 
     def cache_identity(self) -> dict[str, Any]:
         identity = super().cache_identity()
         identity.update(
             {
                 "language": self.language,
+                "instruct": self.instruct,
+                "seed": self.seed,
+                "target_wpm": self.target_wpm,
                 "binary": file_identity(self.tts_path),
                 "model": file_identity(self.model_path),
                 "codec": file_identity(self.codec_path),
@@ -127,51 +206,113 @@ class OmniVoiceTTSProvider(TTSProvider):
         )
         return identity
 
-    def synthesize(self, text: str, output_sample_rate: int = 8000) -> ReferenceAudio:
-        if not text.strip():
-            raise ValueError("Text cannot be empty")
+    def _build_command(
+        self,
+        chunk_text: str,
+        out_wav: str,
+        *,
+        ref_wav: str | None = None,
+        ref_text_path: str | None = None,
+    ) -> list[str]:
+        cmd = [
+            self.tts_path,
+            "--model",
+            self.model_path,
+            "--codec",
+            self.codec_path,
+            "--lang",
+            self.language,
+        ]
+        if ref_wav and ref_text_path:
+            cmd.extend(["--ref-wav", ref_wav, "--ref-text", ref_text_path])
+        elif self.instruct.strip():
+            cmd.extend(["--instruct", self.instruct.strip()])
+        if self.seed >= 0:
+            cmd.extend(["--seed", str(self.seed)])
+        if self.target_wpm > 0:
+            cmd.extend(["--duration", f"{estimate_target_duration(chunk_text, self.target_wpm):.2f}"])
+        cmd.extend(["-o", out_wav])
+        return cmd
 
-        with tempfile.NamedTemporaryFile(suffix=".wav", delete=False) as wav:
-            wav_path = wav.name
-
+    def _synthesize_chunk(
+        self,
+        chunk_text: str,
+        out_wav: str,
+        *,
+        ref_wav: str | None = None,
+        ref_text_path: str | None = None,
+    ) -> None:
         try:
             result = run_command(
-                [
-                    self.tts_path,
-                    "--model",
-                    self.model_path,
-                    "--codec",
-                    self.codec_path,
-                    "--lang",
-                    self.language,
-                    "-o",
-                    wav_path,
-                ],
-                input=text,
+                self._build_command(chunk_text, out_wav, ref_wav=ref_wav, ref_text_path=ref_text_path),
+                input=chunk_text,
                 timeout=120,
-            )
-            if result.returncode != 0:
-                raise RuntimeError(
-                    f"omnivoice-tts failed (exit {result.returncode}): {result.stderr}"
-                )
-
-            audio_data, orig_rate = sf.read(wav_path, dtype="float32")
-            audio_data = resample_audio(to_mono_float32(audio_data), orig_rate, output_sample_rate)
-            duration = len(audio_data) / output_sample_rate
-            if len(audio_data) == 0 or duration < 0.05:
-                raise ValueError("Reference audio was too short; enter a longer word or phrase.")
-            compressed = _compress_ogg(audio_data, output_sample_rate)
-
-            return ReferenceAudio(
-                audio_bytes=compressed,
-                sample_rate=output_sample_rate,
-                duration_seconds=duration,
-                format="ogg",
             )
         except subprocess.TimeoutExpired:
             raise RuntimeError("omnivoice-tts timed out after 120s")
-        finally:
-            Path(wav_path).unlink(missing_ok=True)
+        if result.returncode != 0:
+            raise RuntimeError(f"omnivoice-tts failed (exit {result.returncode}): {result.stderr}")
+
+    def synthesize(self, text: str, output_sample_rate: int = 8000) -> ReferenceAudio:
+        chunks = split_tts_chunks(text)
+        if not chunks:
+            raise ValueError("Text cannot be empty")
+
+        if len(chunks) == 1:
+            with tempfile.NamedTemporaryFile(suffix=".wav", delete=False) as wav:
+                wav_path = wav.name
+            try:
+                self._synthesize_chunk(chunks[0], wav_path)
+                audio_data, orig_rate = sf.read(wav_path, dtype="float32")
+                audio_data = resample_audio(
+                    to_mono_float32(audio_data), orig_rate, output_sample_rate
+                )
+            finally:
+                Path(wav_path).unlink(missing_ok=True)
+        else:
+            with tempfile.TemporaryDirectory(prefix="omnivoice-chunks-") as tmp_dir:
+                tmp_root = Path(tmp_dir)
+                ref_wav_path = str(tmp_root / "chunk_0.wav")
+                ref_txt_path = str(tmp_root / "chunk_0.txt")
+                Path(ref_txt_path).write_text(chunks[0], encoding="utf-8")
+
+                segments: list[np.ndarray] = []
+                base_rate: int | None = None
+                for idx, chunk_text in enumerate(chunks):
+                    out_path = ref_wav_path if idx == 0 else str(tmp_root / f"chunk_{idx}.wav")
+                    self._synthesize_chunk(
+                        chunk_text,
+                        out_path,
+                        ref_wav=ref_wav_path if idx > 0 else None,
+                        ref_text_path=ref_txt_path if idx > 0 else None,
+                    )
+                    chunk_audio, chunk_rate = sf.read(out_path, dtype="float32")
+                    mono_chunk = to_mono_float32(chunk_audio)
+                    if base_rate is None:
+                        base_rate = chunk_rate
+                    elif chunk_rate != base_rate:
+                        mono_chunk = resample_audio(mono_chunk, chunk_rate, base_rate)
+                    if idx > 0 and _INTER_CHUNK_PAUSE_SECONDS > 0:
+                        segments.append(
+                            np.zeros(int(_INTER_CHUNK_PAUSE_SECONDS * base_rate), dtype=np.float32)
+                        )
+                    segments.append(mono_chunk)
+
+                assert base_rate is not None
+                merged = np.concatenate(segments) if segments else np.zeros(0, dtype=np.float32)
+                audio_data = resample_audio(merged, base_rate, output_sample_rate)
+
+        duration = len(audio_data) / output_sample_rate
+        if len(audio_data) == 0 or duration < 0.05:
+            raise ValueError("Reference audio was too short; enter a longer word or phrase.")
+        compressed = _compress_ogg(audio_data, output_sample_rate)
+
+        return ReferenceAudio(
+            audio_bytes=compressed,
+            sample_rate=output_sample_rate,
+            duration_seconds=duration,
+            format="ogg",
+        )
 
 
 class TTSProviderFactory:

@@ -214,8 +214,8 @@ export class AnalysisReferencePlayer {
         });
     }
 
-    async playContext(start, end, label, error = null) {
-        try { await this.prepare(selectContext(this.options.alignment, start, end, label, error?.target_phoneme), error); }
+    async playContext(start, end, label, error = null, options = {}) {
+        try { await this.prepare(selectContext(this.options.alignment, start, end, label, error?.target_phoneme), error, options); }
         catch (failure) { this.fail(failure.message); }
     }
 
@@ -224,8 +224,10 @@ export class AnalysisReferencePlayer {
         catch (failure) { this.fail(failure.message); }
     }
 
-    async prepare(context, error = null) {
+    async prepare(context, error = null, options = {}) {
         const generation = ++this.generation;
+        const seekToMoment = Boolean(options?.seekToMoment);
+        const resolvedContext = { ...context, isErrorMoment: error?.is_error_moment !== false };
         this._cancelPendingReady?.();
         this.audio.pause();
         this.stopAnimation();
@@ -243,7 +245,7 @@ export class AnalysisReferencePlayer {
             if (this.disposed || generation !== this.generation) return;
             const [data, student] = await Promise.all([this.loadReference(), this.loadStudent()]);
             if (this.disposed || generation !== this.generation) return;
-            const anchors = referenceTimeMap(this.options.alignment, data.alignment, context);
+            const anchors = referenceTimeMap(this.options.alignment, data.alignment, resolvedContext);
             const clip = this.prepareClip(student, data.audioBuffer, anchors);
             this.referenceData = data;
             if (data.parity_stream_id && this.displayStreamId !== data.parity_stream_id) {
@@ -252,21 +254,31 @@ export class AnalysisReferencePlayer {
                 this.displayStreamId = data.parity_stream_id;
             }
             this.activeClip = clip;
-            await this.useVoice(0, generation);
+            let initialOffset = 0;
+            if (seekToMoment && Number.isFinite(resolvedContext.errorStart) && Number.isFinite(resolvedContext.errorEnd)) {
+                const moment = (resolvedContext.errorStart + resolvedContext.errorEnd) / 2;
+                initialOffset = Math.max(0, Math.min(resolvedContext.end - resolvedContext.start, moment - resolvedContext.start));
+            }
+            await this.useVoice(initialOffset, generation);
             if (this.disposed || generation !== this.generation) return;
-            this.context = context;
+            this.context = resolvedContext;
             this.anchors = anchors;
             this.pending = false;
             this.audio.playbackRate = Number(this.speed.value) || .5;
             this.section.querySelector('[data-review-voice="reference"]').disabled = false;
-            this.section.querySelector('[data-review-context]').textContent = context.text;
+            this.section.querySelector('[data-review-context]').textContent = resolvedContext.text;
             this.section.querySelector('[data-review-cue]').textContent = error?.student_feedback || 'Compare the two mouth movements. Choose a voice or Animation only.';
-            this.section.querySelector('[data-review-target]').textContent = error?.target_phoneme ? `Target /${error.target_phoneme}/` : context.label;
+            this.section.querySelector('[data-review-target]').textContent = error?.target_phoneme ? `Target /${error.target_phoneme}/` : resolvedContext.label;
             this.section.querySelector('[data-review-heard]').textContent = error?.predicted_phoneme && !error.predicted_phoneme.startsWith('<')
                 ? `Heard closer to /${error.predicted_phoneme}/` : 'Your recording';
             this.sync(true);
-            this.status('Ready · one synchronized playback');
-            await this.audio.play();
+            if (seekToMoment) {
+                this.section.querySelector('[data-review-play]').textContent = 'Play synced';
+                this.status('Paused on this sound · click Play or either mouth to listen');
+            } else {
+                this.status('Ready · one synchronized playback');
+                await this.audio.play();
+            }
         } catch (failure) {
             if (this.disposed || generation !== this.generation || failure.name === 'AbortError') return;
             this.pending = false;
@@ -307,9 +319,13 @@ export class AnalysisReferencePlayer {
             }
         }
         this.options.onFrame?.(time);
-        const inError = Number.isFinite(this.context.errorStart) && time >= this.context.errorStart && time <= this.context.errorEnd;
+        const inMoment = Number.isFinite(this.context.errorStart) && time >= this.context.errorStart && time <= this.context.errorEnd;
+        const inError = inMoment && this.context.isErrorMoment !== false;
         this.section.classList.toggle('review-error-moment', inError);
-        this.section.querySelector('[data-review-moment]').textContent = inError ? 'Sound to check — now' : 'Two mouths · one synchronized timeline';
+        let momentText = 'Two mouths · one synchronized timeline';
+        if (inError) momentText = 'Sound to check — now';
+        else if (inMoment && this.context.phone) momentText = `Showing /${this.context.phone}/`;
+        this.section.querySelector('[data-review-moment]').textContent = momentText;
         this.options.onTime?.(time, this.context);
         if (time >= this.context.end && !this.audio.paused) this.audio.pause();
     }

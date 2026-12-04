@@ -321,6 +321,7 @@ export function showAnalysisTrajectory(container, trajectory, blob, options = {}
     } : null;
 
     dispose.seekTo = (startTime, endTime = null, label = '') => {
+        void endTime; // Preserve (startTime, endTime, label) call signature without showing timestamps.
         lastRenderedIndex = -1;
         referenceReview?.reset();
         const safeStart = Math.max(0, Number(startTime) || 0);
@@ -336,10 +337,7 @@ export function showAnalysisTrajectory(container, trajectory, blob, options = {}
         }
         if (focusBadge) {
             if (label) {
-                const spanText = Number.isFinite(Number(endTime))
-                    ? `${safeStart.toFixed(2)}s–${Number(endTime).toFixed(2)}s`
-                    : `${safeStart.toFixed(2)}s`;
-                focusBadge.textContent = `Viewing "${label}" · ${spanText}`;
+                focusBadge.textContent = `Viewing "${label}"`;
                 focusBadge.classList.remove('hidden');
             } else {
                 focusBadge.classList.add('hidden');

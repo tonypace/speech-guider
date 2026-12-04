@@ -269,6 +269,37 @@ describe('Analysis reference ownership', () => {
         expect(player.activeClip).toBeNull();
         expect(player.section.querySelector('[data-review-voice="reference"]').disabled).toBe(true);
     });
+
+    it('skips paused to the phoneme midpoint when seekToMoment is requested', async () => {
+        const current = setup();
+        vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ ok: true, json: async () => reference() }));
+
+        await current.playContext(
+            1.1,
+            1.3,
+            'work',
+            { target_phoneme: 'k', predicted_phoneme: '<deleted>' },
+            { seekToMoment: true },
+        );
+        expect(current.audio.play).not.toHaveBeenCalled();
+        expect(current.currentTime()).toBeCloseTo(1.2);
+        expect(current.section.classList.contains('review-error-moment')).toBe(true);
+        expect(current.section.querySelector('[data-review-target]').textContent).toBe('Target /k/');
+        expect(current.section.querySelector('[data-review-play]').textContent).toBe('Play synced');
+        expect(current.section.querySelector('[data-review-moment]').textContent).toBe('Sound to check — now');
+
+        await current.playContext(
+            1.1,
+            1.3,
+            'work',
+            { target_phoneme: 'k', is_error_moment: false },
+            { seekToMoment: true },
+        );
+        expect(current.audio.play).not.toHaveBeenCalled();
+        expect(current.currentTime()).toBeCloseTo(1.2);
+        expect(current.section.classList.contains('review-error-moment')).toBe(false);
+        expect(current.section.querySelector('[data-review-moment]').textContent).toBe('Showing /k/');
+    });
 });
 
 describe('pitch-preserving reference warp', () => {
