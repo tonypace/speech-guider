@@ -462,7 +462,7 @@ describe('Prosody Lab pending audio ownership', () => {
         const lab = new ProsodyLabRecorder();
         lab.audioMode = 'real_tts';
         lab.performer = 'recorded_take';
-        lab.referenceTtsCache.prepared = { audioBase64: 'AAA', mimeType: 'audio/wav', durationSec: 1.0 };
+        lab.referenceTtsCache.prepared = { audioBase64: 'AAA', mimeType: 'audio/wav', durationSec: 2.6, speechEndSec: 2.3 };
         vi.spyOn(lab.audioPlayer, 'playBase64Audio').mockReturnValue(true);
 
         const mediaRec = {
@@ -485,34 +485,41 @@ describe('Prosody Lab pending audio ownership', () => {
         await lab.startFlowLoop();
         expect(rafQueue.length).toBe(1);
 
-        // Bar 1 frame (bar1DurMs = 1400ms -> 1000..2400)
-        rafQueue.shift()(1010);
+        // Bar 1 early frame (0..650ms before dot 1)
+        nowMs = 1100;
+        rafQueue.shift()(1100);
+        expect(lab.flowResponseBar).toBe(false);
+        expect(lab.flowCountdownDots).toBe(0);
         expect(lab.audioPlayer.playBase64Audio).toHaveBeenCalledOnce();
         expect(mediaRec.start).not.toHaveBeenCalled();
 
-        // Karaoke count-in dots (2400..3660) — recording must not start yet
-        nowMs = 2450;
-        rafQueue.shift()(2450);
+        // Overlapping slower count-in dots during Bar 1 (650ms each -> 1650..3600ms)
+        nowMs = 1700;
+        rafQueue.shift()(1700);
+        expect(lab.flowResponseBar).toBe(false);
         expect(lab.flowPhase).toBe('count_in');
         expect(lab.flowCountdownDots).toBe(1);
+        expect(lab.flowBeat).toBeGreaterThan(1.0);
         expect(mediaRec.start).not.toHaveBeenCalled();
 
-        nowMs = 3350;
-        rafQueue.shift()(3350);
+        nowMs = 3000;
+        rafQueue.shift()(3000);
+        expect(lab.flowResponseBar).toBe(false);
         expect(lab.flowCountdownDots).toBe(3);
+        expect(lab.flowBeat).toBeGreaterThan(3.0);
         expect(mediaRec.start).not.toHaveBeenCalled();
 
-        // Bar 2 auto-recording starts at 3660ms
-        nowMs = 3750;
-        rafQueue.shift()(3750);
+        // Bar 2 downbeat right after Dot 3 (1000 + 2600 = 3600ms) — zero gap
+        nowMs = 3650;
+        rafQueue.shift()(3650);
         expect(lab.flowResponseBar).toBe(true);
         expect(lab.flowCountdownDots).toBe(0);
         expect(lab.flowAutoRecording).toBe(true);
         expect(mediaRec.start).toHaveBeenCalledOnce();
 
-        // End of Bar 2 (at 1000 + 1400 + 1260 + 2200 = 5860ms)
-        nowMs = 5900;
-        rafQueue.shift()(5900);
+        // End of Bar 2 (at 3600 + 2950 = 6550ms)
+        nowMs = 6600;
+        rafQueue.shift()(6600);
         expect(mediaRec.stop).toHaveBeenCalledOnce();
         expect(lab.flowPlaying).toBe(false);
         expect(lab.pendingAnalysisSource).toBe('auto');
@@ -736,7 +743,7 @@ describe('Prosody Lab Live Flow UX & phrase scoping', () => {
     it('shows unmistakable recording and analyzing feedback during Live Flow 2-bar capture', async () => {
         mountFullLiveDom();
         const lab = new ProsodyLabRecorder();
-        lab.referenceTtsCache.prepared = { audioBase64: 'AAA', mimeType: 'audio/wav', durationSec: 1.0 };
+        lab.referenceTtsCache.prepared = { audioBase64: 'AAA', mimeType: 'audio/wav', durationSec: 2.6, speechEndSec: 2.3 };
         vi.spyOn(lab.audioPlayer, 'playBase64Audio').mockReturnValue(true);
 
         const mediaRec = {
@@ -757,27 +764,29 @@ describe('Prosody Lab Live Flow UX & phrase scoping', () => {
         vi.spyOn(performance, 'now').mockImplementation(() => nowMs);
 
         await lab.startFlowLoop();
-        rafQueue.shift()(1010); // Bar 1
+        nowMs = 1100;
+        rafQueue.shift()(1100); // Bar 1
         expect(lab.flowBannerEl.textContent).toContain('Bar 1 — Listen to model');
 
-        nowMs = 2450;
-        rafQueue.shift()(2450); // Count-in dot 1
+        nowMs = 1700;
+        rafQueue.shift()(1700); // Count-in dot 1 during Bar 1
+        expect(lab.flowResponseBar).toBe(false);
         expect(lab.flowPhase).toBe('count_in');
         expect(lab.flowCountdownDots).toBe(1);
-        expect(lab.flowBannerEl.textContent).toContain('Get ready to say "We"');
+        expect(lab.flowBannerEl.textContent).toContain('say "We"');
         expect(lab.flowStageEl.innerHTML).toContain('data-flow-countdown="true"');
         expect(mediaRec.start).not.toHaveBeenCalled();
 
-        nowMs = 3750;
-        rafQueue.shift()(3750); // Bar 2 auto-record starts
+        nowMs = 3650;
+        rafQueue.shift()(3650); // Bar 2 auto-record starts right after Dot 3
         expect(lab.flowCountdownDots).toBe(0);
         expect(lab.flowAutoRecording).toBe(true);
         expect(lab.flowBannerEl.textContent).toContain('Recording Bar 2 now');
         expect(lab.recordBtn.classList.contains('recording')).toBe(true);
         expect(lab.recordBtn.querySelector('.btn-text').textContent).toBe('Auto-Recording…');
 
-        nowMs = 5900;
-        rafQueue.shift()(5900); // Bar 2 finishes -> enters analyzing state
+        nowMs = 6600;
+        rafQueue.shift()(6600); // Bar 2 finishes -> enters analyzing state
         expect(mediaRec.stop).toHaveBeenCalledOnce();
         expect(lab.flowAnalyzing).toBe(true);
         expect(lab.flowBannerEl.textContent).toContain('Recording captured — analyzing');

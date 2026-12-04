@@ -1405,17 +1405,26 @@ class ProsodyLabRecorder {
 
         const phrase = getPhraseById(this.phraseId);
         const bpm = phrase.bpm || 88;
-        const ttsSec = tts?.speechEndSec || tts?.durationSec;
-        const bar1DurMs = this.audioMode === 'real_tts' && ttsSec
-            ? Math.round(Math.max(1400, Math.min(8000, ttsSec * 1000)))
+        const ttsSpeechSec = tts?.speechEndSec || tts?.durationSec;
+        const bar1SpeechMs = this.audioMode === 'real_tts' && ttsSpeechSec
+            ? Math.round(Math.max(1400, Math.min(8000, ttsSpeechSec * 1000)))
             : Math.round((60 / bpm) * 4.0 * 1000);
-        const beatDurMs = bar1DurMs / 4.0;
-        const countInStepMs = Math.round(Math.max(420, Math.min(620, beatDurMs * 0.8)));
-        const countInDurMs = countInStepMs * 3;
-        const bar2DurMs = Math.max(bar1DurMs + 450, 2200);
+        const ttsFullMs = this.audioMode === 'real_tts' && tts?.durationSec
+            ? Math.round(tts.durationSec * 1000)
+            : bar1SpeechMs;
+        const bar1TotalMs = this.audioMode === 'real_tts' && tts?.speechEndSec
+            ? Math.max(bar1SpeechMs + 120, Math.min(ttsFullMs, bar1SpeechMs + 320))
+            : bar1SpeechMs;
+        const beatDurMs = bar1SpeechMs / 4.0;
+        const dotStepMs = Math.round(Math.max(580, Math.min(780, bar1TotalMs / 4.0)));
+        const countInDurMs = dotStepMs * 3;
+        const countdownStartMs = Math.max(Math.round(bar1TotalMs * 0.20), bar1TotalMs - countInDurMs);
+        const bar2StartMs = Math.max(bar1TotalMs, countdownStartMs + countInDurMs);
+        const bar2DurMs = Math.max(bar1TotalMs + 350, 2200);
         const firstText = phrase.syllables?.[0]?.text || 'phrase';
         const cachedHistory = this.loadHistory();
         const hasCapturedTake = this.performer === 'recorded_take' && Boolean(this.getStudentRecord(cachedHistory));
+        let bar1Started = false;
         this.flowStartMs = performance.now();
 
         const step = (now) => {
@@ -1424,7 +1433,7 @@ class ProsodyLabRecorder {
             const includeBeats = this.audioMode === 'synth_beats';
 
             if (this.performer === 'recorded_take') {
-                if (elapsedMs >= bar1DurMs + countInDurMs + bar2DurMs) {
+                if (elapsedMs >= bar2StartMs + bar2DurMs) {
                     if (this.flowAutoRecording && this.mediaRecorder && this.mediaRecorder.state !== 'inactive') {
                         this.stopFlowLoop({ keepRecording: true });
                         this._stopRecordingIndicators();
@@ -1449,51 +1458,47 @@ class ProsodyLabRecorder {
                 }
 
                 let stageKey;
-                if (elapsedMs < bar1DurMs) {
-                    stageKey = 'bar1';
+                if (elapsedMs < bar2StartMs) {
                     this.flowResponseBar = false;
-                    this.flowCountdownDots = 0;
-                    this.flowBeat = (elapsedMs / bar1DurMs) * 4.0;
-                } else if (elapsedMs < bar1DurMs + countInDurMs) {
-                    const dotIdx = Math.min(2, Math.floor((elapsedMs - bar1DurMs) / countInStepMs));
-                    const dots = dotIdx + 1;
-                    stageKey = `count_in_${dots}`;
-                    this.flowResponseBar = true;
                     this.flowAutoRecording = false;
+                    this.flowBeat = Math.min(3.99, (elapsedMs / bar1SpeechMs) * 4.0);
+                    const dots = elapsedMs >= countdownStartMs
+                        ? Math.min(3, Math.floor((elapsedMs - countdownStartMs) / dotStepMs) + 1)
+                        : 0;
                     this.flowCountdownDots = dots;
-                    this.flowBeat = phrase.syllables?.[0]?.beat ?? 0.16;
+                    stageKey = dots > 0 ? `bar1_cd_${dots}` : 'bar1';
                 } else {
                     stageKey = 'bar2';
                     this.flowResponseBar = true;
                     this.flowCountdownDots = 0;
-                    this.flowBeat = ((elapsedMs - bar1DurMs - countInDurMs) / bar2DurMs) * 4.0;
+                    this.flowBeat = ((elapsedMs - bar2StartMs) / bar2DurMs) * 4.0;
                 }
 
                 if (stageKey !== this.lastStageKey) {
-                    const prevStage = this.lastStageKey;
                     this.lastStageKey = stageKey;
-                    if (stageKey === 'bar1') {
-                        this.flowAutoRecording = false;
-                        this.flowPhase = 'bar1_listen';
-                        if (this.audioMode === 'real_tts' && tts?.audioBase64) {
-                            this.audioPlayer.playBase64Audio(tts.audioBase64, tts.mimeType);
-                        } else {
-                            this.audioPlayer.playSyllableSequence(phrase.syllables, bpm, includeBeats);
-                        }
-                        this.setStatus('Bar 1: Listen to model — get ready for countdown...');
-                    } else if (stageKey.startsWith('count_in_')) {
-                        if (prevStage === 'bar1') {
-                            this.audioPlayer.stop();
-                        }
-                        this.flowPhase = 'count_in';
-                        if (includeBeats) {
-                            const dotIdx = Math.max(0, this.flowCountdownDots - 1);
-                            const ctx = this.audioPlayer._ensureCtx();
-                            if (ctx) {
-                                this.audioPlayer.scheduleBeatClick(dotIdx, ctx.currentTime + 0.01);
+                    if (stageKey !== 'bar2') {
+                        if (!bar1Started) {
+                            bar1Started = true;
+                            if (this.audioMode === 'real_tts' && tts?.audioBase64) {
+                                this.audioPlayer.playBase64Audio(tts.audioBase64, tts.mimeType);
+                            } else {
+                                this.audioPlayer.playSyllableSequence(phrase.syllables, bpm, includeBeats);
                             }
                         }
-                        this.setStatus(`Get ready to say "${firstText}" (${Math.max(1, 4 - this.flowCountdownDots)})...`);
+                        if (this.flowCountdownDots === 0) {
+                            this.flowPhase = 'bar1_listen';
+                            this.setStatus('Bar 1: Listen to model...');
+                        } else {
+                            this.flowPhase = 'count_in';
+                            if (includeBeats) {
+                                const dotIdx = Math.max(0, this.flowCountdownDots - 1);
+                                const ctx = this.audioPlayer._ensureCtx();
+                                if (ctx) {
+                                    this.audioPlayer.scheduleBeatClick(dotIdx, ctx.currentTime + 0.01);
+                                }
+                            }
+                            this.setStatus(`Get ready to say "${firstText}" (${Math.max(1, 4 - this.flowCountdownDots)})...`);
+                        }
                     } else {
                         this.audioPlayer.stop();
                         if (this.mediaRecorder && this.mediaRecorder.state === 'inactive') {
@@ -1787,7 +1792,7 @@ class ProsodyLabRecorder {
                 .join(' ');
             const rem = Math.max(1, 4 - this.flowCountdownDots);
             toneClass = 'border-amber-300 bg-amber-50 text-amber-900';
-            html = `<strong>Get ready to say &quot;${escapeHtml(firstText)}&quot;</strong> — <span class="font-mono text-amber-700">${dotsDisplay}</span> (${rem})`;
+            html = `<strong>Listening — get ready to say &quot;${escapeHtml(firstText)}&quot;</strong> — <span class="font-mono text-amber-700">${dotsDisplay}</span> (${rem})`;
         } else if (this.flowAnalyzing || this.flowPhase === 'analyzing') {
             toneClass = 'border-amber-300 bg-amber-50 text-amber-900';
             html = '<strong>Recording captured — analyzing timing, stress, and melody…</strong>';
@@ -1819,7 +1824,7 @@ class ProsodyLabRecorder {
             html = `<strong>✓ Take captured (${matchedCount}/${phrase.syllables.length} syllables aligned · Stress: ${escapeHtml(stressLabel)} · nPVI ${escapeHtml(npviText)}).</strong> ${hasAudio ? 'Click <strong>Play My Take</strong> to hear yourself, or ' : ''}click <strong>Review My Take in Timing Review →</strong> for the full comparison.`;
         } else if (isLiveMic) {
             toneClass = 'border-indigo-200 bg-indigo-50 text-indigo-900';
-            html = '1. Click <strong>Listen to Model</strong> to hear the exemplar. 2. Click <strong>Listen &amp; Speak (2-Bar)</strong> — Bar 1 plays the model → 3-dot countdown → Bar 2 auto-records hands-free.';
+            html = '1. Click <strong>Listen to Model</strong> to hear the exemplar. 2. Click <strong>Listen &amp; Speak (2-Bar)</strong> — Bar 1 plays the model with an in-tempo 3-dot countdown, then Bar 2 auto-records seamlessly.';
         } else {
             toneClass = 'border-slate-200 bg-slate-50 text-slate-800';
             html = '<strong>Demo Performer Mode:</strong> Click <strong>Listen to Model</strong>, <strong>Start 2-Bar Loop</strong>, or <strong>Play Demo Bar 2</strong> to inspect how this timing pattern sounds.';

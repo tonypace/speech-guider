@@ -36,6 +36,11 @@ This document is the permanent **ledger of implemented features and completed wo
 
 ## Completed refactors & stabilization milestones
 
+### 2026-12-04 — In-tempo Bar 1 overlapping karaoke countdown (`1.0.10`)
+- **Touched files:** `static/js/prosody_lab.js`, `static/js/prosody_rhythm_views.js`, `tests/js/prosodyLab.test.js`, `docs/completed_tasks.md`, synchronized `1.0.10` version files (`app/version.py`, `package.json`, `package-lock.json`, `src-tauri/Cargo.toml`, `src-tauri/Cargo.lock`, `src-tauri/tauri.conf.json`).
+- **Summary:** Slowed the 3-dot karaoke countdown step to `580–780ms` (`dotStepMs = bar1TotalMs / 4.0`) and overlapped it into Bar 1 exemplar playback (`countdownStartMs = bar1TotalMs - 3 * dotStepMs`) so Bar 1 sweeps seamlessly straight into Bar 2 recording with zero rhythm gap.
+- **Verification:** `npm run desktop:build` (`1.0.10` freeze, `Backend ready in 16.76s` smoke check, WebKit audio smoke `done: true`, `/Applications/Speech Guider.app` install) and full `npm run check` passed.
+
 ### 2026-12-02 — Live Flow Ghost Trail stress highlighting, readable exemplar labels, and 3-dot karaoke countdown
 - **Touched files:** `static/js/prosody_rhythm_views.js`, `static/js/prosody_lab.js`, `tests/js/prosodyLab.test.js`, `docs/completed_tasks.md`.
 - **Summary:** Expanded Live Flow SVG (`viewBox="0 0 960 412"`) and Bar 2 Ghost Trail lane (`104px` height) with stress-scaled capsules (`20..50px`), Strong/Reduced/Off-target color coding + `flat`/`strong` mismatch tags matching Timing Review (`annotateStressMismatches`), and target silhouette comparison. Replaced chopped vowel-only exemplar capsule labels (`EED`, `OB`, `IRST`) and duplicate `pr-` onset text with full readable syllable labels (`NEED`, `PROB-`, `FIRST`), synced Bar 1 playback sweeps to active TTS speech span (`_computeSpeechEndSec`) instead of trailing silence, and added a 3-dot karaoke countdown (`SPEAK "<first syllable>" ● ○ ○ (3)` -> `(2)` -> `(1)`) before Bar 2 auto-recording begins.

@@ -1323,6 +1323,7 @@ export function updateFlowMatrixFrame(stageEl, {
     const width = rightX - leftX;
     const beatToX = (b) => leftX + (Math.max(0, Math.min(4.0, b)) / 4.0) * width;
     const inCountdown = countdownDots > 0;
+    const freezeSweep = inCountdown && isResponseBar;
 
     const bar1Box = svg.querySelector('[data-flow-bar1-box]');
     const bar1Fill = svg.querySelector('[data-flow-bar1-fill]');
@@ -1398,7 +1399,7 @@ export function updateFlowMatrixFrame(stageEl, {
     }
 
     phrase.feet.forEach((f, idx) => {
-        const active = !inCountdown && clampedBeat >= f.startBeat && clampedBeat < f.endBeat;
+        const active = !freezeSweep && clampedBeat >= f.startBeat && clampedBeat < f.endBeat;
         const rect = svg.querySelector(`[data-flow-foot-rect="${idx}"]`);
         const text = svg.querySelector(`[data-flow-foot-text="${idx}"]`);
         if (rect) {
@@ -1409,14 +1410,14 @@ export function updateFlowMatrixFrame(stageEl, {
     });
 
     syls.forEach((s, idx) => {
-        const isActive = !inCountdown && clampedBeat >= s.beat - 0.03 && clampedBeat <= s.beat + s.dur;
+        const isActive = !freezeSweep && clampedBeat >= s.beat - 0.03 && clampedBeat <= s.beat + s.dur;
         const isReadyCue = inCountdown && idx === 0;
-        const wipePct = inCountdown ? 0 : Math.max(0, Math.min(1, (clampedBeat - s.beat) / Math.max(0.05, s.dur)));
+        const wipePct = freezeSweep ? 0 : Math.max(0, Math.min(1, (clampedBeat - s.beat) / Math.max(0.05, s.dur)));
         const rect = svg.querySelector(`[data-flow-syl-rect="${idx}"]`);
         const wipe = svg.querySelector(`[data-flow-syl-wipe="${idx}"]`);
         if (rect) {
-            rect.setAttribute('stroke', isReadyCue ? '#fbbf24' : (isActive ? '#34d399' : (s.isGhost ? '#64748b' : '#38bdf8')));
-            rect.setAttribute('stroke-width', isReadyCue ? '2.6' : (s.isGhost ? '1.5' : (isActive ? '2.4' : '1.7')));
+            rect.setAttribute('stroke', (isReadyCue && !isActive) ? '#fbbf24' : (isActive ? '#34d399' : (s.isGhost ? '#64748b' : '#38bdf8')));
+            rect.setAttribute('stroke-width', (isReadyCue && !isActive) ? '2.6' : (s.isGhost ? '1.5' : (isActive ? '2.4' : '1.7')));
         }
         if (wipe) {
             const fullW = Number(wipe.dataset.fullWidth || 0);
@@ -1425,19 +1426,20 @@ export function updateFlowMatrixFrame(stageEl, {
         }
     });
 
-    const playX = beatToX(inCountdown ? (syls[0]?.beat ?? 0.16) : clampedBeat);
-    const ballY = computeFlowBallPosition(syls, inCountdown ? (syls[0]?.beat ?? 0.16) : clampedBeat);
+    const sweepBeat = freezeSweep ? (syls[0]?.beat ?? 0.16) : clampedBeat;
+    const playX = beatToX(sweepBeat);
+    const ballY = computeFlowBallPosition(syls, sweepBeat);
     const playhead = svg.querySelector('[data-flow-playhead]');
     const ball = svg.querySelector('[data-flow-ball]');
     if (playhead) {
         playhead.setAttribute('x1', String(playX));
         playhead.setAttribute('x2', String(playX));
-        playhead.setAttribute('stroke', isAutoRecording ? '#f87171' : (inCountdown ? '#fbbf24' : (isResponseBar ? '#34d399' : '#38bdf8')));
+        playhead.setAttribute('stroke', isAutoRecording ? '#f87171' : (freezeSweep ? '#fbbf24' : (isResponseBar ? '#34d399' : '#38bdf8')));
     }
     if (ball) {
         ball.setAttribute('cx', String(playX));
         ball.setAttribute('cy', String(ballY));
-        ball.setAttribute('fill', isAutoRecording ? '#ef4444' : (inCountdown ? '#fbbf24' : (isResponseBar ? '#10b981' : '#38bdf8')));
+        ball.setAttribute('fill', isAutoRecording ? '#ef4444' : (freezeSweep ? '#fbbf24' : (isResponseBar ? '#10b981' : '#38bdf8')));
     }
     return true;
 }
@@ -1458,7 +1460,8 @@ export function renderFlowMatrixTrainerSVG({
     const phrase = getPhraseById(phraseId);
     const syls = phrase.syllables;
     const inCountdown = countdownDots > 0;
-    const rawBeat = inCountdown ? (syls[0]?.beat ?? 0.16) : beat;
+    const freezeSweep = inCountdown && isResponseBar;
+    const rawBeat = freezeSweep ? (syls[0]?.beat ?? 0.16) : beat;
     const clampedBeat = ((Number(rawBeat) % 4.0) + 4.0) % 4.0;
     const leftX = 48;
     const rightX = 932;
@@ -1518,7 +1521,7 @@ export function renderFlowMatrixTrainerSVG({
         const fx1 = beatToX(f.startBeat);
         const fx2 = beatToX(f.endBeat);
         const fw = Math.max(24, fx2 - fx1 - 3);
-        const active = !inCountdown && clampedBeat >= f.startBeat && clampedBeat < f.endBeat;
+        const active = !freezeSweep && clampedBeat >= f.startBeat && clampedBeat < f.endBeat;
         svg += `
           <rect data-flow-foot-rect="${idx}" x="${fx1 + 1.5}" y="32" width="${fw}" height="17" rx="4" fill="${active ? 'rgba(99, 102, 241, 0.26)' : 'rgba(30, 41, 59, 0.75)'}" stroke="${active ? '#38bdf8' : 'rgba(148, 163, 184, 0.25)'}" />
           <text data-flow-foot-text="${idx}" x="${fx1 + fw / 2}" y="44" text-anchor="middle" fill="${active ? '#f8fafc' : '#94a3b8'}" font-size="9" font-family="monospace" font-weight="700">${escapeHtml(f.label)}</text>
@@ -1532,7 +1535,7 @@ export function renderFlowMatrixTrainerSVG({
         const slotW = width / 16;
         const isMain = slot % 4 === 0;
         const beatNum = Math.floor(slot / 4) + 1;
-        const isCur = !inCountdown && clampedBeat >= slotBeat && clampedBeat < slotBeat + 0.25;
+        const isCur = !freezeSweep && clampedBeat >= slotBeat && clampedBeat < slotBeat + 0.25;
         svg += `<rect x="${x}" y="53" width="${slotW - 2}" height="313" rx="3" fill="${isCur ? 'rgba(56, 189, 248, 0.08)' : slot % 2 === 0 ? 'rgba(30, 41, 59, 0.28)' : 'rgba(15, 23, 42, 0.28)'}" />`;
         if (isMain) {
             svg += `
@@ -1598,16 +1601,16 @@ export function renderFlowMatrixTrainerSVG({
         const preW = !s.isGhost && s.pre && s.pre.length >= 2
             ? Math.max(20, (s.preDur / 4.0) * width, s.pre.length * 9 + 6)
             : 0;
-        const isActive = !inCountdown && clampedBeat >= s.beat - 0.03 && clampedBeat <= s.beat + s.dur;
+        const isActive = !freezeSweep && clampedBeat >= s.beat - 0.03 && clampedBeat <= s.beat + s.dur;
         const isReadyCue = inCountdown && idx === 0;
-        const wipePct = inCountdown ? 0 : Math.max(0, Math.min(1, (clampedBeat - s.beat) / Math.max(0.05, s.dur)));
+        const wipePct = freezeSweep ? 0 : Math.max(0, Math.min(1, (clampedBeat - s.beat) / Math.max(0.05, s.dur)));
 
         if (s.isGhost) {
             const beadW = Math.min(Math.max(32, vowelW * 0.88), Math.max(32, rightX - pCenterX + 2));
             const beadH = 25;
             const beadY = 206 - s.rampProgress * 40;
             svg += `
-              <rect data-flow-syl-rect="${idx}" x="${pCenterX - 2}" y="${beadY}" width="${beadW}" height="${beadH}" rx="12" fill="rgba(30, 41, 59, 0.85)" stroke="${isReadyCue ? '#fbbf24' : (isActive ? '#34d399' : '#64748b')}" stroke-width="${isReadyCue ? 2.6 : 1.5}" />
+              <rect data-flow-syl-rect="${idx}" x="${pCenterX - 2}" y="${beadY}" width="${beadW}" height="${beadH}" rx="12" fill="rgba(30, 41, 59, 0.85)" stroke="${(isReadyCue && !isActive) ? '#fbbf24' : (isActive ? '#34d399' : '#64748b')}" stroke-width="${(isReadyCue && !isActive) ? 2.6 : 1.5}" />
               <rect data-flow-syl-wipe="${idx}" data-full-width="${beadW.toFixed(2)}" x="${pCenterX - 2}" y="${beadY}" width="${beadW * wipePct}" height="${beadH}" rx="12" fill="${isResponseBar ? 'url(#fm-warm-wipe)' : 'url(#fm-call-wipe)'}" />
               <text x="${pCenterX - 2 + beadW / 2}" y="${beadY + 16}" text-anchor="middle" fill="#e2e8f0" font-size="11" font-weight="700">${escapeHtml(fullLabel)}</text>
             `;
@@ -1620,7 +1623,7 @@ export function renderFlowMatrixTrainerSVG({
                 `;
             }
             svg += `
-              <rect data-flow-syl-rect="${idx}" x="${pCenterX}" y="${capY}" width="${vowelW}" height="${capH}" rx="9" fill="rgba(15, 23, 42, 0.92)" stroke="${isReadyCue ? '#fbbf24' : (isActive ? '#34d399' : '#38bdf8')}" stroke-width="${isReadyCue ? 2.6 : (isActive ? 2.4 : 1.7)}" />
+              <rect data-flow-syl-rect="${idx}" x="${pCenterX}" y="${capY}" width="${vowelW}" height="${capH}" rx="9" fill="rgba(15, 23, 42, 0.92)" stroke="${(isReadyCue && !isActive) ? '#fbbf24' : (isActive ? '#34d399' : '#38bdf8')}" stroke-width="${(isReadyCue && !isActive) ? 2.6 : (isActive ? 2.4 : 1.7)}" />
               <rect data-flow-syl-wipe="${idx}" data-full-width="${vowelW.toFixed(2)}" x="${pCenterX}" y="${capY}" width="${vowelW * wipePct}" height="${capH}" rx="9" fill="${isResponseBar ? 'url(#fm-warm-wipe)' : 'url(#fm-call-wipe)'}" />
               <polygon points="${pCenterX},${capY + capH / 2 - 6} ${pCenterX + 6},${capY + capH / 2} ${pCenterX},${capY + capH / 2 + 6} ${pCenterX - 6},${capY + capH / 2}" fill="#fbbf24" />
               <text x="${pCenterX + vowelW / 2}" y="${capY + 29}" text-anchor="middle" fill="#f8fafc" font-size="13" font-weight="900">${escapeHtml(fullLabel)}</text>
@@ -1742,8 +1745,8 @@ export function renderFlowMatrixTrainerSVG({
     const playX = beatToX(clampedBeat);
     const ballY = computeFlowBallPosition(syls, clampedBeat);
     svg += `
-      <line data-flow-playhead="true" x1="${playX}" y1="53" x2="${playX}" y2="366" stroke="${isAutoRecording ? '#f87171' : (inCountdown ? '#fbbf24' : (isResponseBar ? '#34d399' : '#38bdf8'))}" stroke-width="2" stroke-opacity="0.75" />
-      <circle data-flow-ball="true" cx="${playX}" cy="${ballY}" r="9" fill="${isAutoRecording ? '#ef4444' : (inCountdown ? '#fbbf24' : (isResponseBar ? '#10b981' : '#38bdf8'))}" stroke="#ffffff" stroke-width="2" />
+      <line data-flow-playhead="true" x1="${playX}" y1="53" x2="${playX}" y2="366" stroke="${isAutoRecording ? '#f87171' : (freezeSweep ? '#fbbf24' : (isResponseBar ? '#34d399' : '#38bdf8'))}" stroke-width="2" stroke-opacity="0.75" />
+      <circle data-flow-ball="true" cx="${playX}" cy="${ballY}" r="9" fill="${isAutoRecording ? '#ef4444' : (freezeSweep ? '#fbbf24' : (isResponseBar ? '#10b981' : '#38bdf8'))}" stroke="#ffffff" stroke-width="2" />
     </svg>`;
 
     return svg;
