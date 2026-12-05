@@ -1,6 +1,6 @@
 [package]
 name = "speech-guider"
-version = "1.0.14"
+version = "1.0.15"
 description = "Pronunciation & Prosody Evaluator"
 authors = ["speech-guider"]
 edition = "2021"
@@ -19,3 +19,7 @@ libc = "0.2"
 [features]
 default = ["custom-protocol"]
 custom-protocol = ["tauri/custom-protocol"]
+
+[profile.release]
+# Avoid macOS 27 dyld rejecting proc-macro dylibs whose LC_SYMTAB stroff loses 8-byte alignment under strip=debuginfo.
+strip = "none"

@@ -1,6 +1,6 @@
 {
   "productName": "Speech Guider",
-  "version": "1.0.14",
+  "version": "1.0.15",
   "identifier": "com.speechguider.app",
   "build": {
     "beforeDevCommand": "",

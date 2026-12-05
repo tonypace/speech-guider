@@ -1,6 +1,6 @@
 {
   "name": "speech-guider",
-  "version": "1.0.14",
+  "version": "1.0.15",
   "description": "Pronunciation & Prosody Evaluator",
   "scripts": {
     "test": "vitest",
