@@ -128,22 +128,28 @@ impl Drop for Backend {
     fn drop(&mut self) {
         #[cfg(unix)]
         {
-            let group = -(self.child.id() as libc::pid_t);
-            // SAFETY: the child was spawned as the leader of its own group.
-            let _ = unsafe { libc::kill(group, libc::SIGTERM) };
-            let deadline = Instant::now() + STOP_TIMEOUT;
-            while Instant::now() < deadline {
-                let _ = self.child.try_wait();
-                // SAFETY: signal zero only checks whether the group still exists.
-                if unsafe { libc::kill(group, 0) } == -1
-                    && io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH)
-                {
-                    break;
+            if !matches!(self.child.try_wait(), Ok(Some(_))) {
+                let group = -(self.child.id() as libc::pid_t);
+                // SAFETY: the child has not been reaped and leads its own process group.
+                let _ = unsafe { libc::kill(group, libc::SIGTERM) };
+                let mut group_gone = false;
+                let deadline = Instant::now() + STOP_TIMEOUT;
+                while Instant::now() < deadline {
+                    let _ = self.child.try_wait();
+                    // SAFETY: signal zero only checks whether the group still exists.
+                    if unsafe { libc::kill(group, 0) } == -1
+                        && io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH)
+                    {
+                        group_gone = true;
+                        break;
+                    }
+                    thread::sleep(Duration::from_millis(20));
                 }
-                thread::sleep(Duration::from_millis(20));
+                if !group_gone {
+                    // SAFETY: surviving members still belong to the un-reaped child group.
+                    let _ = unsafe { libc::kill(group, libc::SIGKILL) };
+                }
             }
-            // SAFETY: any surviving members still belong to the owned child group.
-            let _ = unsafe { libc::kill(group, libc::SIGKILL) };
         }
         #[cfg(not(unix))]
         let _ = self.child.kill();
@@ -156,6 +162,7 @@ impl Drop for Backend {
 #[derive(Default)]
 pub struct BackendState {
     active: Mutex<Option<Backend>>,
+    shutdown_mutex: Mutex<()>,
     stopping: AtomicBool,
 }
 
@@ -219,7 +226,10 @@ impl BackendState {
         }
         Err(io::Error::new(
             io::ErrorKind::TimedOut,
-            "The backend did not become ready within 60 seconds.",
+            format!(
+                "The backend did not become ready within {} seconds.",
+                STARTUP_TIMEOUT.as_secs()
+            ),
         ))
     }
 
@@ -251,6 +261,10 @@ impl BackendState {
     }
 
     pub fn terminate(&self) {
+        let _shutdown_guard = self
+            .shutdown_mutex
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
         let child = self
             .active
             .lock()
@@ -379,5 +393,40 @@ mod tests {
             assert!(Instant::now() < deadline, "descendant survived cleanup");
             thread::sleep(Duration::from_millis(10));
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn stop_waits_for_concurrent_terminate_cleanup() {
+        let ready = ReadyDirectory::create().unwrap();
+        let path = ready.file();
+        let child = Command::new("/bin/sh")
+            .args([
+                "-c",
+                "trap 'sleep 0.25; exit 0' TERM; echo $$ > \"$1\"; while true; do sleep 0.05; done",
+                "test",
+            ])
+            .arg(&path)
+            .process_group(0)
+            .spawn()
+            .unwrap();
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while !path.exists() {
+            assert!(Instant::now() < deadline, "child never wrote readiness marker");
+            thread::sleep(Duration::from_millis(10));
+        }
+
+        let state = std::sync::Arc::new(BackendState::default());
+        {
+            let mut active = state.active.lock().unwrap();
+            *active = Some(Backend { child, ready });
+        }
+
+        let s1 = std::sync::Arc::clone(&state);
+        let t1 = thread::spawn(move || s1.terminate());
+        thread::sleep(Duration::from_millis(30));
+        state.stop();
+        assert!(!path.exists(), "stop returned before concurrent terminate dropped Backend");
+        t1.join().unwrap();
     }
 }

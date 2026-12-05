@@ -138,3 +138,28 @@ def test_voice_quality_analysis(dummy_wav_factory: Callable[..., Path]) -> None:
     assert isinstance(vq.spectral_tilt, float)
     assert vq.jitter_local >= 0
     assert vq.shimmer_local >= 0
+
+
+def test_spectral_tilt_downmixes_stereo_and_scales_db_per_octave() -> None:
+    import parselmouth
+
+    sr = 16000
+    n = sr
+    freqs = np.fft.rfftfreq(n, d=1.0 / sr)
+    mag = np.where(freqs > 0, 1.0 / np.maximum(freqs, 1.0), 0.0)
+    mono = np.fft.irfft(mag * len(freqs), n=n).astype(np.float64)
+    mono_sound = parselmouth.Sound(mono, sampling_frequency=sr)
+    stereo_sound = parselmouth.Sound(np.vstack([mono, mono]), sampling_frequency=sr)
+
+    ctx = AudioContext.__new__(AudioContext)
+    ctx.audio_filepath = Path("synthetic.wav")
+    ctx.total_duration = 1.0
+    ctx.praat_sound = mono_sound
+    ctx.original_sample_rate = sr
+    analyzer = ProsodyAnalyzer(ctx)
+
+    mono_tilt = analyzer._compute_spectral_tilt(mono_sound)
+    stereo_tilt = analyzer._compute_spectral_tilt(stereo_sound)
+    assert stereo_tilt == mono_tilt or math.isclose(stereo_tilt, mono_tilt, rel_tol=1e-4)
+    # 1/f amplitude spectrum decays at -6.02 dB/octave.
+    assert -6.5 < mono_tilt < -5.5

@@ -5,6 +5,7 @@ from __future__ import annotations
 import logging
 from dataclasses import dataclass, field
 from pathlib import Path
+from threading import RLock
 from typing import Any, Optional, Protocol
 
 import numpy as np
@@ -537,25 +538,28 @@ class ForcedAligner:
         self.error_threshold = error_threshold
         self.warning_threshold = warning_threshold
         self._loaded = encoder is not None and ctc_head is not None
+        self._lock = RLock()
 
     def load(self) -> None:
-        if self.encoder is None:
-            enc = MHuBERTEncoder(bundle_path=self.bundle_path)
-            enc.load()
-            self.encoder = enc
-        if self.ctc_head is None:
-            head = IPACTCHead(bundle_path=self.bundle_path)
-            head.load()
-            self.ctc_head = head
-        if self.g2p is None:
-            self.g2p = OfflineEnglishG2P(cmudict_path=self.bundle_path / "cmudict_ipa.json")
-        self._loaded = True
+        with self._lock:
+            if self.encoder is None:
+                enc = MHuBERTEncoder(bundle_path=self.bundle_path)
+                enc.load()
+                self.encoder = enc
+            if self.ctc_head is None:
+                head = IPACTCHead(bundle_path=self.bundle_path)
+                head.load()
+                self.ctc_head = head
+            if self.g2p is None:
+                self.g2p = OfflineEnglishG2P(cmudict_path=self.bundle_path / "cmudict_ipa.json")
+            self._loaded = True
 
     def _ensure_loaded(self) -> None:
-        if not self._loaded:
-            self.load()
-        if self.g2p is None:
-            self.g2p = OfflineEnglishG2P(cmudict_path=self.bundle_path / "cmudict_ipa.json")
+        with self._lock:
+            if not self._loaded:
+                self.load()
+            if self.g2p is None:
+                self.g2p = OfflineEnglishG2P(cmudict_path=self.bundle_path / "cmudict_ipa.json")
 
     def extract_log_probs(
         self,
@@ -563,10 +567,11 @@ class ForcedAligner:
         sample_rate: int = 16000,
     ) -> np.ndarray:
         """Extract `(T, 46)` CTC frame log-posteriors once for reuse across detection/alignment."""
-        self._ensure_loaded()
-        assert self.encoder is not None and self.ctc_head is not None
-        hidden = self.encoder.extract_features(audio_tensor, sample_rate=sample_rate)
-        return np.asarray(self.ctc_head.predict_log_probs(hidden), dtype=np.float32)
+        with self._lock:
+            self._ensure_loaded()
+            assert self.encoder is not None and self.ctc_head is not None
+            hidden = self.encoder.extract_features(audio_tensor, sample_rate=sample_rate)
+            return np.asarray(self.ctc_head.predict_log_probs(hidden), dtype=np.float32)
 
     def align_from_log_probs(
         self,
@@ -577,6 +582,19 @@ class ForcedAligner:
         allow_partial: bool = True,
     ) -> AlignmentResult:
         """Align `target_text` against precomputed CTC `log_probs` and compute GOP scores."""
+        with self._lock:
+            return self._align_from_log_probs_locked(
+                log_probs, target_text, total_duration, allow_partial=allow_partial
+            )
+
+    def _align_from_log_probs_locked(
+        self,
+        log_probs: np.ndarray,
+        target_text: str,
+        total_duration: float,
+        *,
+        allow_partial: bool = True,
+    ) -> AlignmentResult:
         self._ensure_loaded()
         assert self.ctc_head is not None and self.g2p is not None
 
@@ -729,11 +747,12 @@ class ForcedAligner:
         allow_partial: bool = True,
     ) -> AlignmentResult:
         """Align `target_text` to `audio_tensor` and return posteriors + GOP scores."""
-        total_duration = float(audio_tensor.reshape(-1).numel()) / float(sample_rate)
-        log_probs = self.extract_log_probs(audio_tensor, sample_rate=sample_rate)
-        return self.align_from_log_probs(
-            log_probs, target_text, total_duration, allow_partial=allow_partial
-        )
+        with self._lock:
+            total_duration = float(audio_tensor.reshape(-1).numel()) / float(sample_rate)
+            log_probs = self.extract_log_probs(audio_tensor, sample_rate=sample_rate)
+            return self.align_from_log_probs(
+                log_probs, target_text, total_duration, allow_partial=allow_partial
+            )
 
     def analyze_pronunciation(
         self,
@@ -742,18 +761,21 @@ class ForcedAligner:
         sample_rate: int = 16000,
     ) -> tuple[list[PronunciationError], SentenceAlignment]:
         """Run forced alignment and return `(errors, SentenceAlignment)`."""
-        result = self.align_with_posteriors(audio_tensor, target_text, sample_rate=sample_rate)
-        return result.errors, result.alignment
+        with self._lock:
+            result = self.align_with_posteriors(audio_tensor, target_text, sample_rate=sample_rate)
+            return result.errors, result.alignment
 
     def align(
         self, audio_tensor: torch.Tensor, target_text: str, sample_rate: int = 16000
     ) -> SentenceAlignment:
-        _, alignment = self.analyze_pronunciation(audio_tensor, target_text, sample_rate)
-        return alignment
+        with self._lock:
+            _, alignment = self.analyze_pronunciation(audio_tensor, target_text, sample_rate)
+            return alignment
 
     def cleanup(self) -> None:
-        if self.encoder is not None and hasattr(self.encoder, "cleanup"):
-            self.encoder.cleanup()
-        if self.ctc_head is not None and hasattr(self.ctc_head, "cleanup"):
-            self.ctc_head.cleanup()
-        self._loaded = False
+        with self._lock:
+            if self.encoder is not None and hasattr(self.encoder, "cleanup"):
+                self.encoder.cleanup()
+            if self.ctc_head is not None and hasattr(self.ctc_head, "cleanup"):
+                self.ctc_head.cleanup()
+            self._loaded = False

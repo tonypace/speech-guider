@@ -49,7 +49,11 @@ class SSLComparisonController {
     initAudioContext() {
         if (this.destroyed) throw new Error('Playback controller disposed');
         if (!this.audioContext) {
-            this.audioContext = new (window.AudioContext || window.webkitAudioContext)({ sampleRate: 16000 });
+            const OfflineCtx = window.OfflineAudioContext || window.webkitOfflineAudioContext;
+            const AudioCtx = window.AudioContext || window.webkitAudioContext;
+            this.audioContext = OfflineCtx
+                ? new OfflineCtx(1, 1, 16000)
+                : new AudioCtx({ sampleRate: 16000 });
         }
         return this.audioContext;
     }
@@ -375,10 +379,21 @@ class SSLComparisonController {
                 ? Uint8Array.from(atob(audio), char => char.charCodeAt(0)).buffer
                 : await audio.arrayBuffer();
             if (this.destroyed || version !== this.audioLoadVersions[type] || !isCurrent()) return false;
-            buffer = await this.initAudioContext().decodeAudioData(bytes);
+            let timer = null;
+            const ctx = this.initAudioContext();
+            try {
+                buffer = await Promise.race([
+                    ctx.decodeAudioData(bytes),
+                    new Promise((_, reject) => {
+                        timer = setTimeout(() => reject(new Error('Audio decoding timed out.')), 10000);
+                    }),
+                ]);
+            } finally {
+                if (timer !== null) clearTimeout(timer);
+            }
         }
         if (this.destroyed || version !== this.audioLoadVersions[type] || !isCurrent()) return false;
-        const track = buffer ? this.createTrack(buffer) : null;
+        const track = buffer ? this.createTrack(buffer, type) : null;
         this.resetTrack(type);
         if (type === 'reference') {
             this.referenceFrames = frames || [];
@@ -390,7 +405,7 @@ class SSLComparisonController {
         return true;
     }
 
-    createTrack(buffer) {
+    createTrack(buffer, type = null) {
         const speech = measureSpeech(buffer);
         const start = Math.floor((speech?.start ?? 0) * buffer.sampleRate);
         const end = Math.min(buffer.length, Math.ceil((speech?.end ?? buffer.duration) * buffer.sampleRate));
@@ -398,11 +413,39 @@ class SSLComparisonController {
         const url = URL.createObjectURL(encodePcmWav(buffer, end - start, false, start));
         const audio = new Audio();
         if ('preservesPitch' in audio) audio.preservesPitch = true;
+        if ('webkitPreservesPitch' in audio) audio.webkitPreservesPitch = true;
         audio.src = url;
+        const listeners = [];
+        const addMediaListener = (eventName, handler) => {
+            if (typeof audio.addEventListener !== 'function') return;
+            audio.addEventListener(eventName, handler);
+            listeners.push([eventName, handler]);
+        };
+        if (type) {
+            const reconcileEnded = () => {
+                if (this.tracks[type]?.audio !== audio || !this.isPlaying[type]) return;
+                if (this.loopRegion.enabled && this.loopRegion.end > this.loopRegion.start) return;
+                this.pause(type);
+            };
+            const reconcilePause = () => {
+                if (this.tracks[type]?.audio !== audio || !this.isPlaying[type]) return;
+                if (this.loopRegion.enabled && audio.ended) return;
+                this.pause(type);
+            };
+            const reconcileError = () => {
+                if (this.tracks[type]?.audio !== audio) return;
+                if (this.isPlaying[type]) this.pause(type);
+                this.onPlaybackError(type);
+            };
+            addMediaListener('ended', reconcileEnded);
+            addMediaListener('pause', reconcilePause);
+            addMediaListener('error', reconcileError);
+        }
         return {
             audio,
             url,
             speech,
+            listeners,
             start: start / buffer.sampleRate,
             duration: (end - start) / buffer.sampleRate,
         };
@@ -414,6 +457,11 @@ class SSLComparisonController {
         this.audioLoadVersions[type]++;
         const track = this.tracks[type];
         if (track) {
+            if (Array.isArray(track.listeners) && typeof track.audio.removeEventListener === 'function') {
+                for (const [eventName, handler] of track.listeners) {
+                    track.audio.removeEventListener(eventName, handler);
+                }
+            }
             track.audio.removeAttribute('src');
             track.audio.load();
             URL.revokeObjectURL(track.url);

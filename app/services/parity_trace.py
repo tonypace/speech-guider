@@ -452,6 +452,52 @@ class ParityTraceStore:
                         removed += 1
             return removed
 
+    def register_capture(
+        self,
+        *,
+        view: str,
+        side: str,
+        parity_capture: dict[str, Any],
+        audio_sha256: str,
+        preprocessing: dict[str, Any],
+        display: dict[str, Any],
+    ) -> tuple[str, dict[str, Any]]:
+        """Allocate a stream ID, persist a capture record, and return `(stream_id, summary)`."""
+        stream_id = allocate_stream_id(view, side)
+        packets = parity_capture["packets"]
+        build_meta: dict[str, Any] = {
+            "app_version": get_app_version(),
+            "app_commit": get_app_commit(),
+            "renderer_sha256": get_renderer_sha256(),
+            "view": view,
+            "side": side,
+            "audio_sha256": audio_sha256,
+            "trunk_sha256": parity_capture.get("trunk_sha256"),
+            "runtime": parity_capture["runtime"],
+            "preprocessing": preprocessing,
+            "display": display,
+        }
+        self.put(
+            ParityCaptureRecord(
+                stream_id=stream_id,
+                view=view,
+                side=side,
+                build=build_meta,
+                input_pcm=parity_capture["input_pcm"],
+                raw_windows=parity_capture["raw_windows"],
+                committed_11ch=parity_capture["committed_11ch"],
+                packets=packets,
+            )
+        )
+        summary = {
+            "stream_id": stream_id,
+            "view": view,
+            "side": side,
+            "hops": len(packets),
+            "valid_frames": sum(sum(1 for v in p["valid"] if v) for p in packets),
+        }
+        return stream_id, summary
+
     def clear_all(self) -> int:
         return self.clear()
 

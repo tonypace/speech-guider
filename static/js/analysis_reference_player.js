@@ -83,6 +83,46 @@ export class AnalysisReferencePlayer {
         if (!this.audioContext) this.audioContext = new (window.OfflineAudioContext || window.webkitOfflineAudioContext)(1, 1, 16000);
     }
 
+    safeSetCurrentTime(seconds) {
+        try {
+            this.audio.currentTime = seconds;
+        } catch {
+            // WebKit throws InvalidStateError if metadata has not loaded yet.
+        }
+    }
+
+    async awaitMetadata(generation) {
+        if (this.audio.readyState >= 1) return;
+        await new Promise((resolve) => {
+            let settled = false;
+            let timer = null;
+            const cleanup = () => {
+                clearTimeout(timer);
+                this.audio.removeEventListener('loadedmetadata', done);
+                this.audio.removeEventListener('canplay', done);
+                this.audio.removeEventListener('error', done);
+                this.request.signal.removeEventListener('abort', done);
+                if (this._cancelPendingReady === cancel) this._cancelPendingReady = null;
+            };
+            const done = () => {
+                if (settled) return;
+                settled = true;
+                cleanup();
+                resolve();
+            };
+            const cancel = () => done();
+            this._cancelPendingReady = cancel;
+            timer = setTimeout(done, 5000);
+            this.audio.addEventListener('loadedmetadata', done, { once: true });
+            this.audio.addEventListener('canplay', done, { once: true });
+            this.audio.addEventListener('error', done, { once: true });
+            this.request.signal.addEventListener('abort', done, { once: true });
+            if (this.disposed || generation !== this.generation || this.audio.readyState >= 1) {
+                done();
+            }
+        });
+    }
+
     async switchVoice() {
         this.switching ||= { time: this.currentTime(), playing: !this.audio.paused };
         const resume = this.switching;
@@ -99,7 +139,7 @@ export class AnalysisReferencePlayer {
             this.sync(true);
             if (resume.playing) await this.audio.play();
         } catch (error) {
-            if (generation !== this.generation || this.disposed) return;
+            if (generation !== this.generation || this.disposed || error?.name === 'AbortError') return;
             this.pending = false;
             this.switching = null;
             this.fail(error.message);
@@ -110,8 +150,15 @@ export class AnalysisReferencePlayer {
         // Recheck after readiness: another voice may have been selected while loading.
         do {
             const url = this.activeClip[this.audibleVoice];
-            if (this.audio.getAttribute('src') !== url) { this.audio.src = url; this.audio.load(); }
-            this.audio.currentTime = offset;
+            if (this.audio.getAttribute('src') !== url) {
+                this.audio.src = url;
+                this.audio.load();
+            }
+            if (offset > 0 && this.audio.readyState < 1) {
+                await this.awaitMetadata(generation);
+                if (this.disposed || generation !== this.generation) return;
+            }
+            this.safeSetCurrentTime(Math.max(0, offset));
             await this.ready(generation);
             if (this.disposed || generation !== this.generation) return;
         } while (this.audio.getAttribute('src') !== this.activeClip[this.audibleVoice]);
@@ -333,7 +380,7 @@ export class AnalysisReferencePlayer {
     clampTime(time) { return this.context ? Math.max(this.context.start, Math.min(time, this.context.end)) : time; }
 
     seek(time) {
-        this.audio.currentTime = this.clampTime(time) - (this.context?.start || 0);
+        this.safeSetCurrentTime(this.clampTime(time) - (this.context?.start || 0));
         this.sync(true);
     }
 
@@ -346,20 +393,26 @@ export class AnalysisReferencePlayer {
         if (this.pending) { this.reset(); return; }
         if (!this.context) { void this.playWhole(); return; }
         if (!this.audio.paused && !this.audio.ended) { this.audio.pause(); return; }
-        if (this.currentTime() >= this.context.end) this.audio.currentTime = 0;
+        if (this.currentTime() >= this.context.end) this.safeSetCurrentTime(0);
         // A ready clip can start directly inside the gesture, including WebKit.
-        void Promise.all([this.unlock(), this.audio.play()]).catch(error => this.fail(error.message));
+        void Promise.all([this.unlock(), this.audio.play()]).catch(error => {
+            if (error?.name === 'AbortError' || this.disposed) return;
+            this.fail(error.message);
+        });
     }
 
     stopAnimation() {
         cancelAnimationFrame(this.animation);
         this.animation = null;
-        this.section.querySelector('[data-review-play]').textContent = 'Play synced';
+        if (!this.pending) {
+            this.section.querySelector('[data-review-play]').textContent = 'Play synced';
+        }
     }
 
     fail(message) {
         if (this.disposed) return;
         this.audio.pause();
+        this.pending = false;
         this.stopAnimation();
         this.status(message || 'Playback could not start. Select the word again.', true);
     }
@@ -367,6 +420,10 @@ export class AnalysisReferencePlayer {
     reset() {
         this.generation++;
         this._cancelPendingReady?.();
+        if (this.pending) {
+            this.request.abort();
+            this.request = new AbortController();
+        }
         this.pending = false;
         this.switching = null;
         this.audio.pause();
@@ -379,7 +436,7 @@ export class AnalysisReferencePlayer {
             this.audio.src = this.options.studentUrl;
             this.audio.load();
         }
-        this.audio.currentTime = 0;
+        this.safeSetCurrentTime(0);
         const refVoiceBtn = this.section.querySelector('[data-review-voice="reference"]');
         if (refVoiceBtn) refVoiceBtn.disabled = true;
         this.renderer.setState({ ...DEFAULT_STATE, ...this.referenceData?.frames?.[0] }, { resetGlow: true });

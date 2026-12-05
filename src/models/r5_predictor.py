@@ -88,6 +88,7 @@ class R5AAIPredictor:
         self._fallback_reason: str | None = None
         self._coreml_version: str | None = None
         self._badges: R5Stage5Badges | None = None
+        self._cached_runtime_build_info: dict[str, Any] | None = None
         self._loaded = False
         self._lock = RLock()
 
@@ -233,14 +234,15 @@ class R5AAIPredictor:
             self.active_backend = active_backend
             self.device = device_label
             self._loaded = True
+            self._cached_runtime_build_info = self._compute_runtime_build_info()
             logger.info("R5 loaded (%s) from %s", device_label, self.bundle_path)
 
     @property
     def badges(self) -> R5Stage5Badges | None:
         return self._badges
 
-    def runtime_build_info(self) -> dict[str, Any]:
-        """Return runtime and artifact metadata matching R5 parity build.json."""
+    def _compute_runtime_build_info(self) -> dict[str, Any]:
+        """Compute runtime and artifact metadata matching R5 parity build.json."""
         sys_name = platform.system()
         machine = platform.machine()
         os_ver = platform.mac_ver()[0] if sys_name == "Darwin" else platform.platform()
@@ -279,6 +281,13 @@ class R5AAIPredictor:
             "decoder": artifact_manifest(self._decoder_path),
             "fallback": self._fallback_reason,
         }
+
+    def runtime_build_info(self) -> dict[str, Any]:
+        """Return cached runtime and artifact metadata matching R5 parity build.json."""
+        with self._lock:
+            if self._cached_runtime_build_info is None:
+                self._cached_runtime_build_info = self._compute_runtime_build_info()
+            return dict(self._cached_runtime_build_info)
 
     def _build_windows(self, samples: np.ndarray) -> tuple[np.ndarray, int]:
         """Slice raw unnormalized audio into R5's 1.2s/100ms rolling windows."""
@@ -440,6 +449,7 @@ class R5AAIPredictor:
             self._coreml_version = None
             self._fallback_reason = None
             self._badges = None
+            self._cached_runtime_build_info = None
             self._contract = {}
             self._manifest = {}
             self.active_backend = "unloaded"

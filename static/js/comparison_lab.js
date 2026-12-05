@@ -9,7 +9,8 @@
  */
 
 import { convertAudioToWav, encodePcmWav } from './audio_conversion.js';
-import { listen } from './capture_resources.js';
+import { hasLiveAudioTrack, listen, watchStreamTracks } from './capture_resources.js';
+import { clearStopWatchdog, safeStopMediaRecorder } from './mic_capture.js';
 import { getSettings, microphoneError, openMicrophone } from './microphone.js';
 import { createDisplayTrace } from './r5_display_trace.js';
 import { SSLComparisonController } from './ssl_comparison_controller.js';
@@ -25,7 +26,12 @@ class ComparisonLab {
         this.studentLoaded = false;
         this.isRecording = false;
         this.isStartingRecording = false;
+        this.isStopping = false;
         this.isAnalyzingRecording = false;
+        this.cancelOnStop = false;
+        this.stopWatchdogTimer = null;
+        this._unwatchTracks = null;
+        this.studentRequestController = null;
         this.mediaRecorder = null;
         this.recordedChunks = [];
         this.destroyed = false;
@@ -317,7 +323,7 @@ class ComparisonLab {
         this.exitFullscreen();
         this.controller?.pause('reference');
         this.controller?.pause('student');
-        this.stopRecording();
+        this.cancelRecording();
     }
 
     /**
@@ -693,7 +699,7 @@ class ComparisonLab {
    * Start recording student audio
    */
     async startRecording() {
-        if (this.destroyed || this.isRecording || this.isStartingRecording || this.isAnalyzingRecording) return;
+        if (this.destroyed || this.isRecording || this.isStartingRecording || this.isStopping || this.isAnalyzingRecording) return;
         this.isStartingRecording = true;
         this.updateUIState();
         const permission = ++this.permissionRequestId;
@@ -703,13 +709,32 @@ class ComparisonLab {
                 stream.getTracks().forEach((track) => track.stop());
                 return;
             }
+            if (!hasLiveAudioTrack(stream)) {
+                stream.getTracks().forEach((track) => track.stop());
+                throw new Error('Microphone stream has no live audio track.');
+            }
             this.isStartingRecording = false;
             this.controller?.pause('reference');
             this.controller?.pause('student');
             this.clearParityTraces('student');
+            this._unwatchTracks?.();
             this.stream = stream;
+            this._unwatchTracks = watchStreamTracks(stream, () => {
+                if (this.destroyed || this.stream !== stream) return;
+                const wasRecording = this.isRecording;
+                this.isRecording = false;
+                this.isStopping = false;
+                clearStopWatchdog(this);
+                this._releaseStudentMic();
+                this.updateRecordButton();
+                this.updateUIState();
+                if (wasRecording) {
+                    this.showStudentStatus('error', 'Microphone disconnected during recording.');
+                }
+            });
             this.mediaRecorder = new MediaRecorder(stream);
             this.recordedChunks = [];
+            this.cancelOnStop = false;
 
             this.mediaRecorder.ondataavailable = (event) => {
                 if (event.data.size > 0) {
@@ -717,14 +742,39 @@ class ComparisonLab {
                 }
             };
 
-            this.mediaRecorder.onstop = () => {
-                if (!this.destroyed) this.processRecording();
-                // Stop all tracks
-                stream.getTracks().forEach((track) => track.stop());
-                if (this.stream === stream) this.stream = null;
+            this.mediaRecorder.onerror = (event) => {
+                if (this.destroyed) return;
+                console.error('[ComparisonLab] MediaRecorder error:', event?.error || event);
+                this.isRecording = false;
+                this.isStopping = false;
+                this.cancelOnStop = false;
+                this.isAnalyzingRecording = false;
+                this.recordedChunks = [];
+                clearStopWatchdog(this);
+                this._releaseStudentMic();
+                this.updateRecordButton();
+                this.showStudentStatus('error', 'Recording failed due to a microphone error.');
+                this.updateUIState();
             };
 
-            this.mediaRecorder.start();
+            this.mediaRecorder.onstop = () => {
+                clearStopWatchdog(this);
+                const chunks = this.recordedChunks;
+                const shouldCancel = this.cancelOnStop;
+                this.recordedChunks = [];
+                this.isStopping = false;
+                this.cancelOnStop = false;
+                this._releaseStudentMic();
+                this.updateRecordButton();
+                if (shouldCancel || this.destroyed) {
+                    this.isAnalyzingRecording = false;
+                    this.updateUIState();
+                    return;
+                }
+                void this.processRecording(chunks);
+            };
+
+            this.mediaRecorder.start(100);
             this.isRecording = true;
             this.updateRecordButton();
             this.updateUIState();
@@ -732,8 +782,8 @@ class ComparisonLab {
         } catch (error) {
             if (permission !== this.permissionRequestId) return;
             this.isStartingRecording = false;
-            this.stream?.getTracks().forEach((track) => track.stop());
-            this.stream = null;
+            this.isRecording = false;
+            this._releaseStudentMic();
             if (this.destroyed) return;
             console.error('[ComparisonLab] Recording error:', error);
             this.showStudentStatus('error', microphoneError(error));
@@ -741,17 +791,66 @@ class ComparisonLab {
         }
     }
 
+    _releaseStudentMic() {
+        this._unwatchTracks?.();
+        this._unwatchTracks = null;
+        this.stream?.getTracks().forEach((track) => track.stop());
+        this.stream = null;
+    }
+
+    cancelRecording() {
+        this.cancelOnStop = true;
+        this.stopRecording({ cancel: true });
+    }
+
     /**
    * Stop recording
    */
-    stopRecording() {
+    stopRecording({ cancel = false } = {}) {
+        if (cancel) this.cancelOnStop = true;
         this.permissionRequestId++;
         this.isStartingRecording = false;
-        if (this.mediaRecorder && this.isRecording) {
-            this.isRecording = false;
-            this.isAnalyzingRecording = true;
-            this.mediaRecorder.stop();
-            this.updateRecordButton();
+        if (!this.isRecording || this.isStopping) {
+            this.updateUIState();
+            return;
+        }
+        this.isRecording = false;
+        this.updateRecordButton();
+
+        if (this.mediaRecorder && this.mediaRecorder.state !== 'inactive') {
+            this.isStopping = true;
+            if (!this.cancelOnStop) this.isAnalyzingRecording = true;
+            safeStopMediaRecorder(this, this.mediaRecorder, {
+                onTimeout: () => {
+                    if (!this.isStopping || this.destroyed) return;
+                    this.isStopping = false;
+                    const chunks = this.recordedChunks;
+                    const shouldCancel = this.cancelOnStop;
+                    this.recordedChunks = [];
+                    this.cancelOnStop = false;
+                    this._releaseStudentMic();
+                    if (!shouldCancel && chunks.length > 0) {
+                        void this.processRecording(chunks);
+                    } else {
+                        this.isAnalyzingRecording = false;
+                        if (!shouldCancel) {
+                            this.showStudentStatus('error', 'Recording did not finalize cleanly.');
+                        } else {
+                            this.showStudentStatus('idle');
+                        }
+                        this.updateUIState();
+                    }
+                },
+                onError: (error) => {
+                    this.isStopping = false;
+                    this.isAnalyzingRecording = false;
+                    this.cancelOnStop = false;
+                    this.recordedChunks = [];
+                    this._releaseStudentMic();
+                    console.error('[ComparisonLab] Failed to stop recording:', error);
+                    this.showStudentStatus('error', 'Failed to finalize recording.');
+                },
+            });
         }
         this.updateUIState();
     }
@@ -759,12 +858,23 @@ class ComparisonLab {
     /**
    * Process recorded audio
    */
-    async processRecording() {
+    async processRecording(chunks = this.recordedChunks) {
+        const audioChunks = Array.isArray(chunks) ? chunks : [];
         if (this.destroyed) return;
-        const blob = new Blob(this.recordedChunks, { type: this.mediaRecorder?.mimeType || this.recordedChunks[0]?.type });
+        if (audioChunks.length === 0) {
+            this.isAnalyzingRecording = false;
+            this.showStudentStatus('error', 'No audio was captured.');
+            this.updateUIState();
+            return;
+        }
+        const blob = new Blob(audioChunks, { type: this.mediaRecorder?.mimeType || audioChunks[0]?.type });
+        this.studentRequestController?.abort();
         const generation = ++this.studentRequestId;
         const targetText = this.currentTargetText;
         const isCurrent = () => !this.destroyed && generation === this.studentRequestId;
+        const controller = typeof AbortController === 'function' ? new AbortController() : null;
+        this.studentRequestController = controller;
+        const fetchTimer = controller ? setTimeout(() => controller.abort(), 120000) : null;
         this.isAnalyzingRecording = true;
         this.updateUIState();
 
@@ -785,6 +895,7 @@ class ComparisonLab {
             const response = await fetch('/api/analyze', {
                 method: 'POST',
                 body: formData,
+                ...(controller ? { signal: controller.signal } : {}),
             });
 
             const data = await response.json().catch(() => null);
@@ -823,9 +934,14 @@ class ComparisonLab {
             this.studentLoaded = true;
             this.showStudentStatus('ready');
         } catch (error) {
+            if (error?.name === 'AbortError' || !isCurrent()) return;
             console.error('[ComparisonLab] Analysis error:', error);
-            if (isCurrent()) this.showStudentStatus('error', error.message);
+            this.showStudentStatus('error', error.message);
         } finally {
+            if (fetchTimer !== null) clearTimeout(fetchTimer);
+            if (this.studentRequestController === controller) {
+                this.studentRequestController = null;
+            }
             if (isCurrent()) {
                 this.isAnalyzingRecording = false;
                 this.updateUIState();
@@ -951,6 +1067,7 @@ class ComparisonLab {
         const rate = hasBoth ? this.controller.getMatchRate() : null;
         toggle.disabled = busy || rate === null;
         toggle.checked = this.controller.durationMatching;
+        if (!status) return;
         if (!hasBoth) status.textContent = 'Record the full target text to match durations.';
         else if (rate === null) {
             const refSpeech = this.controller.tracks?.reference?.speech;
@@ -984,12 +1101,16 @@ class ComparisonLab {
         this.destroyed = true;
         this.permissionRequestId++;
         this.isStartingRecording = false;
+        this.isStopping = false;
+        this.cancelOnStop = true;
+        clearStopWatchdog(this);
         this.clear();
         this.eventListeners.forEach(([target, type, handler, options]) => target.removeEventListener(type, handler, options));
         this.eventListeners = [];
-        if (this.mediaRecorder?.state === 'recording') this.mediaRecorder.stop();
-        this.stream?.getTracks().forEach((track) => track.stop());
-        this.stream = null;
+        if (this.mediaRecorder && this.mediaRecorder.state !== 'inactive') {
+            try { this.mediaRecorder.stop(); } catch { /* Ignore invalid state on destroy. */ }
+        }
+        this._releaseStudentMic();
         this.isRecording = false;
         this.controller?.destroy();
         this.exitFullscreen();
@@ -1080,6 +1201,9 @@ class ComparisonLab {
         this.studentRequestId++;
         this.pendingRequestController?.abort();
         this.pendingRequestController = null;
+        this.studentRequestController?.abort();
+        this.studentRequestController = null;
+        this.cancelRecording();
         this.clearParityTraces();
         this.controller?.clear();
         for (const [renderer, text] of [[this.refRenderer, 'No reference loaded'], [this.studentRenderer, 'Record to compare']]) {

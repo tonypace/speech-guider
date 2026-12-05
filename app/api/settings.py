@@ -2,7 +2,7 @@
 
 import logging
 from pathlib import Path
-from typing import Literal
+from typing import Any, Literal
 
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, Field, ValidationError
@@ -37,6 +37,16 @@ class AppSettings(BaseModel):
     remote_record_mode: Literal["toggle", "hold"] = "toggle"
     remote_bindings: RemoteBindings = Field(default_factory=RemoteBindings)
     parity_trace_enabled: bool = True
+
+    def hinter_options(self) -> dict[str, Any]:
+        """Return R4 hinter configuration options expected by SSL predictors."""
+        return {
+            "lip_enabled": self.lip_enabled,
+            "calibrate_enabled": self.calibrate_enabled,
+            "labiodental_enabled": self.labiodental_enabled,
+            "dental_enabled": self.dental_enabled,
+            "silence_mode": self.silence_mode,
+        }
 
 
 def _settings_path() -> Path:

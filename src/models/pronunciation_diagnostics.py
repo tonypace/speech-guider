@@ -80,6 +80,49 @@ _CODA_TARGET_PHONES = frozenset(
 )
 
 
+@dataclass(frozen=True)
+class _ContrastRule:
+    category_id: str
+    competitors_by_phoneme: dict[str, tuple[str, ...]]
+    include_acoustics: bool = False
+    kind_noun: str = "sound"
+
+
+_CONTRAST_RULES: tuple[_ContrastRule, ...] = (
+    _ContrastRule(
+        category_id="voiceless_dental",
+        competitors_by_phoneme={"θ": ("s", "f", "t")},
+    ),
+    _ContrastRule(
+        category_id="voiced_dental",
+        competitors_by_phoneme={"ð": ("d", "z")},
+    ),
+    _ContrastRule(
+        category_id="labiodental_glide",
+        competitors_by_phoneme={"v": ("w",), "w": ("v",)},
+    ),
+    _ContrastRule(
+        category_id="liquid_contrast",
+        competitors_by_phoneme={
+            "r": ("l", "l̩"),
+            "ɹ̩": ("l", "l̩"),
+            "l": ("r", "ɹ̩"),
+            "l̩": ("r", "ɹ̩"),
+        },
+    ),
+    _ContrastRule(
+        category_id="vowel_pairs",
+        competitors_by_phoneme={"ɪ": ("i",), "i": ("ɪ",), "æ": ("ɛ",), "ɛ": ("æ",)},
+        include_acoustics=True,
+        kind_noun="vowel",
+    ),
+)
+
+_CONTRAST_RULE_BY_PHONEME: dict[str, _ContrastRule] = {
+    phone: rule for rule in _CONTRAST_RULES for phone in rule.competitors_by_phoneme
+}
+
+
 def _span_frames(start_time: float, end_time: float, total_frames: int) -> tuple[int, int]:
     if total_frames <= 0:
         return 0, 0
@@ -149,75 +192,28 @@ def _extract_praat_vowel_acoustics(
         return {"duration_ms": round(dur_ms, 1)}
 
 
-def _articulatory_cue_for_phone(
-    target_phone: str,
+def _sample_animation_left(
     start_time: float,
     end_time: float,
     *,
     tvs_raw: np.ndarray | None = None,
     tvs_11ch: np.ndarray | None = None,
-    bypass_43d: np.ndarray | None = None,
-    labiodental_retraction: np.ndarray | None = None,
-    r5_badges: R5Stage5Badges | None = None,
-) -> tuple[str | None, dict[str, Any] | None]:
-    """Sample R5/R4 articulatory channels over an aligned span and format a brief cue."""
+) -> dict[str, Any] | None:
+    """Sample median R5/R4 articulatory channels over an aligned span for modal display."""
     tvs = tvs_11ch[:, :9] if tvs_11ch is not None else tvs_raw
     if tvs is None or len(tvs) == 0:
-        return None, None
+        return None
     s, e = _span_frames(start_time, end_time, len(tvs))
     if e <= s:
-        return None, None
-
+        return None
     seg = tvs[s:e]
-    med_9 = [round(float(v), 4) for v in np.median(seg, axis=0)]
-    animation_left = {
+    return {
         "normalization": "speaker_z_normalized",
-        "values": med_9,
+        "values": [round(float(v), 4) for v in np.median(seg, axis=0)],
     }
-    cue_parts: list[str] = []
-
-    if target_phone in {"v", "w"}:
-        lp_med = float(np.median(seg[:, 0]))
-        la_min = float(np.min(seg[:, 1]))
-        if labiodental_retraction is not None and len(labiodental_retraction) >= e:
-            ret_max = float(np.max(labiodental_retraction[s:e]))
-            cue_parts.append(f"LP={lp_med:.2f}, LA_min={la_min:.2f}, labiodental={ret_max:.2f}")
-        else:
-            cue_parts.append(f"LP={lp_med:.2f}, LA_min={la_min:.2f}")
-    elif target_phone in {"r", "ɹ̩", "l", "l̩"}:
-        lat_med = float(np.median(seg[:, 8]))
-        ttcd_min = float(np.min(seg[:, 3]))
-        cue_parts.append(f"LAT={lat_med:.2f}, TTCD_min={ttcd_min:.2f}")
-    elif target_phone in {"θ", "ð"}:
-        ttcl_med = float(np.median(seg[:, 2]))
-        ttcd_min = float(np.min(seg[:, 3]))
-        cue_parts.append(f"TTCL={ttcl_med:.2f}, TTCD_min={ttcd_min:.2f}")
-    elif (
-        target_phone in {"k", "p"}
-        and r5_badges is not None
-        and tvs_11ch is not None
-        and bypass_43d is not None
-        and "coda_kp_del" in r5_badges.badges
-    ):
-        badge = r5_badges.evaluate_badge(
-            "coda_kp_del",
-            tvs_11ch,
-            bypass_43d,
-            s,
-            e,
-            target_phone=target_phone,
-        )
-        if badge.status == "sealed_unreleased":
-            cue_parts.append(f"R5 seal reached ({badge.oral_seal_min:.2f}, unreleased)")
-        elif badge.oral_seal_reached:
-            cue_parts.append(f"R5 seal={badge.oral_seal_min:.2f}")
-        else:
-            cue_parts.append(f"R5 open seal_min={badge.oral_seal_min:.2f}")
-
-    return (", ".join(cue_parts) if cue_parts else None), animation_left
 
 
-def _comparison_prompt_for(category_id: str, word: str, target_phone: str) -> str:
+def _comparison_prompt_for(category_id: str, word: str) -> str:
     if category_id == "vowel_pairs":
         lower = word.lower()
         if lower in {"ship", "sheep"}:
@@ -282,15 +278,11 @@ def evaluate_pronunciation_diagnostics(
         cat_tested[spec.id] += 1
         if not flagged:
             return
-        _, anim_left = _articulatory_cue_for_phone(
-            pa.phoneme,
+        anim_left = _sample_animation_left(
             pa.start_time,
             pa.end_time,
             tvs_raw=tvs_raw,
             tvs_11ch=tvs_11ch,
-            bypass_43d=bypass_43d,
-            labiodental_retraction=labiodental_retraction,
-            r5_badges=r5_badges,
         )
         feedback_text = (
             f"Listen again to the end of '{word_obj.word}' — the /{pa.phoneme}/ was very quiet or dropped. {spec.description}"
@@ -313,7 +305,7 @@ def evaluate_pronunciation_diagnostics(
             "severity": severity,
             "evidence_summary": evidence_summary,
             "student_feedback": feedback_text,
-            "comparison_prompt": _comparison_prompt_for(spec.id, word_obj.word, pa.phoneme),
+            "comparison_prompt": _comparison_prompt_for(spec.id, word_obj.word),
         }
         if acoustics:
             item["acoustics"] = acoustics
@@ -349,108 +341,31 @@ def evaluate_pronunciation_diagnostics(
                 continue
             target_lp = float(mean_lp[target_id])
 
-            # 1. Voiceless dental /θ/ vs /s, f, t/
-            if pa.phoneme == "θ":
-                comp_lp, comp_phone = _max_group_lp(mean_lp, ipa_to_id, ("s", "f", "t"))
-                margin = target_lp - comp_lp
-                flagged = margin < margin_threshold
-                evidence = (
-                    f"Your /θ/ sounded closer to /{comp_phone}/." if flagged else "Clear /θ/ sound."
-                )
-                _record_item(
-                    spec_by_id["voiceless_dental"],
-                    word_obj,
-                    pa,
-                    flagged=flagged,
-                    predicted=comp_phone if flagged else "θ",
-                    margin=margin,
-                    evidence_summary=evidence,
-                )
-
-            # 2. Voiced dental /ð/ vs /d, z/
-            elif pa.phoneme == "ð":
-                comp_lp, comp_phone = _max_group_lp(mean_lp, ipa_to_id, ("d", "z"))
-                margin = target_lp - comp_lp
-                flagged = margin < margin_threshold
-                evidence = (
-                    f"Your /ð/ sounded closer to /{comp_phone}/." if flagged else "Clear /ð/ sound."
-                )
-                _record_item(
-                    spec_by_id["voiced_dental"],
-                    word_obj,
-                    pa,
-                    flagged=flagged,
-                    predicted=comp_phone if flagged else "ð",
-                    margin=margin,
-                    evidence_summary=evidence,
-                )
-
-            # 3. Labiodental vs bilabial glide /v/ <-> /w/
-            elif pa.phoneme in {"v", "w"}:
-                other = "w" if pa.phoneme == "v" else "v"
-                comp_lp, _ = _max_group_lp(mean_lp, ipa_to_id, (other,))
-                margin = target_lp - comp_lp
-                flagged = margin < margin_threshold
-                evidence = (
-                    f"Your /{pa.phoneme}/ sounded closer to /{other}/."
-                    if flagged
-                    else f"Clear /{pa.phoneme}/ sound."
-                )
-                _record_item(
-                    spec_by_id["labiodental_glide"],
-                    word_obj,
-                    pa,
-                    flagged=flagged,
-                    predicted=other if flagged else pa.phoneme,
-                    margin=margin,
-                    evidence_summary=evidence,
-                )
-
-            # 4. Liquid contrast /r, ɹ̩/ <-> /l, l̩/
-            elif pa.phoneme in {"r", "ɹ̩", "l", "l̩"}:
-                comp_group = ("l", "l̩") if pa.phoneme in {"r", "ɹ̩"} else ("r", "ɹ̩")
+            contrast_rule = _CONTRAST_RULE_BY_PHONEME.get(pa.phoneme)
+            if contrast_rule is not None:
+                comp_group = contrast_rule.competitors_by_phoneme[pa.phoneme]
                 comp_lp, comp_phone = _max_group_lp(mean_lp, ipa_to_id, comp_group)
                 margin = target_lp - comp_lp
                 flagged = margin < margin_threshold
+                acoustics: dict[str, float] | None = None
+                ac_note = ""
+                if contrast_rule.include_acoustics:
+                    acoustics = _extract_praat_vowel_acoustics(
+                        praat_sound, pa.start_time, pa.end_time
+                    )
+                    if acoustics and acoustics.get("duration_ms"):
+                        ac_note = f" ({acoustics['duration_ms']:.0f} ms)"
                 evidence = (
-                    f"Your /{pa.phoneme}/ sounded closer to /{comp_phone}/."
+                    f"Your /{pa.phoneme}/ sounded closer to /{comp_phone}/{ac_note}."
                     if flagged
-                    else f"Clear /{pa.phoneme}/ sound."
+                    else f"Clear /{pa.phoneme}/ {contrast_rule.kind_noun}{ac_note}."
                 )
                 _record_item(
-                    spec_by_id["liquid_contrast"],
+                    spec_by_id[contrast_rule.category_id],
                     word_obj,
                     pa,
                     flagged=flagged,
                     predicted=comp_phone if flagged else pa.phoneme,
-                    margin=margin,
-                    evidence_summary=evidence,
-                )
-
-            # 6. Front vowel pairs /ɪ/ vs /i/, /æ/ vs /ɛ/
-            elif pa.phoneme in {"ɪ", "i", "æ", "ɛ"}:
-                pair_map = {"ɪ": "i", "i": "ɪ", "æ": "ɛ", "ɛ": "æ"}
-                other = pair_map[pa.phoneme]
-                comp_lp, _ = _max_group_lp(mean_lp, ipa_to_id, (other,))
-                margin = target_lp - comp_lp
-                flagged = margin < margin_threshold
-                acoustics = _extract_praat_vowel_acoustics(praat_sound, pa.start_time, pa.end_time)
-                ac_note = (
-                    f" ({acoustics['duration_ms']:.0f} ms)"
-                    if acoustics and acoustics.get("duration_ms")
-                    else ""
-                )
-                evidence = (
-                    f"Your /{pa.phoneme}/ sounded closer to /{other}/{ac_note}."
-                    if flagged
-                    else f"Clear /{pa.phoneme}/ vowel{ac_note}."
-                )
-                _record_item(
-                    spec_by_id["vowel_pairs"],
-                    word_obj,
-                    pa,
-                    flagged=flagged,
-                    predicted=other if flagged else pa.phoneme,
                     margin=margin,
                     evidence_summary=evidence,
                     acoustics=acoustics,

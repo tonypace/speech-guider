@@ -396,13 +396,15 @@ mod macos {
         }
         let ctx = unsafe { &*(user_info as *const TapContext) };
 
-        if event_type == K_CG_EVENT_TAP_DISABLED_BY_TIMEOUT
-            || event_type == K_CG_EVENT_TAP_DISABLED_BY_USER_INPUT
-        {
+        if event_type == K_CG_EVENT_TAP_DISABLED_BY_TIMEOUT {
             let port = ctx.port.load(Ordering::Acquire);
             if !port.is_null() {
                 unsafe { CGEventTapEnable(port, true) };
             }
+            return event;
+        }
+        if event_type == K_CG_EVENT_TAP_DISABLED_BY_USER_INPUT {
+            ctx.state.tap_active.store(false, Ordering::Release);
             return event;
         }
 
@@ -445,27 +447,42 @@ mod macos {
         ptr::null_mut()
     }
 
+    fn run_main_and_wait(app: &AppHandle, work: impl FnOnce() + Send + 'static) -> bool {
+        if unsafe { libc::pthread_main_np() } != 0 {
+            work();
+            return true;
+        }
+        let (tx, rx) = std::sync::mpsc::sync_channel(1);
+        if app
+            .run_on_main_thread(move || {
+                work();
+                let _ = tx.send(());
+            })
+            .is_err()
+        {
+            return false;
+        }
+        let _ = rx.recv_timeout(std::time::Duration::from_millis(500));
+        true
+    }
+
     pub fn ensure_tap_if_needed(app: &AppHandle, state: &Arc<MediaKeyState>) {
         if SHUTTING_DOWN.load(Ordering::Acquire) {
             return;
         }
-        if !state.wants_tap() {
+        if !state.wants_tap() || !is_accessibility_trusted() {
             if state.tap_started.load(Ordering::Acquire) {
                 let state_arc = Arc::clone(state);
-                let _ = app.run_on_main_thread(move || {
-                    if !state_arc.wants_tap() {
+                run_main_and_wait(app, move || {
+                    if !state_arc.wants_tap() || !is_accessibility_trusted() {
                         INSTALLED_TAP.with(|tap| {
-                            if tap.borrow_mut().take().is_none() {
-                                state_arc.tap_active.store(false, Ordering::Release);
-                                state_arc.tap_started.store(false, Ordering::Release);
-                            }
+                            drop(tap.borrow_mut().take());
                         });
+                        state_arc.tap_active.store(false, Ordering::Release);
+                        state_arc.tap_started.store(false, Ordering::Release);
                     }
                 });
             }
-            return;
-        }
-        if !is_accessibility_trusted() {
             return;
         }
         if state
@@ -478,8 +495,11 @@ mod macos {
 
         let app_handle = app.clone();
         let state_arc = Arc::clone(state);
-        let dispatch_result = app.run_on_main_thread(move || {
-            if SHUTTING_DOWN.load(Ordering::Acquire) || !state_arc.wants_tap() {
+        let dispatched = run_main_and_wait(app, move || {
+            if SHUTTING_DOWN.load(Ordering::Acquire)
+                || !state_arc.wants_tap()
+                || !is_accessibility_trusted()
+            {
                 state_arc.tap_started.store(false, Ordering::Release);
                 return;
             }
@@ -531,7 +551,7 @@ mod macos {
             });
         });
 
-        if dispatch_result.is_err() {
+        if !dispatched {
             state.tap_started.store(false, Ordering::Release);
         }
     }

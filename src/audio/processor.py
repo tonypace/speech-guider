@@ -15,6 +15,8 @@ import parselmouth
 from parselmouth import Pitch
 from scipy import signal
 
+from src.audio.metrics import compute_npvi
+
 logger = logging.getLogger(__name__)
 
 # Maryn & Weenink (2015) / Praat PowerCepstrogram: Get CPPS parameters (units: dB).
@@ -238,20 +240,14 @@ class ProsodyAnalyzer:
 
         vowel_durations = [end - start for start, end in vowel_timestamps]
 
-        num_vowels = len(vowel_durations)
-        durations = np.array(vowel_durations)
-
-        differences = np.abs(durations[:-1] - durations[1:])
-        means = (durations[:-1] + durations[1:]) / 2
-
-        npvi = float(100 * np.sum(differences / means) / (num_vowels - 1))
-        if npvi < 1e-9:
-            npvi = 0.0
+        npvi = compute_npvi(vowel_durations)
+        if npvi is None:
+            return RhythmMetrics(None, vowel_durations, "insufficient_data")
 
         classification = "stress-timed" if npvi > 40 else "syllable-timed"
 
         return RhythmMetrics(
-            npvi=float(npvi),
+            npvi=npvi,
             vowel_durations=vowel_durations,
             classification=classification,
         )
@@ -329,18 +325,19 @@ class ProsodyAnalyzer:
             return 0.0
 
     def _compute_spectral_tilt(self, sound: parselmouth.Sound) -> float:
-        """Compute spectral slope (breathiness indicator)."""
+        """Compute spectral slope in dB/octave (breathiness indicator)."""
         try:
-            samples = sound.values.flatten()
-            sr = int(sound.sampling_frequency)
+            mono_sound = sound.convert_to_mono() if getattr(sound, "n_channels", 1) > 1 else sound
+            samples = mono_sound.values.flatten()
+            sr = int(mono_sound.sampling_frequency)
             spectrum = np.abs(np.fft.rfft(samples))
             freqs = np.fft.rfftfreq(len(samples), d=1.0 / sr)
             lo, hi = np.searchsorted(freqs, 100), np.searchsorted(freqs, 4000)
             if lo >= hi:
                 return 0.0
-            log_f = np.log2(freqs[lo:hi] + 1)
-            log_m = np.log(spectrum[lo:hi] + 1e-10)
-            return float(np.polyfit(log_f, log_m, 1)[0])
+            log_f = np.log2(freqs[lo:hi])
+            log_m_db = 20.0 * np.log10(spectrum[lo:hi] + 1e-10)
+            return float(np.polyfit(log_f, log_m_db, 1)[0])
         except Exception:
             logger.debug("Spectral tilt computation failed", exc_info=True)
             return 0.0

@@ -11,6 +11,7 @@ from fastapi import HTTPException
 
 TERMINAL_STATES = frozenset({"complete", "failed", "cancelled"})
 JOB_TTL_SECONDS = 300.0
+MAX_RUNNING_JOB_TTL_SECONDS = 600.0
 MAX_JOBS = 256
 HISTORY_SIZE = 64
 
@@ -48,10 +49,14 @@ _jobs: dict[str, AnalysisJob] = {}
 
 
 def expire_jobs() -> None:
-    """Expire idle reservations and finished jobs, retaining running ownership."""
-    cutoff = time.monotonic() - JOB_TTL_SECONDS
+    """Expire idle reservations, finished jobs, and abandoned long-running jobs."""
+    now = time.monotonic()
+    idle_cutoff = now - JOB_TTL_SECONDS
+    running_cutoff = now - MAX_RUNNING_JOB_TTL_SECONDS
     for key, job in list(_jobs.items()):
-        if job.status != "running" and job.updated_at < cutoff:
+        if job.status != "running" and job.updated_at < idle_cutoff:
+            del _jobs[key]
+        elif job.status == "running" and job.updated_at < running_cutoff:
             del _jobs[key]
 
 
@@ -93,3 +98,13 @@ def finish_job(job: AnalysisJob, status: str, message: str) -> None:
         raise ValueError("Job must finish in a terminal state")
     job.status = status
     job.publish(1.0 if status == "complete" else 0.0, message, status)
+
+
+def fail_pending_job(job_id: str | None, message: str) -> None:
+    """Mark an un-submitted job reservation as failed so SSE subscribers close promptly."""
+    if not job_id:
+        return
+    expire_jobs()
+    job = _jobs.get(job_id)
+    if job is not None and job.status == "pending":
+        finish_job(job, "failed", message)

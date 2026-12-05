@@ -61,10 +61,16 @@ def _save_contents_to_temp(contents: bytes, original_filename: str) -> str:
     """Own file creation and ffmpeg conversion entirely within one worker."""
     suffix = Path(original_filename).suffix.lower() or ".wav"
 
-    # Create temp file with original extension
-    with tempfile.NamedTemporaryFile(delete=False, suffix=suffix) as tmp_file:
-        tmp_file.write(contents)
-        tmp_path = tmp_file.name
+    # Create temp file with original extension, cleaning up if write throws.
+    tmp_path: str | None = None
+    try:
+        with tempfile.NamedTemporaryFile(delete=False, suffix=suffix) as tmp_file:
+            tmp_path = tmp_file.name
+            tmp_file.write(contents)
+    except Exception:
+        if tmp_path is not None:
+            cleanup_temp_file(tmp_path)
+        raise
 
     logger.debug("Saved upload: %s (%d bytes, format: %s)", tmp_path, len(contents), suffix)
 
@@ -102,7 +108,14 @@ def _convert_to_wav(input_path: str) -> str:
     Raises:
         AudioConversionError: If conversion fails
     """
-    wav_path = str(Path(input_path).with_suffix(".wav"))
+    candidate_wav = Path(input_path).with_suffix(".wav")
+    if candidate_wav.exists() and str(candidate_wav) != input_path:
+        with tempfile.NamedTemporaryFile(
+            delete=False, suffix=".wav", dir=str(Path(input_path).parent)
+        ) as wav_tmp:
+            wav_path = wav_tmp.name
+    else:
+        wav_path = str(candidate_wav)
     conversion_succeeded = False
 
     try:

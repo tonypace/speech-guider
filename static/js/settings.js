@@ -7,100 +7,29 @@ import {
     normalizeRemoteKey,
 } from './remote_controller.js';
 
-function initializeSettings() {
-    const form = document.getElementById('settings-form');
-    if (!form) return;
-    const contact = document.getElementById('settings-contact');
-    const lip = document.getElementById('settings-lip');
-    const calibrate = document.getElementById('settings-calibrate');
-    const labiodental = document.getElementById('settings-labiodental');
-    const dental = document.getElementById('settings-dental');
-    const silenceMode = document.getElementById('settings-silence-mode');
-    const enabled = document.getElementById('settings-mic-enabled');
-    const devices = document.getElementById('settings-mic-device');
-    const refresh = document.getElementById('settings-refresh-devices');
-    const test = document.getElementById('settings-mic-test');
-    const player = document.getElementById('settings-test-playback');
-    const level = document.getElementById('settings-mic-level');
-    const status = document.getElementById('settings-mic-status');
-    const saveStatus = document.getElementById('settings-save-status');
-    const save = document.getElementById('settings-save');
-    const remoteEnabled = document.getElementById('settings-remote-enabled');
-    const remoteRecordMode = document.getElementById('settings-remote-record-mode');
-    const remoteStatus = document.getElementById('settings-remote-status');
-    const remoteMacosBox = document.getElementById('settings-remote-macos-box');
-    const remotePermissionStatus = document.getElementById('settings-remote-permission-status');
-    const remotePermissionBtn = document.getElementById('settings-remote-permission-btn');
-    const remotePermissionRefresh = document.getElementById('settings-remote-permission-refresh');
-    const assignButtons = Array.from(form.querySelectorAll('[data-remote-assign]'));
-    const clearButtons = Array.from(form.querySelectorAll('[data-remote-clear]'));
-    const capture = {};
-    let inputs = [];
-    let generation = 0;
-    let timer;
-    let animation;
-    let url;
-    let recorder;
-    let learningAction = null;
-    let fallbackLearnListener = null;
-    const remoteBindings = { ...DEFAULT_REMOTE_BINDINGS };
-
-    const updateMicrophoneControls = () => {
-        devices.disabled = !enabled.checked;
-        refresh.disabled = !enabled.checked;
-        test.disabled = !enabled.checked;
+function applyRemoteSettingsLive({ remoteEnabled, remoteRecordMode, remoteBindings }) {
+    const previous = getSettings();
+    const next = {
+        ...previous,
+        remote_enabled: remoteEnabled ? remoteEnabled.checked : (previous.remote_enabled !== false),
+        remote_record_mode: remoteRecordMode
+            ? (remoteRecordMode.value === 'hold' ? 'hold' : 'toggle')
+            : (previous.remote_record_mode === 'hold' ? 'hold' : 'toggle'),
+        remote_bindings: { ...remoteBindings },
     };
+    window.__SPEECH_GUIDER_SETTINGS__ = next;
+    window.dispatchEvent(new CustomEvent('speechguider:settingschange', { detail: { previous, next } }));
+    return { previous, next };
+}
 
-    const renderRemoteBindings = () => {
-        const isRemoteOn = remoteEnabled ? remoteEnabled.checked : true;
-        if (remoteRecordMode) remoteRecordMode.disabled = !isRemoteOn;
-        for (const action of REMOTE_ACTIONS) {
-            const badge = form.querySelector(`[data-remote-binding="${action}"]`);
-            if (badge) badge.textContent = formatRemoteKeyLabel(remoteBindings[action]);
-        }
-        assignButtons.forEach((btn) => {
-            const action = btn.getAttribute('data-remote-assign');
-            const isListening = learningAction === action;
-            btn.disabled = !isRemoteOn;
-            btn.textContent = isListening ? 'Press remote button…' : 'Assign button';
-            btn.classList.toggle('bg-blue-600', isListening);
-            btn.classList.toggle('text-white', isListening);
-            btn.classList.toggle('text-blue-600', !isListening);
-        });
-        clearButtons.forEach((btn) => {
-            const action = btn.getAttribute('data-remote-clear');
-            btn.disabled = !isRemoteOn || !remoteBindings[action];
-        });
-    };
-
-    const stopLearning = (message = '', { syncNative = true } = {}) => {
-        learningAction = null;
-        if (fallbackLearnListener) {
-            document.removeEventListener('keydown', fallbackLearnListener, true);
-            fallbackLearnListener = null;
-        }
-        if (syncNative) {
-            window.remoteController?.setLearningCallback?.(null);
-        }
-        if (remoteStatus && message) remoteStatus.textContent = message;
-        renderRemoteBindings();
-    };
-
-    const applyRemoteSettingsLive = () => {
-        const previous = getSettings();
-        const next = {
-            ...previous,
-            remote_enabled: remoteEnabled ? remoteEnabled.checked : (previous.remote_enabled !== false),
-            remote_record_mode: remoteRecordMode
-                ? (remoteRecordMode.value === 'hold' ? 'hold' : 'toggle')
-                : (previous.remote_record_mode === 'hold' ? 'hold' : 'toggle'),
-            remote_bindings: { ...remoteBindings },
-        };
-        window.__SPEECH_GUIDER_SETTINGS__ = next;
-        window.dispatchEvent(new CustomEvent('speechguider:settingschange', { detail: { previous, next } }));
-        return { previous, next };
-    };
-
+function createSettingsPersister({
+    saveStatus,
+    remoteStatus,
+    draft,
+    remoteEnabled,
+    remoteRecordMode,
+    remoteBindings,
+}) {
     let persistSeq = 0;
     let inFlightPersist = null;
     let pendingPersist = null;
@@ -123,13 +52,6 @@ function initializeSettings() {
             if (seq === persistSeq) {
                 window.__SPEECH_GUIDER_SETTINGS__ = next;
                 window.dispatchEvent(new CustomEvent('speechguider:settingschange', { detail: { previous, next } }));
-                if (previous?.parity_trace_enabled && !next?.parity_trace_enabled) {
-                    void Promise.resolve(fetch('/api/parity-trace/clear', {
-                        method: 'POST',
-                        headers: { 'Content-Type': 'application/json' },
-                        body: JSON.stringify({}),
-                    })).catch(() => {});
-                }
                 if (saveStatus) saveStatus.textContent = 'Settings saved.';
                 if (remoteStatus && savedMessage) remoteStatus.textContent = savedMessage;
             }
@@ -167,8 +89,92 @@ function initializeSettings() {
     };
 
     const persistRemoteSettings = (savedMessage = '', fallbackMessage = '') => {
-        const { previous } = applyRemoteSettingsLive();
+        const { previous } = applyRemoteSettingsLive({
+            remoteEnabled,
+            remoteRecordMode,
+            remoteBindings,
+        });
         return persistSettings({ savedMessage, fallbackMessage, previousOverride: previous });
+    };
+
+    return { persistSettings, persistRemoteSettings };
+}
+
+function createRemoteBindingController({
+    form,
+    remoteEnabled,
+    remoteRecordMode,
+    remoteStatus,
+    remoteMacosBox,
+    remotePermissionStatus,
+    remotePermissionBtn,
+    remotePermissionRefresh,
+    assignButtons,
+    clearButtons,
+    remoteBindings,
+    persistRemoteSettings,
+}) {
+    let learningAction = null;
+    let fallbackLearnListener = null;
+
+    const renderRemoteBindings = () => {
+        const isRemoteOn = remoteEnabled ? remoteEnabled.checked : true;
+        if (remoteRecordMode) remoteRecordMode.disabled = !isRemoteOn;
+        for (const action of REMOTE_ACTIONS) {
+            const badge = form.querySelector(`[data-remote-binding="${action}"]`);
+            if (badge) badge.textContent = formatRemoteKeyLabel(remoteBindings[action]);
+        }
+        assignButtons.forEach((btn) => {
+            const action = btn.getAttribute('data-remote-assign');
+            const isListening = learningAction === action;
+            btn.disabled = !isRemoteOn;
+            btn.textContent = isListening ? 'Press remote button…' : 'Assign button';
+            btn.classList.toggle('bg-blue-600', isListening);
+            btn.classList.toggle('text-white', isListening);
+            btn.classList.toggle('text-blue-600', !isListening);
+        });
+        clearButtons.forEach((btn) => {
+            const action = btn.getAttribute('data-remote-clear');
+            btn.disabled = !isRemoteOn || !remoteBindings[action];
+        });
+    };
+
+    const stopLearning = (message = '', { syncNative = true } = {}) => {
+        learningAction = null;
+        if (fallbackLearnListener) {
+            document.removeEventListener('keydown', fallbackLearnListener, true);
+            fallbackLearnListener = null;
+        }
+        if (syncNative) {
+            window.remoteController?.setLearningCallback?.(null);
+        }
+        if (remoteStatus && message) remoteStatus.textContent = message;
+        renderRemoteBindings();
+    };
+
+    const refreshMacosPermission = async (requestPrompt = false) => {
+        if (!remoteMacosBox || !window.remoteController) return;
+        const result = requestPrompt
+            ? await window.remoteController.requestMediaKeyPermission()
+            : await window.remoteController.getMediaKeyStatus();
+        if (!result?.supported) {
+            remoteMacosBox.classList.add('hidden');
+            return;
+        }
+        remoteMacosBox.classList.remove('hidden');
+        if (result.permission_granted) {
+            if (remotePermissionStatus) {
+                remotePermissionStatus.textContent = result.tap_active
+                    ? 'macOS volume & media button capture is active while Speech Guider is focused.'
+                    : 'macOS Accessibility permission granted. Click Assign button and press a volume/media button to start capture.';
+            }
+            if (remotePermissionBtn) remotePermissionBtn.hidden = true;
+        } else {
+            if (remotePermissionStatus) {
+                remotePermissionStatus.textContent = 'macOS Accessibility permission is not active for this app build. In System Settings → Privacy & Security → Accessibility, remove (−) and re-add (+) Speech Guider (toggling off/on is not enough after a rebuild), then click Re-check permission.';
+            }
+            if (remotePermissionBtn) remotePermissionBtn.hidden = false;
+        }
     };
 
     const applyLearnedKey = (action, result) => {
@@ -231,67 +237,88 @@ function initializeSettings() {
         }
     };
 
-    const refreshMacosPermission = async (requestPrompt = false) => {
-        if (!remoteMacosBox || !window.remoteController) return;
-        const result = requestPrompt
-            ? await window.remoteController.requestMediaKeyPermission()
-            : await window.remoteController.getMediaKeyStatus();
-        if (!result?.supported) {
-            remoteMacosBox.classList.add('hidden');
-            return;
-        }
-        remoteMacosBox.classList.remove('hidden');
-        if (result.permission_granted) {
-            if (remotePermissionStatus) {
-                remotePermissionStatus.textContent = result.tap_active
-                    ? 'macOS volume & media button capture is active while Speech Guider is focused.'
-                    : 'macOS Accessibility permission granted. Click Assign button and press a volume/media button to start capture.';
-            }
-            if (remotePermissionBtn) remotePermissionBtn.hidden = true;
-        } else {
-            if (remotePermissionStatus) {
-                remotePermissionStatus.textContent = 'macOS Accessibility permission is not active for this app build. In System Settings → Privacy & Security → Accessibility, remove (−) and re-add (+) Speech Guider (toggling off/on is not enough after a rebuild), then click Re-check permission.';
-            }
-            if (remotePermissionBtn) remotePermissionBtn.hidden = false;
-        }
+    const bindEvents = () => {
+        remoteEnabled?.addEventListener('change', () => {
+            if (!remoteEnabled.checked) stopLearning();
+            renderRemoteBindings();
+            void persistRemoteSettings();
+        });
+        remoteRecordMode?.addEventListener('change', () => {
+            void persistRemoteSettings();
+        });
+        assignButtons.forEach((btn) => {
+            btn.addEventListener('click', () => {
+                const action = btn.getAttribute('data-remote-assign');
+                if (action) startLearning(action);
+            });
+        });
+        clearButtons.forEach((btn) => {
+            btn.addEventListener('click', () => {
+                const action = btn.getAttribute('data-remote-clear');
+                if (!action) return;
+                if (learningAction === action) stopLearning();
+                remoteBindings[action] = '';
+                renderRemoteBindings();
+                if (remoteStatus) remoteStatus.textContent = 'Binding cleared. Click Save settings to keep.';
+                void persistRemoteSettings('Binding cleared and saved.', 'Binding cleared. Click Save settings to keep.');
+            });
+        });
+        remotePermissionBtn?.addEventListener('click', () => {
+            void refreshMacosPermission(true);
+        });
+        remotePermissionRefresh?.addEventListener('click', () => {
+            void refreshMacosPermission(false);
+        });
+    };
+
+    return {
+        renderRemoteBindings,
+        stopLearning,
+        refreshMacosPermission,
+        bindEvents,
+    };
+}
+
+function createMicTestController({
+    enabled,
+    devices,
+    refresh,
+    test,
+    player,
+    level,
+    status,
+    getDraft,
+    persistSettings,
+}) {
+    const capture = {};
+    let inputs = [];
+    let generation = 0;
+    let timer;
+    let animation;
+    let url;
+    let recorder;
+    let refreshInFlight = false;
+
+    const updateMicrophoneControls = () => {
+        devices.disabled = !enabled.checked;
+        refresh.disabled = !enabled.checked;
+        test.disabled = !enabled.checked;
     };
 
     const renderDevices = async (id, label) => {
         inputs = await listMicrophones();
-        const selected = inputs.find(device => device.deviceId && device.deviceId === id);
-        const matchingLabels = label ? inputs.filter(device => device.deviceId && device.label === label) : [];
+        const selected = inputs.find((device) => device.deviceId && device.deviceId === id);
+        const matchingLabels = label ? inputs.filter((device) => device.deviceId && device.label === label) : [];
         const matchedId = selected?.deviceId || (matchingLabels.length === 1 ? matchingLabels[0].deviceId : id);
         devices.replaceChildren(new Option('System default', ''));
-        inputs.filter(device => device.deviceId).forEach((device, index) => {
+        inputs.filter((device) => device.deviceId).forEach((device, index) => {
             devices.add(new Option(device.label || `Microphone ${index + 1}`, device.deviceId));
         });
-        if (matchedId && !Array.from(devices.options).some(option => option.value === matchedId)) {
+        if (matchedId && !Array.from(devices.options).some((option) => option.value === matchedId)) {
             devices.add(new Option(`${label || 'Saved microphone'} (unavailable)`, matchedId));
         }
         devices.value = matchedId || '';
     };
-
-    const draft = () => ({
-        contact_enabled: contact.checked,
-        lip_enabled: lip ? lip.checked : (getSettings().lip_enabled !== false),
-        calibrate_enabled: calibrate ? calibrate.checked : (getSettings().calibrate_enabled !== false),
-        labiodental_enabled: labiodental ? labiodental.checked : (getSettings().labiodental_enabled !== false),
-        dental_enabled: dental ? dental.checked : Boolean(getSettings().dental_enabled),
-        silence_mode: silenceMode
-            ? (['off', 'reviewed', 'expanded'].includes(silenceMode.value) ? silenceMode.value : 'reviewed')
-            : (getSettings().silence_mode || 'reviewed'),
-        microphone_enabled: enabled.checked,
-        microphone_device_id: devices.value,
-        microphone_label: inputs.find(device => device.deviceId === devices.value)?.label || (
-            devices.value && devices.value === getSettings().microphone_device_id ? getSettings().microphone_label : ''
-        ) || '',
-        remote_enabled: remoteEnabled ? remoteEnabled.checked : (getSettings().remote_enabled !== false),
-        remote_record_mode: remoteRecordMode
-            ? (remoteRecordMode.value === 'hold' ? 'hold' : 'toggle')
-            : (getSettings().remote_record_mode === 'hold' ? 'hold' : 'toggle'),
-        remote_bindings: { ...remoteBindings },
-        parity_trace_enabled: true,
-    });
 
     const stopTest = () => {
         generation++;
@@ -320,60 +347,7 @@ function initializeSettings() {
         status.textContent = '';
     };
 
-    window.addEventListener('beforeunload', () => {
-        closeTest();
-        stopLearning();
-    });
-    window.addEventListener('speechguider:tabchange', event => {
-        if (event.detail !== 'settings') {
-            closeTest();
-            stopLearning();
-        } else {
-            void refreshMacosPermission(false);
-        }
-    });
-    remoteEnabled?.addEventListener('change', () => {
-        if (!remoteEnabled.checked) stopLearning();
-        renderRemoteBindings();
-        void persistRemoteSettings();
-    });
-    remoteRecordMode?.addEventListener('change', () => {
-        void persistRemoteSettings();
-    });
-    assignButtons.forEach((btn) => {
-        btn.addEventListener('click', () => {
-            const action = btn.getAttribute('data-remote-assign');
-            if (action) startLearning(action);
-        });
-    });
-    clearButtons.forEach((btn) => {
-        btn.addEventListener('click', () => {
-            const action = btn.getAttribute('data-remote-clear');
-            if (!action) return;
-            if (learningAction === action) stopLearning();
-            remoteBindings[action] = '';
-            renderRemoteBindings();
-            if (remoteStatus) remoteStatus.textContent = 'Binding cleared. Click Save settings to keep.';
-            void persistRemoteSettings('Binding cleared and saved.', 'Binding cleared. Click Save settings to keep.');
-        });
-    });
-    remotePermissionBtn?.addEventListener('click', () => {
-        void refreshMacosPermission(true);
-    });
-    remotePermissionRefresh?.addEventListener('click', () => {
-        void refreshMacosPermission(false);
-    });
-    enabled.addEventListener('change', () => {
-        if (!enabled.checked) closeTest();
-        updateMicrophoneControls();
-        void persistSettings();
-    });
-    devices.addEventListener('change', () => {
-        closeTest();
-        void persistSettings();
-    });
-    let refreshInFlight = false;
-    async function refreshMicrophones() {
+    const refreshMicrophones = async () => {
         if (!enabled.checked || refreshInFlight) return;
         refreshInFlight = true;
         closeTest();
@@ -384,26 +358,19 @@ function initializeSettings() {
         try {
             stream = await openMicrophone({ microphone_enabled: enabled.checked });
             if (request !== generation) return;
-            const selection = draft();
+            const selection = getDraft();
             await renderDevices(selection.microphone_device_id, selection.microphone_label);
             if (request === generation) status.textContent = 'Microphone list refreshed.';
         } catch (error) {
             if (request === generation) status.textContent = microphoneError(error);
         } finally {
-            stream?.getTracks().forEach(track => track.stop());
+            stream?.getTracks().forEach((track) => track.stop());
             refreshInFlight = false;
             updateMicrophoneControls();
         }
-    }
+    };
 
-    refresh.addEventListener('click', refreshMicrophones);
-    window.addEventListener('speechguider:tabchange', (event) => {
-        if (event.detail === 'settings' && enabled.checked) {
-            void refreshMicrophones();
-        }
-    });
-
-    test.addEventListener('click', async () => {
+    const runTestClick = async () => {
         if (test.textContent === 'Cancel test') {
             closeTest();
             return;
@@ -416,9 +383,9 @@ function initializeSettings() {
             const context = new (window.AudioContext || window.webkitAudioContext)();
             capture.audioContext = context;
             void context.resume().catch(() => {});
-            const stream = await openMicrophone(draft());
+            const stream = await openMicrophone(getDraft());
             if (request !== generation) {
-                stream.getTracks().forEach(track => track.stop());
+                stream.getTracks().forEach((track) => track.stop());
                 return;
             }
             capture.stream = stream;
@@ -435,7 +402,7 @@ function initializeSettings() {
             };
             recorder = new MediaRecorder(stream);
             const chunks = [];
-            recorder.ondataavailable = event => { if (event.data.size) chunks.push(event.data); };
+            recorder.ondataavailable = (event) => { if (event.data.size) chunks.push(event.data); };
             const name = stream.getAudioTracks()[0]?.label || 'Selected microphone';
             const mimeType = recorder.mimeType;
             recorder.onstop = () => {
@@ -464,12 +431,146 @@ function initializeSettings() {
             stopTest();
             status.textContent = microphoneError(error);
         }
+    };
+
+    const bindEvents = () => {
+        enabled.addEventListener('change', () => {
+            if (!enabled.checked) closeTest();
+            updateMicrophoneControls();
+            void persistSettings();
+        });
+        devices.addEventListener('change', () => {
+            closeTest();
+            void persistSettings();
+        });
+        refresh.addEventListener('click', refreshMicrophones);
+        window.addEventListener('speechguider:tabchange', (event) => {
+            if (event.detail === 'settings' && enabled.checked) {
+                void refreshMicrophones();
+            }
+        });
+        test.addEventListener('click', runTestClick);
+    };
+
+    const resolveSelectedLabel = () => (
+        inputs.find((device) => device.deviceId === devices.value)?.label
+        || (devices.value && devices.value === getSettings().microphone_device_id ? getSettings().microphone_label : '')
+        || ''
+    );
+
+    return {
+        updateMicrophoneControls,
+        renderDevices,
+        closeTest,
+        bindEvents,
+        resolveSelectedLabel,
+    };
+}
+
+function initializeSettings() {
+    const form = document.getElementById('settings-form');
+    if (!form) return;
+    const contact = document.getElementById('settings-contact');
+    const lip = document.getElementById('settings-lip');
+    const calibrate = document.getElementById('settings-calibrate');
+    const labiodental = document.getElementById('settings-labiodental');
+    const dental = document.getElementById('settings-dental');
+    const silenceMode = document.getElementById('settings-silence-mode');
+    const enabled = document.getElementById('settings-mic-enabled');
+    const devices = document.getElementById('settings-mic-device');
+    const refresh = document.getElementById('settings-refresh-devices');
+    const test = document.getElementById('settings-mic-test');
+    const player = document.getElementById('settings-test-playback');
+    const level = document.getElementById('settings-mic-level');
+    const status = document.getElementById('settings-mic-status');
+    const saveStatus = document.getElementById('settings-save-status');
+    const save = document.getElementById('settings-save');
+    const remoteEnabled = document.getElementById('settings-remote-enabled');
+    const remoteRecordMode = document.getElementById('settings-remote-record-mode');
+    const remoteStatus = document.getElementById('settings-remote-status');
+    const remoteMacosBox = document.getElementById('settings-remote-macos-box');
+    const remotePermissionStatus = document.getElementById('settings-remote-permission-status');
+    const remotePermissionBtn = document.getElementById('settings-remote-permission-btn');
+    const remotePermissionRefresh = document.getElementById('settings-remote-permission-refresh');
+    const assignButtons = Array.from(form.querySelectorAll('[data-remote-assign]'));
+    const clearButtons = Array.from(form.querySelectorAll('[data-remote-clear]'));
+    const remoteBindings = { ...DEFAULT_REMOTE_BINDINGS };
+
+    let micController;
+    const draft = () => ({
+        contact_enabled: contact.checked,
+        lip_enabled: lip ? lip.checked : (getSettings().lip_enabled !== false),
+        calibrate_enabled: calibrate ? calibrate.checked : (getSettings().calibrate_enabled !== false),
+        labiodental_enabled: labiodental ? labiodental.checked : (getSettings().labiodental_enabled !== false),
+        dental_enabled: dental ? dental.checked : Boolean(getSettings().dental_enabled),
+        silence_mode: silenceMode
+            ? (['off', 'reviewed', 'expanded'].includes(silenceMode.value) ? silenceMode.value : 'reviewed')
+            : (getSettings().silence_mode || 'reviewed'),
+        microphone_enabled: enabled.checked,
+        microphone_device_id: devices.value,
+        microphone_label: micController.resolveSelectedLabel(),
+        remote_enabled: remoteEnabled ? remoteEnabled.checked : (getSettings().remote_enabled !== false),
+        remote_record_mode: remoteRecordMode
+            ? (remoteRecordMode.value === 'hold' ? 'hold' : 'toggle')
+            : (getSettings().remote_record_mode === 'hold' ? 'hold' : 'toggle'),
+        remote_bindings: { ...remoteBindings },
+        parity_trace_enabled: true,
     });
 
-    form.addEventListener('submit', async event => {
+    const { persistSettings, persistRemoteSettings } = createSettingsPersister({
+        saveStatus,
+        remoteStatus,
+        draft,
+        remoteEnabled,
+        remoteRecordMode,
+        remoteBindings,
+    });
+    const remoteController = createRemoteBindingController({
+        form,
+        remoteEnabled,
+        remoteRecordMode,
+        remoteStatus,
+        remoteMacosBox,
+        remotePermissionStatus,
+        remotePermissionBtn,
+        remotePermissionRefresh,
+        assignButtons,
+        clearButtons,
+        remoteBindings,
+        persistRemoteSettings,
+    });
+    micController = createMicTestController({
+        enabled,
+        devices,
+        refresh,
+        test,
+        player,
+        level,
+        status,
+        getDraft: draft,
+        persistSettings,
+    });
+
+    window.addEventListener('beforeunload', () => {
+        micController.closeTest();
+        remoteController.stopLearning();
+    });
+    window.addEventListener('speechguider:tabchange', (event) => {
+        if (event.detail !== 'settings') {
+            micController.closeTest();
+            remoteController.stopLearning();
+        } else {
+            void remoteController.refreshMacosPermission(false);
+        }
+    });
+
+    remoteController.bindEvents();
+    micController.bindEvents();
+
+    form.addEventListener('submit', async (event) => {
         event.preventDefault();
         if (save.disabled) return;
-        closeTest();
+        micController.closeTest();
         save.disabled = true;
         try {
             await persistSettings();
@@ -514,10 +615,10 @@ function initializeSettings() {
         remoteBindings[action] = normalizeRemoteKey(settings.remote_bindings?.[action] || '');
     }
     updateArticulationControls();
-    updateMicrophoneControls();
-    renderRemoteBindings();
-    void refreshMacosPermission(false);
-    renderDevices(settings.microphone_device_id, settings.microphone_label).catch(error => {
+    micController.updateMicrophoneControls();
+    remoteController.renderRemoteBindings();
+    void remoteController.refreshMacosPermission(false);
+    micController.renderDevices(settings.microphone_device_id, settings.microphone_label).catch((error) => {
         status.textContent = microphoneError(error);
     });
 }

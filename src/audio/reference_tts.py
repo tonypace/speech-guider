@@ -15,6 +15,8 @@ import os
 import re
 import subprocess
 import tempfile
+import threading
+import time
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
 from pathlib import Path
@@ -245,21 +247,32 @@ class OmniVoiceTTSProvider(TTSProvider):
         *,
         ref_wav: str | None = None,
         ref_text_path: str | None = None,
+        timeout_seconds: float = 120.0,
+        cancel_event: threading.Event | None = None,
     ) -> None:
+        kwargs: dict[str, Any] = {"input": chunk_text, "timeout": timeout_seconds}
+        if cancel_event is not None:
+            kwargs["cancel_event"] = cancel_event
         try:
             result = run_command(
                 self._build_command(
                     chunk_text, out_wav, ref_wav=ref_wav, ref_text_path=ref_text_path
                 ),
-                input=chunk_text,
-                timeout=120,
+                **kwargs,
             )
-        except subprocess.TimeoutExpired:
-            raise RuntimeError("omnivoice-tts timed out after 120s")
+        except subprocess.TimeoutExpired as exc:
+            raise RuntimeError(f"omnivoice-tts timed out after {int(timeout_seconds)}s") from exc
         if result.returncode != 0:
             raise RuntimeError(f"omnivoice-tts failed (exit {result.returncode}): {result.stderr}")
 
-    def synthesize(self, text: str, output_sample_rate: int = 8000) -> ReferenceAudio:
+    def synthesize(
+        self,
+        text: str,
+        output_sample_rate: int = 8000,
+        *,
+        cancel_event: threading.Event | None = None,
+        total_timeout_seconds: float | None = None,
+    ) -> ReferenceAudio:
         import soundfile as sf  # type: ignore[import-untyped]
 
         from src.audio.processor import resample_audio, to_mono_float32
@@ -267,12 +280,26 @@ class OmniVoiceTTSProvider(TTSProvider):
         chunks = split_tts_chunks(text)
         if not chunks:
             raise ValueError("Text cannot be empty")
+        total_budget = (
+            total_timeout_seconds
+            if total_timeout_seconds is not None
+            else float(os.environ.get("OMNIVOICE_TOTAL_TIMEOUT", "180.0"))
+        )
+        deadline = time.monotonic() + max(1.0, total_budget)
 
         if len(chunks) == 1:
             with tempfile.NamedTemporaryFile(suffix=".wav", delete=False) as wav:
                 wav_path = wav.name
             try:
-                self._synthesize_chunk(chunks[0], wav_path)
+                if cancel_event is not None and cancel_event.is_set():
+                    raise InterruptedError("Synthesis cancelled")
+                chunk_timeout = min(120.0, max(1.0, deadline - time.monotonic()))
+                self._synthesize_chunk(
+                    chunks[0],
+                    wav_path,
+                    timeout_seconds=chunk_timeout,
+                    cancel_event=cancel_event,
+                )
                 audio_data, orig_rate = sf.read(wav_path, dtype="float32")
                 audio_data = resample_audio(
                     to_mono_float32(audio_data), orig_rate, output_sample_rate
@@ -289,12 +316,21 @@ class OmniVoiceTTSProvider(TTSProvider):
                 segments: list[np.ndarray] = []
                 base_rate: int | None = None
                 for idx, chunk_text in enumerate(chunks):
+                    if cancel_event is not None and cancel_event.is_set():
+                        raise InterruptedError("Synthesis cancelled")
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0:
+                        raise RuntimeError(
+                            f"omnivoice-tts exceeded total synthesis budget of {int(total_budget)}s"
+                        )
                     out_path = ref_wav_path if idx == 0 else str(tmp_root / f"chunk_{idx}.wav")
                     self._synthesize_chunk(
                         chunk_text,
                         out_path,
                         ref_wav=ref_wav_path if idx > 0 else None,
                         ref_text_path=ref_txt_path if idx > 0 else None,
+                        timeout_seconds=min(120.0, max(1.0, remaining)),
+                        cancel_event=cancel_event,
                     )
                     chunk_audio, chunk_rate = sf.read(out_path, dtype="float32")
                     mono_chunk = to_mono_float32(chunk_audio)

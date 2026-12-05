@@ -31,7 +31,7 @@ export function showAnalysisTrajectory(container, trajectory, blob, options = {}
             <p class="text-xs text-gray-500">${subtitle}</p>
         </div>
         <div class="mt-3 flex flex-wrap items-center gap-3" data-playback>
-            <audio ${review ? 'hidden' : 'controls'} preload="metadata" class="max-w-full"></audio>
+            <audio ${review ? 'hidden' : 'controls'} preload="${review ? 'auto' : 'metadata'}" class="max-w-full"></audio>
             ${review ? '<button type="button" data-review-play>Play synced</button><span>Hear</span><button type="button" data-review-voice="you" aria-pressed="true">You</button><button type="button" data-review-voice="reference" aria-pressed="false" disabled>Reference</button><button type="button" data-review-voice="silent" aria-pressed="false">Animation only</button>' : ''}
             <label class="text-base text-gray-700">Playback speed
                 <select class="rounded border px-2 py-1 text-base">
@@ -243,6 +243,7 @@ export function showAnalysisTrajectory(container, trajectory, blob, options = {}
     };
     window.addEventListener('speechguider:tabchange', onTabChange);
     slider.oninput = () => {
+        if (referenceReview?.pending) return;
         const index = Math.floor((referenceReview?.clampTime(Number(slider.value) / rate) ?? Number(slider.value) / rate) * rate);
         render(index);
         if (url) {

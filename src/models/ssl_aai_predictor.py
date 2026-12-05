@@ -245,8 +245,11 @@ class SSLAAIPredictor:
         calibrate_enabled: bool | None = None,
         labiodental_enabled: bool | None = None,
         silence_mode: str | None = None,
+        capture_parity: bool = False,
+        **_: Any,
     ) -> dict[str, Any]:
         """Return raw/display trajectories and sample-clock centers for one clip."""
+        del capture_parity
         with self._lock, torch.inference_mode():
             if not self._loaded:
                 raise RuntimeError("Predictor not loaded. Call load() first.")

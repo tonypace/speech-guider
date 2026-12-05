@@ -218,18 +218,9 @@ def _normalize_prominences(raw_scores: list[float]) -> list[float]:
 
 def _compute_vocalic_npvi(durations: list[float]) -> float | None:
     """Compute normalized Pairwise Variability Index (nPVI) over vocalic durations."""
-    valid = [float(d) for d in durations if d > 0.0]
-    if len(valid) < 2:
-        return None
-    diffs: list[float] = []
-    for idx in range(len(valid) - 1):
-        d1, d2 = valid[idx], valid[idx + 1]
-        mean_d = 0.5 * (d1 + d2)
-        if mean_d > 0.0:
-            diffs.append(abs(d1 - d2) / mean_d)
-    if not diffs:
-        return None
-    return round(float(100.0 * sum(diffs) / len(diffs)), 2)
+    from src.audio.metrics import compute_npvi
+
+    return compute_npvi(durations, decimals=2)
 
 
 def _build_praat_pitch(sound: parselmouth.Sound) -> parselmouth.Pitch:

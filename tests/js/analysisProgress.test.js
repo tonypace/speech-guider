@@ -18,7 +18,10 @@ describe('analysis progress reservation', () => {
         }));
         const update = vi.fn();
         const progress = await openAnalysisProgress(update);
-        expect(fetch).toHaveBeenCalledWith('/api/analysis-jobs', { method: 'POST' });
+        expect(fetch).toHaveBeenCalledWith(
+            '/api/analysis-jobs',
+            expect.objectContaining({ method: 'POST', signal: expect.any(AbortSignal) }),
+        );
         expect(Source).toHaveBeenCalledWith('/api/progress/reserved');
         expect(progress.jobId).toBe('reserved');
         handlers.progress({ data: '{"message":"Running","progress":0.6}' });

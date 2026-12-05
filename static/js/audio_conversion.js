@@ -1,13 +1,85 @@
-/** Decode an upload using a temporary context, releasing it even on failure. */
-export async function convertAudioToWav(audioBlob, sampleRate, encode) {
+const DEFAULT_DECODE_TIMEOUT_MS = 10000;
+const CLOSE_TIMEOUT_MS = 1000;
+
+function raceTimeout(promise, ms, message) {
+    let timer = null;
+    const timeout = new Promise((_, reject) => {
+        timer = setTimeout(() => reject(new Error(message)), ms);
+    });
+    return Promise.race([promise, timeout]).finally(() => {
+        if (timer !== null) clearTimeout(timer);
+    });
+}
+
+/** Decode an upload using an offline context when available, releasing it even on failure. */
+export async function convertAudioToWav(audioBlob, sampleRate, encode, { timeoutMs = DEFAULT_DECODE_TIMEOUT_MS } = {}) {
     const arrayBuffer = await audioBlob.arrayBuffer();
-    const context = new (window.AudioContext || window.webkitAudioContext)({ sampleRate });
+    const OfflineCtx = window.OfflineAudioContext || window.webkitOfflineAudioContext;
+    const AudioCtx = window.AudioContext || window.webkitAudioContext;
+    const context = OfflineCtx
+        ? new OfflineCtx(1, 1, sampleRate)
+        : new AudioCtx({ sampleRate });
     try {
-        const buffer = await context.decodeAudioData(arrayBuffer);
+        const buffer = await raceTimeout(
+            context.decodeAudioData(arrayBuffer),
+            timeoutMs,
+            'Audio decoding timed out.',
+        );
         return encode(buffer, buffer.length);
     } finally {
-        await context.close();
+        if (typeof context.close === 'function') {
+            try {
+                await raceTimeout(
+                    Promise.resolve(context.close()),
+                    CLOSE_TIMEOUT_MS,
+                    'AudioContext close timed out.',
+                ).catch(() => {});
+            } catch {
+                // Best-effort cleanup so close failures never mask decode errors.
+            }
+        }
     }
+}
+
+/** Check whether an ArrayBuffer is already 16 kHz mono 16-bit PCM WAV. */
+export function isExact16kMonoPcm16Wav(arrayBuffer) {
+    if (!(arrayBuffer instanceof ArrayBuffer) || arrayBuffer.byteLength < 44) return false;
+    const view = new DataView(arrayBuffer);
+    if (
+        view.getUint32(0, false) !== 0x52494646 ||
+        view.getUint32(8, false) !== 0x57415645
+    ) {
+        return false;
+    }
+    let offset = 12;
+    let sawFmt = false;
+    let sawData = false;
+    while (offset + 8 <= arrayBuffer.byteLength) {
+        const chunkId = view.getUint32(offset, false);
+        const chunkSize = view.getUint32(offset + 4, true);
+        const bodyOffset = offset + 8;
+        if (bodyOffset + chunkSize > arrayBuffer.byteLength) return false;
+        if (chunkId === 0x666d7420) {
+            if (chunkSize < 16) return false;
+            const audioFormat = view.getUint16(bodyOffset, true);
+            const numChannels = view.getUint16(bodyOffset + 2, true);
+            const sampleRate = view.getUint32(bodyOffset + 4, true);
+            const bitsPerSample = view.getUint16(bodyOffset + 14, true);
+            if (
+                audioFormat !== 1 ||
+                numChannels !== 1 ||
+                sampleRate !== 16000 ||
+                bitsPerSample !== 16
+            ) {
+                return false;
+            }
+            sawFmt = true;
+        } else if (chunkId === 0x64617461 && chunkSize > 0) {
+            sawData = true;
+        }
+        offset = bodyOffset + chunkSize + (chunkSize % 2);
+    }
+    return sawFmt && sawData;
 }
 
 /** Encode a decoded buffer as PCM WAV, optionally averaging channels for inference. */
@@ -39,33 +111,4 @@ export function encodePcmWav(audio, length = audio.length, mono = false, start =
         }
     }
     return new Blob([bytes], { type: 'audio/wav' });
-}
-
-/** Slice a 16-bit mono PCM WAV Blob to [startSec, endSec] seconds. */
-export async function slicePcmWavBlob(wavBlob, startSec, endSec) {
-    if (!wavBlob) return null;
-    const buffer = await wavBlob.arrayBuffer();
-    if (buffer.byteLength <= 44) return wavBlob;
-    const view = new DataView(buffer);
-    const sampleRate = view.getUint32(24, true) || 16000;
-    const headerBytes = 44;
-    const totalSamples = Math.floor((buffer.byteLength - headerBytes) / 2);
-    if (totalSamples <= 0) return wavBlob;
-    const startSample = Math.max(0, Math.min(totalSamples - 1, Math.floor(startSec * sampleRate)));
-    const endSample = Math.max(startSample + 1, Math.min(totalSamples, Math.ceil(endSec * sampleRate)));
-    const sliceSamples = new Int16Array(buffer, headerBytes + startSample * 2, endSample - startSample);
-    const floatSamples = new Float32Array(sliceSamples.length);
-    for (let i = 0; i < sliceSamples.length; i++) {
-        floatSamples[i] = sliceSamples[i] / 0x8000;
-    }
-    return encodePcmWav(
-        {
-            numberOfChannels: 1,
-            sampleRate,
-            getChannelData: () => floatSamples,
-        },
-        floatSamples.length,
-        false,
-        0,
-    );
 }

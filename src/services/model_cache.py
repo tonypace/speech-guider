@@ -160,21 +160,21 @@ def get_ssl_cache_identity(
                 else os.getenv("R5_RUNTIME_BACKEND", "auto").strip().lower()
             )
 
-            def _opt_identity(path: Path) -> object:
-                return file_identity(path) if path.is_file() else "unavailable"
+        def _opt_identity(path: Path) -> object:
+            return file_identity(path) if path.is_file() else "unavailable"
 
-            return {
-                "pipeline": "wavlm-l8-r5-direct-v1",
-                "model_version": "r5",
-                "runtime_backend": backend,
-                "contract": _opt_identity(r5_bundle / "configs" / "r5_streaming_contract.json"),
-                "sha256sums": _opt_identity(r5_bundle / "SHA256SUMS"),
-                "decoder_ts": _opt_identity(r5_bundle / "torchscript" / "r5_bypass_decoder.ts.pt"),
-                "e2e_ts": _opt_identity(r5_bundle / "torchscript" / "r5_end_to_end.ts.pt"),
-                "coreml_wavlm": _opt_identity(
-                    r5_bundle / "coreml_fp32" / "r5_wavlm_l8.mlpackage" / "Manifest.json"
-                ),
-            }
+        return {
+            "pipeline": "wavlm-l8-r5-direct-v1",
+            "model_version": "r5",
+            "runtime_backend": backend,
+            "contract": _opt_identity(r5_bundle / "configs" / "r5_streaming_contract.json"),
+            "sha256sums": _opt_identity(r5_bundle / "SHA256SUMS"),
+            "decoder_ts": _opt_identity(r5_bundle / "torchscript" / "r5_bypass_decoder.ts.pt"),
+            "e2e_ts": _opt_identity(r5_bundle / "torchscript" / "r5_end_to_end.ts.pt"),
+            "coreml_wavlm": _opt_identity(
+                r5_bundle / "coreml_fp32" / "r5_wavlm_l8.mlpackage" / "Manifest.json"
+            ),
+        }
 
     with _model_lock:
         r4_predictor = (
@@ -196,7 +196,6 @@ def get_ssl_cache_identity(
             if r4_predictor
             else Path(os.getenv("SSL_AAI_CHECKPOINT_PATH", str(bundle / "weights" / "r4.pt")))
         )
-        contact_path = bundle / "weights" / "contact.pt"
         hints = {
             "lip": (
                 lip_enabled
@@ -244,36 +243,37 @@ def get_ssl_cache_identity(
                 )
             ),
         }
-        return {
-            "pipeline": "contentvec-l7-r4-final-hints-v3",
-            "hints": hints if contact_enabled else "disabled",
-            "hint_assets": {
-                name: file_identity(bundle / name) if (bundle / name).is_file() else "unavailable"
-                for name in (
-                    "weights/lip.json",
-                    "weights/dental.json",
-                    "weights/labiodental.json",
-                    "configs/output_calibration.json",
-                    "weights/silence.joblib",
-                    "configs/silence_reviewed.json",
-                    "configs/silence_expanded.json",
-                    "silence_fit.json",
-                    "CONTENTVEC_STATE_SHA256",
-                    "SHA256SUMS",
-                )
-            }
-            if contact_enabled
-            else "disabled",
-            "decoder": file_identity(checkpoint),
-            "contact_decoder": (
-                file_identity(contact_path) if contact_path.is_file() else "unavailable"
+    contact_path = bundle / "weights" / "contact.pt"
+    return {
+        "pipeline": "contentvec-l7-r4-final-hints-v3",
+        "hints": hints if contact_enabled else "disabled",
+        "hint_assets": {
+            name: file_identity(bundle / name) if (bundle / name).is_file() else "unavailable"
+            for name in (
+                "weights/lip.json",
+                "weights/dental.json",
+                "weights/labiodental.json",
+                "configs/output_calibration.json",
+                "weights/silence.joblib",
+                "configs/silence_reviewed.json",
+                "configs/silence_expanded.json",
+                "silence_fit.json",
+                "CONTENTVEC_STATE_SHA256",
+                "SHA256SUMS",
             )
-            if contact_enabled
-            else "disabled",
-            "encoder": file_identity(bundle / "weights" / "contentvec" / "model.safetensors"),
-            "contract": file_identity(bundle / "configs" / "nine_channel_v12_100ms.yaml"),
-            "encoder_config": file_identity(bundle / "weights" / "contentvec" / "config.json"),
-            "feature_config": file_identity(
-                bundle / "weights" / "contentvec" / "preprocessor_config.json"
-            ),
         }
+        if contact_enabled
+        else "disabled",
+        "decoder": file_identity(checkpoint),
+        "contact_decoder": (
+            file_identity(contact_path) if contact_path.is_file() else "unavailable"
+        )
+        if contact_enabled
+        else "disabled",
+        "encoder": file_identity(bundle / "weights" / "contentvec" / "model.safetensors"),
+        "contract": file_identity(bundle / "configs" / "nine_channel_v12_100ms.yaml"),
+        "encoder_config": file_identity(bundle / "weights" / "contentvec" / "config.json"),
+        "feature_config": file_identity(
+            bundle / "weights" / "contentvec" / "preprocessor_config.json"
+        ),
+    }

@@ -1,7 +1,20 @@
+import {
+    buildDetectedPassageBanner,
+    buildDiagnosticsSection,
+    buildSyllableDiffSection,
+    buildWeaknessSummarySection,
+    resolveSyllablePhonemes,
+} from './analysis_results_view.js';
 import { showAnalysisTrajectory } from './analysis_trajectory.js';
-import { listen, releaseCapture } from './capture_resources.js';
+import { hasLiveAudioTrack, listen, releaseCapture, watchStreamTracks } from './capture_resources.js';
+import {
+    bindRecordControls,
+    clearStopWatchdog,
+    drawWaveformFrame,
+    safeStopMediaRecorder,
+} from './mic_capture.js';
 import { openAnalysisProgress } from './analysis_progress.js';
-import { convertAudioToWav, encodePcmWav } from './audio_conversion.js';
+import { convertAudioToWav, encodePcmWav, isExact16kMonoPcm16Wav } from './audio_conversion.js';
 import { getSettings, microphoneError, openMicrophone } from './microphone.js';
 
 const DEFAULT_DIAGNOSTIC_PASSAGES = [
@@ -73,65 +86,6 @@ const DEFAULT_DIAGNOSTIC_PASSAGES = [
     },
 ];
 
-export function isExact16kMonoPcm16Wav(arrayBuffer) {
-    if (!(arrayBuffer instanceof ArrayBuffer) || arrayBuffer.byteLength < 44) return false;
-    const view = new DataView(arrayBuffer);
-    if (
-        view.getUint32(0, false) !== 0x52494646 ||
-        view.getUint32(8, false) !== 0x57415645
-    ) {
-        return false;
-    }
-    let offset = 12;
-    let sawFmt = false;
-    let sawData = false;
-    while (offset + 8 <= arrayBuffer.byteLength) {
-        const chunkId = view.getUint32(offset, false);
-        const chunkSize = view.getUint32(offset + 4, true);
-        const bodyOffset = offset + 8;
-        if (bodyOffset + chunkSize > arrayBuffer.byteLength) return false;
-        if (chunkId === 0x666d7420) {
-            if (chunkSize < 16) return false;
-            const audioFormat = view.getUint16(bodyOffset, true);
-            const numChannels = view.getUint16(bodyOffset + 2, true);
-            const sampleRate = view.getUint32(bodyOffset + 4, true);
-            const bitsPerSample = view.getUint16(bodyOffset + 14, true);
-            if (
-                audioFormat !== 1 ||
-                numChannels !== 1 ||
-                sampleRate !== 16000 ||
-                bitsPerSample !== 16
-            ) {
-                return false;
-            }
-            sawFmt = true;
-        } else if (chunkId === 0x64617461 && chunkSize > 0) {
-            sawData = true;
-        }
-        offset = bodyOffset + chunkSize + (chunkSize % 2);
-    }
-    return sawFmt && sawData;
-}
-
-const STATUS_BADGE_META = {
-    needs_focus: {
-        label: 'Try again',
-        className: 'bg-rose-100 text-rose-800 border-rose-200',
-    },
-    watch: {
-        label: 'Listen again',
-        className: 'bg-amber-100 text-amber-800 border-amber-200',
-    },
-    clear: {
-        label: 'No practice points',
-        className: 'bg-emerald-100 text-emerald-800 border-emerald-200',
-    },
-    not_tested: {
-        label: 'Not checked',
-        className: 'bg-gray-100 text-gray-600 border-gray-200',
-    },
-};
-
 /**
  * Intercom-style audio recorder with press-to-start / press-to-stop toggle support.
  */
@@ -158,12 +112,19 @@ class IntercomRecorder {
         this.destroyed = false;
         this.initPromise = null;
         this.permissionRequestId = 0;
+        this.isInitializing = false;
         this.isStartingRecording = false;
+        this.isStopping = false;
         this.cancelOnStop = false;
+        this.stopWatchdogTimer = null;
+        this._startToken = 0;
+        this._unwatchTracks = null;
+        this.analysisRequestId = 0;
+        this.analysisController = null;
+        this._referenceFetchController = null;
         this.passages = [...DEFAULT_DIAGNOSTIC_PASSAGES];
         this.lastAudioBlob = null;
         this.lastAnalysisResult = null;
-        this._refAudioUrl = null;
         this.referencePlaybackRequestId = 0;
 
         this.initElements();
@@ -306,6 +267,10 @@ class IntercomRecorder {
             if (!text) return;
             this.disposeTrajectory?.pause?.();
             const requestId = ++this.referencePlaybackRequestId;
+            this._referenceFetchController?.abort();
+            const controller = typeof AbortController === 'function' ? new AbortController() : null;
+            this._referenceFetchController = controller;
+            const fetchTimer = controller ? setTimeout(() => controller.abort(), 60000) : null;
             this.playRefBtn.dataset.loading = 'true';
             this.playRefBtn.textContent = 'Cancel loading';
             try {
@@ -313,6 +278,7 @@ class IntercomRecorder {
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json' },
                     body: JSON.stringify({ target_text: text, tts_provider: 'omnivoice' }),
+                    ...(controller ? { signal: controller.signal } : {}),
                 });
                 if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
                 const data = await resp.json();
@@ -323,16 +289,23 @@ class IntercomRecorder {
                 this.playRefBtn.textContent = '■ Stop Reference';
                 await this.refAudioEl.play();
             } catch (err) {
-                if (this.destroyed || requestId !== this.referencePlaybackRequestId) return;
+                if (err?.name === 'AbortError' || this.destroyed || requestId !== this.referencePlaybackRequestId) return;
                 console.error('Reference playback failed:', err);
                 stopRef();
                 this.showAlert('Reference playback unavailable for this text.');
+            } finally {
+                if (fetchTimer !== null) clearTimeout(fetchTimer);
+                if (this._referenceFetchController === controller) {
+                    this._referenceFetchController = null;
+                }
             }
         });
     }
 
     stopReferencePlayback() {
         this.referencePlaybackRequestId++;
+        this._referenceFetchController?.abort();
+        this._referenceFetchController = null;
         if (this.refAudioEl) {
             this.refAudioEl.pause();
             try { this.refAudioEl.currentTime = 0; }
@@ -362,72 +335,20 @@ class IntercomRecorder {
         this.eventsBound = true;
         listen(this, window, 'beforeunload', () => this.destroy());
 
-        let heldKey = null;
-        let heldPointer = false;
-        const releaseHold = () => {
-            if (!heldKey && !heldPointer) return;
-            heldKey = null;
-            heldPointer = false;
-            this.stopRecording();
-        };
-        listen(this, window, 'blur', releaseHold);
-        listen(this, window, 'speechguider:settingschange', (event) => {
-            if (event.detail.previous.remote_record_mode !== event.detail.next.remote_record_mode) {
-                releaseHold();
+        bindRecordControls(this, {
+            recordBtn: this.recordBtn,
+            tabName: 'analysis',
+            usesHoldRecording: () => this.usesHoldRecording(),
+            onStart: () => this.startRecording(),
+            onReleaseHold: () => this.stopRecording(),
+            onToggle: () => this.toggleRecording(),
+            onModeChange: () => {
                 const label = this.recordBtn?.querySelector('.btn-text');
-                if (label && !this.isRecording) label.textContent = this.usesHoldRecording() ? 'Hold to Record' : 'Press to Record';
-            }
-        });
-        listen(this, window, 'speechguider:tabchange', (event) => {
-            if (event.detail !== 'analysis') releaseHold();
-        });
-        listen(this, window, 'keyup', (event) => {
-            if (event.key === heldKey) releaseHold();
-        });
-
-        // F5 remains available in browsers without the desktop shortcut bridge.
-        if (!window.__SPEECH_GUIDER_TAURI__ && !window.__TAURI__) {
-            listen(this, document, 'keydown', (e) => {
-                if (e.key === 'F5' && window.currentTab === 'analysis' && !e.repeat) {
-                    e.preventDefault();
-                    if (this.usesHoldRecording()) {
-                        heldKey = e.key;
-                        this.startRecording();
-                    } else {
-                        this.toggleRecording();
-                    }
+                if (label && !this.isRecording) {
+                    label.textContent = this.usesHoldRecording() ? 'Hold to Record' : 'Press to Record';
                 }
-            });
-        }
-
-        if (this.recordBtn) {
-            listen(this, this.recordBtn, 'click', () => {
-                if (!this.usesHoldRecording()) this.toggleRecording();
-            });
-            listen(this, this.recordBtn, 'pointerdown', (e) => {
-                if (e.button !== 0 || !this.usesHoldRecording()) return;
-                e.preventDefault();
-                heldPointer = true;
-                this.startRecording();
-            });
-            listen(this, window, 'pointerup', () => {
-                if (heldPointer) releaseHold();
-            });
-            listen(this, window, 'pointercancel', () => {
-                if (heldPointer) releaseHold();
-            });
-            listen(this, this.recordBtn, 'keydown', (e) => {
-                if ((e.key === ' ' || e.key === 'Enter') && !e.repeat) {
-                    e.preventDefault();
-                    if (this.usesHoldRecording()) {
-                        heldKey = e.key;
-                        this.startRecording();
-                    } else {
-                        this.toggleRecording();
-                    }
-                }
-            });
-        }
+            },
+        });
 
         // File upload input
         if (this.audioInput) {
@@ -463,48 +384,47 @@ class IntercomRecorder {
 
     async init() {
         if (this.destroyed) return;
-        if (this.stream && this.mediaRecorder) return;
+        if (this.stream && this.mediaRecorder && hasLiveAudioTrack(this.stream)) return;
         if (this.initPromise) return this.initPromise;
-        this.initPromise = this._initialize();
-        return this.initPromise;
+        const promise = (async () => {
+            try {
+                await this._initialize();
+            } finally {
+                if (this.initPromise === promise) this.initPromise = null;
+            }
+        })();
+        this.initPromise = promise;
+        return promise;
     }
 
     async _initialize() {
-        if (this.recordBtn) this.recordBtn.disabled = getSettings().microphone_enabled === false;
-        if (getSettings().microphone_enabled === false) {
-            this.showPermissionPrompt('Microphone is off in Settings.', false);
-            return;
-        }
-        document.getElementById('mic-permission-msg')?.remove();
-        console.log('Initializing recorder...');
-        console.log('Protocol:', this.location.protocol);
-        console.log('Hostname:', this.location.hostname);
-        console.log('navigator.mediaDevices:', navigator.mediaDevices);
-
-        if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
-            console.error('MediaDevices API not supported');
-            console.log('Browser:', navigator.userAgent);
-            this.showNotSupportedMessage();
-            return;
-        }
-
-        const isLocalhost = this.location.hostname === 'localhost' || this.location.hostname === '127.0.0.1';
-        const isHttps = this.location.protocol === 'https:';
-
-        console.log('Is localhost:', isLocalhost);
-        console.log('Is HTTPS:', isHttps);
-
-        if (!isHttps && !isLocalhost) {
-            console.error('HTTPS required for microphone access');
-            this.showHttpsRequiredMessage();
-            return;
-        }
-
         const requestId = ++this.permissionRequestId;
-        this.isStartingRecording = true;
+        this.isInitializing = true;
         try {
+            if (this.recordBtn) this.recordBtn.disabled = getSettings().microphone_enabled === false;
+            if (getSettings().microphone_enabled === false) {
+                this.showPermissionPrompt('Microphone is off in Settings.', false);
+                return;
+            }
+            document.getElementById('mic-permission-msg')?.remove();
+            console.log('Initializing recorder...');
+
+            if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+                console.error('MediaDevices API not supported');
+                this.showNotSupportedMessage();
+                return;
+            }
+
+            const isLocalhost = this.location.hostname === 'localhost' || this.location.hostname === '127.0.0.1';
+            const isHttps = this.location.protocol === 'https:';
+
+            if (!isHttps && !isLocalhost) {
+                console.error('HTTPS required for microphone access');
+                this.showHttpsRequiredMessage();
+                return;
+            }
+
             const stream = await openMicrophone();
-            this.isStartingRecording = false;
             if (this.destroyed || requestId !== this.permissionRequestId) {
                 stream.getTracks().forEach((track) => track.stop());
                 return;
@@ -519,24 +439,32 @@ class IntercomRecorder {
                 this.fileUploadSection.style.display = 'none';
             }
         } catch (err) {
-            this.isStartingRecording = false;
             if (this.destroyed || requestId !== this.permissionRequestId) return;
             releaseCapture(this);
             this.mediaRecorder = null;
             console.error('Microphone access denied:', err);
             this.showPermissionPrompt(microphoneError(err));
         } finally {
+            this.isInitializing = false;
             if (!this.destroyed) this.initPromise = null;
         }
     }
 
+    cancelRecording() {
+        this.cancelOnStop = true;
+        this._startToken += 1;
+        this.stopRecording();
+    }
+
     async resetInput() {
         if (this.destroyed) return;
-        this.stopRecording();
+        this.cancelRecording();
         const pending = this.initPromise;
         this.permissionRequestId += 1;
         releaseCapture(this);
         this.mediaRecorder = null;
+        this.isStopping = false;
+        clearStopWatchdog(this);
         await pending;
         if (this.initPromise === pending) this.initPromise = null;
         if (window.currentTab === 'analysis') await this.init();
@@ -548,15 +476,24 @@ class IntercomRecorder {
         if (this.destroyed) return;
         this.destroyed = true;
         this.stopReferencePlayback();
+        this.analysisRequestId += 1;
+        this.analysisController?.abort();
+        this.analysisController = null;
         this.permissionRequestId += 1;
+        this._startToken += 1;
+        this.isInitializing = false;
         this.isStartingRecording = false;
+        this.isStopping = false;
         this.cancelOnStop = true;
         this.isRecording = false;
+        clearStopWatchdog(this);
         clearInterval(this.timerInterval);
         clearTimeout(this.recordingTimeout);
         if (this.animationId) cancelAnimationFrame(this.animationId);
         this.animationId = null;
-        if (this.mediaRecorder && this.mediaRecorder.state !== 'inactive') this.mediaRecorder.stop();
+        if (this.mediaRecorder && this.mediaRecorder.state !== 'inactive') {
+            try { this.mediaRecorder.stop(); } catch { /* Ignore invalid recorder state during teardown. */ }
+        }
         this.eventListeners.forEach(([target, type, handler, options]) => target.removeEventListener(type, handler, options));
         this.eventListeners = [];
         releaseCapture(this);
@@ -628,7 +565,21 @@ class IntercomRecorder {
     }
 
     setupRecorder(stream) {
+        this._unwatchTracks?.();
         this.stream = stream;
+        this._unwatchTracks = watchStreamTracks(stream, () => {
+            if (this.destroyed || this.stream !== stream) return;
+            const wasRecording = this.isRecording;
+            this.isRecording = false;
+            this.isStopping = false;
+            clearStopWatchdog(this);
+            this._resetRecordingUi();
+            releaseCapture(this);
+            this.mediaRecorder = null;
+            if (wasRecording) {
+                this.showAlert('Microphone was disconnected during recording. Please reconnect and try again.');
+            }
+        });
         this.mediaRecorder = new MediaRecorder(stream);
 
         this.mediaRecorder.ondataavailable = (e) => {
@@ -637,10 +588,47 @@ class IntercomRecorder {
             }
         };
 
-        this.mediaRecorder.onstop = () => {
-            if (this.cancelOnStop || this.destroyed) return;
-            this.sendForAnalysis();
+        this.mediaRecorder.onerror = (event) => {
+            if (this.destroyed) return;
+            console.error('MediaRecorder error:', event?.error || event);
+            this.isRecording = false;
+            this.isStopping = false;
+            this.cancelOnStop = false;
+            this.audioChunks = [];
+            clearStopWatchdog(this);
+            this._resetRecordingUi({ resetTimer: true });
+            releaseCapture(this);
+            this.mediaRecorder = null;
+            this.showAlert('Recording failed due to a microphone error. Please try again.');
         };
+
+        this.mediaRecorder.onstop = () => {
+            clearStopWatchdog(this);
+            const chunks = this.audioChunks;
+            const shouldCancel = this.cancelOnStop;
+            this.audioChunks = [];
+            this.isStopping = false;
+            this.cancelOnStop = false;
+            if (shouldCancel || this.destroyed) return;
+            void this.sendForAnalysis(chunks);
+        };
+    }
+
+    _resetRecordingUi({ resetTimer = false } = {}) {
+        clearInterval(this.timerInterval);
+        clearTimeout(this.recordingTimeout);
+        if (this.recordBtn) {
+            this.recordBtn.classList.remove('recording');
+            const btnText = this.recordBtn.querySelector('.btn-text');
+            if (btnText) btnText.textContent = this.usesHoldRecording() ? 'Hold to Record' : 'Press to Record';
+        }
+        if (this.animationId) {
+            cancelAnimationFrame(this.animationId);
+            this.animationId = null;
+        }
+        if (resetTimer && this.recTimer) {
+            this.recTimer.textContent = '00:00';
+        }
     }
 
     setupVisualizer(stream) {
@@ -664,17 +652,58 @@ class IntercomRecorder {
         })).catch(() => {});
     }
 
+    async _ensureReadyAndStart() {
+        if (this.destroyed || this.isStartingRecording || this.isRecording || this.isStopping) return;
+        this.isStartingRecording = true;
+        const startToken = ++this._startToken;
+        if (this.stream && !hasLiveAudioTrack(this.stream)) {
+            releaseCapture(this);
+            this.mediaRecorder = null;
+        }
+        try {
+            await this.init();
+        } finally {
+            if (!this.isStartingRecording || startToken !== this._startToken) {
+                this.isStartingRecording = false;
+            }
+        }
+        if (this.destroyed || !this.isStartingRecording || startToken !== this._startToken) return;
+        this.isStartingRecording = false;
+        if (this.mediaRecorder && (!this.stream || hasLiveAudioTrack(this.stream))) {
+            this.startRecording();
+        }
+    }
+
     startRecording() {
-        if (this.destroyed || this.isStartingRecording || this.isRecording || !this.mediaRecorder) return;
+        if (this.destroyed || this.isStartingRecording || this.isRecording || this.isStopping) return;
+        if (!this.mediaRecorder || (this.stream && !hasLiveAudioTrack(this.stream))) {
+            void this._ensureReadyAndStart();
+            return;
+        }
 
         this.disposeTrajectory?.pause?.();
         this.stopReferencePlayback();
         const inputPanel = document.getElementById('analysis-input-panel');
         if (inputPanel) inputPanel.open = true;
         this._clearServerParityTrace();
-        this.isRecording = true;
+        this.cancelOnStop = false;
         this.audioChunks = [];
         this.startTime = Date.now();
+
+        try {
+            this.mediaRecorder.start(100);
+        } catch (err) {
+            console.error('Failed to start recording:', err);
+            this.isRecording = false;
+            this._resetRecordingUi({ resetTimer: true });
+            releaseCapture(this);
+            this.mediaRecorder = null;
+            this.showAlert('Could not start recording. Reinitializing microphone...');
+            void this.init();
+            return;
+        }
+
+        this.isRecording = true;
 
         if (this.recordBtn) {
             this.recordBtn.classList.add('recording');
@@ -692,7 +721,6 @@ class IntercomRecorder {
             }
         }, 100);
 
-        this.mediaRecorder.start(100);
         this.drawWaveform();
 
         this.recordingTimeout = setTimeout(() => {
@@ -708,33 +736,47 @@ class IntercomRecorder {
         if (!this.isRecording) {
             if (this.isStartingRecording) {
                 this.permissionRequestId += 1;
+                this._startToken += 1;
                 this.isStartingRecording = false;
-                if (this.recordBtn) {
-                    this.recordBtn.classList.remove('recording');
-                    const btnText = this.recordBtn.querySelector('.btn-text');
-                    if (btnText) btnText.textContent = this.usesHoldRecording() ? 'Hold to Record' : 'Press to Record';
-                }
+                this._resetRecordingUi();
             }
             return;
         }
+        if (this.isStopping) return;
 
         this.isRecording = false;
-        clearInterval(this.timerInterval);
-        clearTimeout(this.recordingTimeout);
-
-        if (this.recordBtn) {
-            this.recordBtn.classList.remove('recording');
-            const btnText = this.recordBtn.querySelector('.btn-text');
-            if (btnText) btnText.textContent = this.usesHoldRecording() ? 'Hold to Record' : 'Press to Record';
-        }
-
-        if (this.animationId) {
-            cancelAnimationFrame(this.animationId);
-            this.animationId = null;
-        }
+        this._resetRecordingUi();
 
         if (this.mediaRecorder && this.mediaRecorder.state !== 'inactive') {
-            this.mediaRecorder.stop();
+            this.isStopping = true;
+            safeStopMediaRecorder(this, this.mediaRecorder, {
+                onTimeout: () => {
+                    if (!this.isStopping || this.destroyed) return;
+                    this.isStopping = false;
+                    const chunks = this.audioChunks;
+                    const shouldCancel = this.cancelOnStop;
+                    this.audioChunks = [];
+                    this.cancelOnStop = false;
+                    releaseCapture(this);
+                    this.mediaRecorder = null;
+                    if (!shouldCancel && chunks.length > 0) {
+                        void this.sendForAnalysis(chunks);
+                    } else if (!shouldCancel) {
+                        if (this.recTimer) this.recTimer.textContent = '00:00';
+                        this.showAlert('Recording did not finalize cleanly. Please try again.');
+                    }
+                },
+                onError: (err) => {
+                    this.isStopping = false;
+                    this.cancelOnStop = false;
+                    this.audioChunks = [];
+                    console.error('Failed to stop MediaRecorder:', err);
+                    releaseCapture(this);
+                    this.mediaRecorder = null;
+                    if (this.recTimer) this.recTimer.textContent = '00:00';
+                    this.showAlert('Failed to finalize recording. Please try again.');
+                },
+            });
         }
     }
 
@@ -742,32 +784,7 @@ class IntercomRecorder {
         if (!this.isRecording || !this.canvas || !this.canvasCtx) return;
 
         this.animationId = requestAnimationFrame(() => this.drawWaveform());
-        this.analyser.getByteTimeDomainData(this.dataArray);
-
-        this.canvasCtx.fillStyle = 'rgb(240, 240, 240)';
-        this.canvasCtx.fillRect(0, 0, this.canvas.width, this.canvas.height);
-
-        this.canvasCtx.lineWidth = 2;
-        this.canvasCtx.strokeStyle = 'rgb(220, 38, 38)';
-        this.canvasCtx.beginPath();
-
-        const sliceWidth = this.canvas.width * 1.0 / this.dataArray.length;
-        let x = 0;
-
-        for (let i = 0; i < this.dataArray.length; i++) {
-            const v = this.dataArray[i] / 128.0;
-            const y = v * this.canvas.height / 2;
-
-            if (i === 0) {
-                this.canvasCtx.moveTo(x, y);
-            } else {
-                this.canvasCtx.lineTo(x, y);
-            }
-            x += sliceWidth;
-        }
-
-        this.canvasCtx.lineTo(this.canvas.width, this.canvas.height / 2);
-        this.canvasCtx.stroke();
+        drawWaveformFrame(this);
     }
 
     showAlert(message) {
@@ -790,19 +807,31 @@ class IntercomRecorder {
         document.getElementById('analysis-alert')?.remove();
     }
 
-    async sendForAnalysis() {
-        if (this.destroyed || this.audioChunks.length === 0) {
-            console.error('No audio recorded');
+    async sendForAnalysis(chunks = this.audioChunks) {
+        const audioChunks = Array.isArray(chunks) ? chunks : [];
+        if (this.destroyed) return;
+        if (audioChunks.length === 0) {
+            if (this.recTimer) this.recTimer.textContent = '00:00';
+            this.showAlert('No audio was captured — check your microphone and try again.');
             return;
         }
 
-        const audioBlob = new Blob(this.audioChunks, { type: this.mediaRecorder?.mimeType || this.audioChunks[0]?.type });
+        const audioBlob = new Blob(audioChunks, { type: this.mediaRecorder?.mimeType || audioChunks[0]?.type });
+        const progressContainer = document.getElementById('progress-container');
+        const progressBar = document.getElementById('progress-bar');
+        const progressText = document.getElementById('progress-text');
+        if (progressContainer) progressContainer.classList.remove('hidden');
+        if (progressBar) progressBar.style.width = '0%';
+        if (progressText) progressText.textContent = 'Preparing audio...';
 
         try {
             const wavBlob = await this.convertToWav(audioBlob);
-            if (!this.destroyed) await this.submitAudioBlob(wavBlob, 'recording.wav');
+            if (!this.destroyed) {
+                await this.submitAudioBlob(wavBlob, 'recording.wav');
+            }
         } catch (error) {
             console.error('Audio conversion failed:', error);
+            if (progressContainer) progressContainer.classList.add('hidden');
             if (!this.destroyed) {
                 this.showAlert('Failed to process recorded audio: ' + error.message);
             }
@@ -814,17 +843,27 @@ class IntercomRecorder {
     }
 
     async submitAudioBlob(wavBlob, filename) {
+        if (this.destroyed) return;
         const targetTextInput = document.getElementById('target_text');
         const targetText = targetTextInput ? targetTextInput.value : '';
         const isAutoDetect = this.passageSelect?.value === 'auto';
 
+        const progressContainer = document.getElementById('progress-container');
         if (!isAutoDetect && !targetText.trim()) {
+            if (progressContainer) progressContainer.classList.add('hidden');
             this.showAlert('Please enter the target sentence first');
             return;
         }
         this.clearAlert();
         this.disposeTrajectory?.pause?.();
         this.stopReferencePlayback();
+
+        this.analysisController?.abort();
+        const requestId = ++this.analysisRequestId;
+        const isCurrent = () => !this.destroyed && requestId === this.analysisRequestId;
+        const controller = typeof AbortController === 'function' ? new AbortController() : null;
+        this.analysisController = controller;
+        const fetchTimer = controller ? setTimeout(() => controller.abort(), 120000) : null;
 
         const captureParity = true;
         const formData = new FormData();
@@ -840,20 +879,25 @@ class IntercomRecorder {
             feedbackContainer.setAttribute('aria-busy', 'true');
             feedbackContainer.classList.add('opacity-60', 'transition-opacity');
         }
-        const progressContainer = document.getElementById('progress-container');
         if (progressContainer) progressContainer.classList.remove('hidden');
+        const bar = document.getElementById('progress-bar');
+        const text = document.getElementById('progress-text');
+        if (bar) bar.style.width = '0%';
+        if (text) text.textContent = 'Uploading audio...';
 
-        const progress = await openAnalysisProgress((update) => {
-            const bar = document.getElementById('progress-bar');
-            const text = document.getElementById('progress-text');
-            if (bar) bar.style.width = `${Math.max(0, Math.min(1, update.progress)) * 100}%`;
-            if (text) text.textContent = update.message;
-        });
-        if (progress) formData.append('job_id', progress.jobId);
+        let progress = null;
         try {
+            progress = await openAnalysisProgress((update) => {
+                if (!isCurrent()) return;
+                if (bar) bar.style.width = `${Math.max(0, Math.min(1, update.progress)) * 100}%`;
+                if (text) text.textContent = update.message;
+            });
+            if (!isCurrent()) return;
+            if (progress) formData.append('job_id', progress.jobId);
             const response = await fetch('/api/analyze', {
                 method: 'POST',
                 body: formData,
+                ...(controller ? { signal: controller.signal } : {}),
             });
 
             if (!response.ok) {
@@ -862,16 +906,23 @@ class IntercomRecorder {
             }
 
             const result = await response.json();
-            if (!this.destroyed) this.displayResults(result, wavBlob);
+            if (isCurrent()) this.displayResults(result, wavBlob);
         } catch (error) {
+            if (error?.name === 'AbortError' || !isCurrent()) return;
             console.error('Analysis failed:', error);
             this.showAlert('Analysis failed: ' + error.message);
         } finally {
+            if (fetchTimer !== null) clearTimeout(fetchTimer);
+            if (this.analysisController === controller) {
+                this.analysisController = null;
+            }
             if (progress) progress.close();
-            if (progressContainer) progressContainer.classList.add('hidden');
-            if (feedbackContainer) {
-                feedbackContainer.removeAttribute('aria-busy');
-                feedbackContainer.classList.remove('opacity-60');
+            if (isCurrent() || this.destroyed) {
+                if (progressContainer) progressContainer.classList.add('hidden');
+                if (feedbackContainer) {
+                    feedbackContainer.removeAttribute('aria-busy');
+                    feedbackContainer.classList.remove('opacity-60');
+                }
             }
         }
     }
@@ -966,520 +1017,43 @@ class IntercomRecorder {
     }
 
     _resolveSyllablePhonemes(wordObj, syl, errors = []) {
-        const rank = { clear: 0, yellow: 1, red: 2 };
-        const higher = (a, b) => ((rank[b] || 0) > (rank[a] || 0) ? b : (rank[a] ? a : 'clear'));
-        const targets = Array.isArray(syl.phonemes_target) ? syl.phonemes_target : [];
-        const preds = Array.isArray(syl.phonemes_predicted) ? syl.phonemes_predicted : [];
-        const sylStart = Number(syl.start_time);
-        const sylEnd = Number(syl.end_time);
-        const wordPhonemes = (wordObj.phonemes || []).filter(
-            (p) => Number(p.start_time) >= sylStart - 0.015 && Number(p.end_time) <= sylEnd + 0.015,
-        );
-        const hasExplicitSev = Array.isArray(syl.phoneme_severities)
-            && syl.phoneme_severities.length === targets.length;
-        const hasWordPhones = wordPhonemes.length === targets.length && targets.length > 0;
-        const fallbackSev = ['red', 'yellow'].includes(syl.severity) ? syl.severity : 'clear';
-        const hasMismatchInFallback = fallbackSev !== 'clear'
-            && targets.some((target, idx) => preds[idx] && preds[idx] !== target);
-
-        return targets.map((target, idx) => {
-            const wp = hasWordPhones ? wordPhonemes[idx] : null;
-            let predicted = preds[idx] || wp?.predicted_phoneme || target;
-            let severity = 'clear';
-            if (hasExplicitSev) {
-                severity = rank[syl.phoneme_severities[idx]] !== undefined
-                    ? syl.phoneme_severities[idx]
-                    : 'clear';
-            } else if (wp) {
-                if (rank[wp.severity] !== undefined) {
-                    severity = wp.severity;
-                } else if (wp.is_error) {
-                    severity = 'red';
-                } else if (
-                    Number(wp.score) < -1.5
-                    && wp.predicted_phoneme
-                    && wp.predicted_phoneme !== wp.phoneme
-                ) {
-                    severity = 'yellow';
-                }
-            } else if (fallbackSev !== 'clear') {
-                severity = !hasMismatchInFallback || (preds[idx] && preds[idx] !== target)
-                    ? fallbackSev
-                    : 'clear';
-            }
-
-            let startTime = wp && Number.isFinite(Number(wp.start_time)) ? Number(wp.start_time) : null;
-            let endTime = wp && Number.isFinite(Number(wp.end_time)) ? Number(wp.end_time) : null;
-
-            const errorIndex = (errors || []).findIndex((err) => {
-                if (err.word_context !== wordObj.word || err.target_phoneme !== target) return false;
-                const es = Number(err.start_time);
-                const ee = Number(err.end_time);
-                if (!Number.isFinite(es) || !Number.isFinite(ee)) return false;
-                if (startTime !== null && endTime !== null) {
-                    return Math.abs(es - startTime) <= 0.02 && Math.abs(ee - endTime) <= 0.02;
-                }
-                return es >= sylStart - 0.02 && ee <= sylEnd + 0.02;
-            });
-
-            if (errorIndex !== -1) {
-                const matched = errors[errorIndex];
-                const errSev = rank[matched.severity] !== undefined ? matched.severity : 'yellow';
-                severity = higher(severity, errSev);
-                if (matched.predicted_phoneme && predicted === target) {
-                    predicted = matched.predicted_phoneme;
-                }
-                if (startTime === null && Number.isFinite(Number(matched.start_time))) {
-                    startTime = Number(matched.start_time);
-                }
-                if (endTime === null && Number.isFinite(Number(matched.end_time))) {
-                    endTime = Number(matched.end_time);
-                }
-            }
-
-            return {
-                target,
-                predicted,
-                severity,
-                startTime,
-                endTime,
-                errorIndex,
-            };
-        });
+        return resolveSyllablePhonemes(wordObj, syl, errors);
     }
 
     _buildSyllableDiffSection(alignment, errors = [], detectedPassage = null) {
-        if (!alignment?.words?.length) return null;
-
-        const card = document.createElement('div');
-        card.id = 'syllable-diff-card';
-        card.className = 'analysis-speech-diff';
-
-        const header = document.createElement('div');
-        header.className = 'flex flex-wrap items-baseline justify-between gap-2 mb-3';
-        const titleGroup = document.createElement('div');
-        titleGroup.className = 'flex flex-wrap items-baseline gap-2';
-        const title = document.createElement('h3');
-        title.className = 'text-xl font-semibold text-gray-800';
-        title.textContent = 'Speech Diff';
-        titleGroup.appendChild(title);
-        if (detectedPassage?.auto_applied && detectedPassage.title) {
-            const autoBadge = document.createElement('span');
-            autoBadge.className = 'rounded-full bg-emerald-100 border border-emerald-200 px-2.5 py-0.5 text-xs sm:text-sm font-medium text-emerald-800';
-            autoBadge.textContent = `Auto-detected: ${detectedPassage.title}`;
-            titleGroup.appendChild(autoBadge);
-        }
-        const report = document.createElement('button');
-        report.type = 'button';
-        report.dataset.devExportTab = 'analysis';
-        report.className = 'analysis-report-button';
-        report.textContent = 'Send to Developer…';
-        const legend = document.createElement('div');
-        legend.className = 'flex flex-wrap items-center gap-3 text-sm text-gray-700';
-        legend.innerHTML = `
-            <span class="inline-flex items-center gap-1"><span class="inline-block w-2.5 h-2.5 rounded-full bg-rose-400"></span> Try again</span>
-            <span class="inline-flex items-center gap-1"><span class="inline-block w-2.5 h-2.5 rounded-full bg-amber-400"></span> Listen closely</span>
-            <span class="inline-flex items-center gap-1"><span class="inline-block w-2.5 h-2.5 rounded-full bg-gray-300"></span> Clear / Not reached</span>
-        `;
-        header.append(titleGroup, report, legend);
-        card.appendChild(header);
-
-        const flow = document.createElement('div');
-        flow.className = 'flex flex-wrap items-center gap-2 leading-relaxed';
-
-        alignment.words.forEach((wordObj) => {
-            if (wordObj.not_reached) {
-                const unread = document.createElement('span');
-                unread.className = 'rounded border border-dashed border-gray-200 bg-gray-50 px-2 py-1 text-sm text-gray-400 line-through';
-                unread.textContent = wordObj.word;
-                unread.title = 'Not reached in this recording';
-                flow.appendChild(unread);
-                return;
-            }
-
-            let syls;
-            if (Array.isArray(wordObj.syllables) && wordObj.syllables.length > 0) {
-                syls = wordObj.syllables;
-            } else {
-                const fallbackPhones = wordObj.phonemes || [];
-                const fallbackSevs = fallbackPhones.map((p) => {
-                    if (['red', 'yellow', 'clear'].includes(p.severity)) return p.severity;
-                    if (p.is_error) return 'red';
-                    if (Number(p.score) < -1.5 && p.predicted_phoneme && p.predicted_phoneme !== p.phoneme) {
-                        return 'yellow';
-                    }
-                    return 'clear';
-                });
-                const fallbackSev = fallbackSevs.includes('red')
-                    ? 'red'
-                    : (fallbackSevs.includes('yellow') ? 'yellow' : 'clear');
-                syls = [{
-                    syllable_index: 0,
-                    phonemes_target: fallbackPhones.map((p) => p.phoneme),
-                    phonemes_predicted: fallbackPhones.map((p) => p.predicted_phoneme || p.phoneme),
-                    phoneme_severities: fallbackSevs,
-                    start_time: wordObj.start_time,
-                    end_time: wordObj.end_time,
-                    score: 0,
-                    severity: fallbackSev,
-                }];
-            }
-
-            const wordGroup = document.createElement('div');
-            wordGroup.className = 'analysis-diff-word-group';
-
-            const wordLabel = document.createElement('button');
-            wordLabel.type = 'button';
-            wordLabel.className = 'analysis-diff-word';
-            wordLabel.textContent = wordObj.word;
-            const primary = syls.find(syl => syl.severity === 'red')
-                || syls.find(syl => syl.severity === 'yellow')
-                || syls[0];
-            wordLabel.dataset.severity = primary.severity || 'clear';
-            wordLabel.dataset.syllableStart = wordObj.start_time;
-            wordLabel.dataset.syllableEnd = wordObj.end_time;
-            wordLabel.addEventListener('click', () => {
-                void this.reviewSyllable(wordObj.word, primary.start_time, primary.end_time);
-            });
-            wordGroup.appendChild(wordLabel);
-            const syllableGroup = document.createElement('div');
-            syllableGroup.className = 'analysis-diff-syllables';
-            wordGroup.appendChild(syllableGroup);
-
-            syls.forEach((syl) => {
-                const targetStr = (syl.phonemes_target || []).join('');
-                const phonemeItems = this._resolveSyllablePhonemes(wordObj, syl, errors);
-                let sev = 'clear';
-                if (syl.severity === 'red' || phonemeItems.some((item) => item.severity === 'red')) {
-                    sev = 'red';
-                } else if (syl.severity === 'yellow' || phonemeItems.some((item) => item.severity === 'yellow')) {
-                    sev = 'yellow';
-                }
-
-                let cls = 'analysis-diff-syllable px-1.5 py-1 text-xs font-mono transition rounded ';
-                if (sev === 'red') {
-                    cls += 'bg-gray-50 text-gray-500 border border-rose-200 hover:bg-rose-50/60';
-                } else if (sev === 'yellow') {
-                    cls += 'bg-gray-50 text-gray-500 border border-amber-200 hover:bg-amber-50/60';
-                } else {
-                    cls += 'bg-gray-50 text-gray-600 hover:bg-gray-100';
-                }
-
-                const btn = document.createElement('button');
-                btn.type = 'button';
-                btn.className = cls;
-                btn.dataset.severity = sev;
-                btn.dataset.syllableStart = syl.start_time;
-                btn.dataset.syllableEnd = syl.end_time;
-
-                btn.appendChild(document.createTextNode('/'));
-                phonemeItems.forEach((item) => {
-                    const span = document.createElement('span');
-                    span.textContent = item.target;
-                    span.dataset.phoneme = item.target;
-                    span.dataset.phonemeSeverity = item.severity;
-                    if (item.predicted) {
-                        span.dataset.predicted = item.predicted;
-                    }
-                    if (item.startTime !== null && item.endTime !== null) {
-                        span.dataset.phonemeStart = item.startTime;
-                        span.dataset.phonemeEnd = item.endTime;
-                    }
-                    if (item.errorIndex !== -1) {
-                        span.dataset.errorIndex = item.errorIndex;
-                    }
-                    if (item.severity === 'red') {
-                        span.className = 'analysis-diff-phoneme bg-rose-200 text-rose-950 font-bold';
-                        span.title = item.predicted === '<deleted>'
-                            ? `/${item.target}/ — very quiet or dropped · click to jump to this sound`
-                            : `Expected /${item.target}/ · heard closer to /${item.predicted}/ · click to jump to this sound`;
-                    } else if (item.severity === 'yellow') {
-                        span.className = 'analysis-diff-phoneme bg-amber-200 text-amber-950 font-bold';
-                        span.title = item.predicted === '<deleted>'
-                            ? `/${item.target}/ — quiet or soft ending · click to jump to this sound`
-                            : `Expected /${item.target}/ · heard closer to /${item.predicted}/ · click to jump to this sound`;
-                    } else {
-                        span.className = 'analysis-diff-phoneme';
-                        span.title = `/${item.target}/ — click to jump to this sound`;
-                    }
-                    btn.appendChild(span);
-                });
-                btn.appendChild(document.createTextNode('/'));
-
-                const flaggedItems = phonemeItems.filter((item) => item.severity !== 'clear');
-                btn.title = flaggedItems.length === 0
-                    ? `/${targetStr}/ — click a sound to jump here in the animations`
-                    : `Check ${flaggedItems.map((item) => (
-                        item.predicted === '<deleted>'
-                            ? `/${item.target}/ (quiet or dropped)`
-                            : `/${item.target}/ -> /${item.predicted}/`
-                    )).join(', ')} — click a sound to jump there in the animations`;
-
-                btn.addEventListener('click', (event) => {
-                    const clickedPhoneme = event.target?.closest?.('.analysis-diff-phoneme');
-                    const hasSelectError = typeof window !== 'undefined' && typeof window.selectError === 'function';
-                    if (clickedPhoneme) {
-                        const phSev = clickedPhoneme.dataset.phonemeSeverity || 'clear';
-                        const phTarget = clickedPhoneme.dataset.phoneme;
-                        const phPred = clickedPhoneme.dataset.predicted;
-                        const matchingErrIndex = clickedPhoneme.dataset.errorIndex !== undefined
-                            ? Number(clickedPhoneme.dataset.errorIndex)
-                            : -1;
-                        const hasPhonemeSpan = Number.isFinite(Number(clickedPhoneme.dataset.phonemeStart))
-                            && Number.isFinite(Number(clickedPhoneme.dataset.phonemeEnd));
-                        const reviewStart = hasPhonemeSpan ? Number(clickedPhoneme.dataset.phonemeStart) : syl.start_time;
-                        const reviewEnd = hasPhonemeSpan ? Number(clickedPhoneme.dataset.phonemeEnd) : syl.end_time;
-                        const phonemeCue = phTarget ? {
-                            target_phoneme: phTarget,
-                            predicted_phoneme: phSev !== 'clear' && phPred && phPred !== phTarget ? phPred : null,
-                            start_time: reviewStart,
-                            end_time: reviewEnd,
-                            is_error_moment: phSev !== 'clear',
-                        } : null;
-
-                        if (matchingErrIndex !== -1 && hasSelectError && this.disposeTrajectory?.getComparisonSnapshot?.()) {
-                            window.selectError(matchingErrIndex, { seekToMoment: true });
-                        } else {
-                            if (matchingErrIndex !== -1 && hasSelectError) {
-                                window.selectError(matchingErrIndex, { seekToMoment: true });
-                            }
-                            void this.reviewSyllable(wordObj.word, reviewStart, reviewEnd, {
-                                seekToMoment: true,
-                                phonemeCue,
-                            });
-                        }
-                        return;
-                    }
-
-                    const matchingErrIndex = errors.findIndex(
-                        (err) => err.word_context === wordObj.word
-                            && Number(err.start_time) >= Number(syl.start_time) - 0.02
-                            && Number(err.end_time) <= Number(syl.end_time) + 0.02,
-                    );
-                    if (matchingErrIndex !== -1 && hasSelectError && this.disposeTrajectory?.getComparisonSnapshot?.()) {
-                        window.selectError(matchingErrIndex);
-                    } else {
-                        if (matchingErrIndex !== -1 && hasSelectError) {
-                            window.selectError(matchingErrIndex);
-                        }
-                        void this.reviewSyllable(wordObj.word, syl.start_time, syl.end_time);
-                    }
-                });
-                syllableGroup.appendChild(btn);
-            });
-
-            flow.appendChild(wordGroup);
+        return buildSyllableDiffSection(alignment, errors, detectedPassage, {
+            onReviewSyllable: (label, start, end, opts) => this.reviewSyllable(label, start, end, opts),
+            getComparisonSnapshot: () => this.disposeTrajectory?.getComparisonSnapshot?.(),
         });
-
-        card.appendChild(flow);
-        return card;
     }
 
     _buildDetectedPassageBanner(detectedPassage) {
-        if (!detectedPassage || detectedPassage.auto_applied || !this.lastAudioBlob) return null;
-        const banner = document.createElement('div');
-        banner.id = 'detected-passage-banner';
-        banner.className = 'mb-4 flex flex-wrap items-center justify-between gap-3 rounded-lg border border-blue-200 bg-blue-50 px-4 py-3 text-base text-blue-900';
-
-        const msg = document.createElement('span');
-        msg.textContent = `Sounds like you read "${detectedPassage.title}".`;
-
-        const actions = document.createElement('div');
-        actions.className = 'flex flex-wrap items-center gap-2';
-
-        const switchBtn = document.createElement('button');
-        switchBtn.type = 'button';
-        switchBtn.className = 'rounded bg-blue-600 px-3 py-1.5 text-sm font-medium text-white hover:bg-blue-700 transition';
-        switchBtn.textContent = 'Switch & re-analyze';
-        switchBtn.addEventListener('click', () => {
-            this.selectDiagnosticPassage?.(detectedPassage.id);
-            void this.submitAudioBlob(this.lastAudioBlob, 'recording.wav');
+        return buildDetectedPassageBanner(detectedPassage, {
+            hasAudioBlob: Boolean(this.lastAudioBlob),
+            onSwitchAndReanalyze: (passage) => {
+                this.selectDiagnosticPassage?.(passage.id);
+                void this.submitAudioBlob(this.lastAudioBlob, 'recording.wav');
+            },
         });
-
-        const dismissBtn = document.createElement('button');
-        dismissBtn.type = 'button';
-        dismissBtn.className = 'rounded border border-blue-300 bg-white px-3 py-1.5 text-sm font-medium text-blue-800 hover:bg-blue-100 transition';
-        dismissBtn.textContent = 'Dismiss';
-        dismissBtn.addEventListener('click', () => banner.remove());
-
-        actions.append(switchBtn, dismissBtn);
-        banner.append(msg, actions);
-        return banner;
     }
 
     _buildWeaknessSummarySection(diagnostics) {
-        const items = diagnostics?.weakness_summary;
-        if (!Array.isArray(items) || items.length === 0) return null;
-
-        const card = document.createElement('div');
-        card.id = 'weakness-summary-card';
-        card.className = 'bg-amber-50/70 border border-amber-200 rounded-lg p-5 mb-6';
-
-        const title = document.createElement('h3');
-        title.className = 'text-lg font-semibold text-amber-950 mb-2';
-        title.textContent = 'Sounds to practise';
-        card.appendChild(title);
-
-        const list = document.createElement('ul');
-        list.className = 'space-y-2';
-
-        items.forEach((item) => {
-            const li = document.createElement('li');
-            li.className = 'flex flex-wrap items-center justify-between gap-2 rounded bg-white border border-amber-200/80 px-3 py-2 text-base';
-
-            const textSpan = document.createElement('span');
-            textSpan.className = 'text-gray-800';
-            textSpan.textContent = item.summary_text;
-
-            const actions = document.createElement('div');
-            actions.className = 'flex flex-wrap items-center gap-2 shrink-0';
-
-            if (item.sample_word) {
-                const compareBtn = document.createElement('button');
-                compareBtn.type = 'button';
-                compareBtn.className = 'rounded border border-blue-300 bg-blue-50 px-3 py-1.5 text-sm font-medium text-blue-700 hover:bg-blue-100 transition';
-                compareBtn.textContent = `Compare "${item.sample_word.word}" →`;
-                compareBtn.addEventListener('click', () => {
-                    void this.reviewSyllable(
-                        item.sample_word.comparison_prompt || item.sample_word.word,
-                        item.sample_word.start_time,
-                        item.sample_word.end_time,
-                    );
-                });
-                actions.appendChild(compareBtn);
-            }
-
-            const drillBtn = document.createElement('button');
-            drillBtn.type = 'button';
-            drillBtn.className = 'rounded bg-amber-600 px-3 py-1.5 text-sm font-medium text-white hover:bg-amber-700 transition';
-            drillBtn.textContent = 'Try a practice sentence →';
-            drillBtn.addEventListener('click', () => {
-                this.selectDiagnosticPassage?.(item.drill_passage_id, { focusRecorder: true });
-            });
-            actions.appendChild(drillBtn);
-
-            li.append(textSpan, actions);
-            list.appendChild(li);
+        return buildWeaknessSummarySection(diagnostics, {
+            onCompareWord: (prompt, start, end) => void this.reviewSyllable(prompt, start, end),
+            onSelectPassage: (id) => this.selectDiagnosticPassage?.(id, { focusRecorder: true }),
         });
-
-        card.appendChild(list);
-        return card;
     }
 
     _buildDiagnosticsSection(diagnostics) {
-        if (!diagnostics || diagnostics.status !== 'available' || !Array.isArray(diagnostics.categories)) {
-            return null;
-        }
-        const wrapper = document.createElement('div');
-        wrapper.id = 'pronunciation-diagnostics-section';
-        wrapper.className = 'bg-white rounded-lg shadow-md p-6 mb-6';
-
-        const header = document.createElement('div');
-        header.className = 'flex flex-wrap items-baseline justify-between gap-2 mb-4';
-        const title = document.createElement('h3');
-        title.className = 'text-xl font-semibold text-gray-800';
-        title.textContent = 'Your sound check';
-        const badgeCount = document.createElement('span');
-        badgeCount.className = 'text-sm text-gray-600';
-        badgeCount.textContent = `${diagnostics.flagged_count || 0} sound(s) to listen to again`;
-        header.append(title, badgeCount);
-        wrapper.appendChild(header);
-
-        const grid = document.createElement('div');
-        grid.id = 'pronunciation-diagnostics-grid';
-        grid.className = 'grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4';
-
-        diagnostics.categories.forEach((cat) => {
-            const card = document.createElement('div');
-            card.className = 'rounded-lg border border-gray-200 p-4 flex flex-col justify-between bg-slate-50/50';
-            card.setAttribute('data-category-id', cat.id);
-
-            const top = document.createElement('div');
-            const cardHeader = document.createElement('div');
-            cardHeader.className = 'flex items-start justify-between gap-2 mb-1';
-            const catTitle = document.createElement('h4');
-            catTitle.className = 'text-base font-semibold text-gray-800';
-            catTitle.textContent = cat.title;
-
-            const meta = STATUS_BADGE_META[cat.status] || STATUS_BADGE_META.not_tested;
-            const statusBadge = document.createElement('span');
-            statusBadge.className = `shrink-0 rounded-full border px-2.5 py-0.5 text-xs sm:text-sm font-medium ${meta.className}`;
-            statusBadge.textContent = meta.label;
-            cardHeader.append(catTitle, statusBadge);
-
-            const contrastEl = document.createElement('div');
-            contrastEl.className = 'text-sm font-mono text-blue-700 mb-2';
-            contrastEl.textContent = cat.contrast;
-
-            const summaryEl = document.createElement('p');
-            summaryEl.className = 'text-sm text-gray-600 mb-3';
-            summaryEl.textContent = cat.summary;
-
-            top.append(cardHeader, contrastEl, summaryEl);
-            if (cat.description) {
-                const tip = document.createElement('p');
-                tip.className = 'text-base text-gray-700 mb-3';
-                tip.textContent = cat.description;
-                top.appendChild(tip);
-            }
-            card.appendChild(top);
-
-            if (Array.isArray(cat.flagged_words) && cat.flagged_words.length > 0) {
-                const wordsContainer = document.createElement('div');
-                wordsContainer.className = 'flex flex-wrap gap-1.5 pt-2 border-t border-gray-200';
-
-                cat.flagged_words.forEach((item) => {
-                    const chipGroup = document.createElement('div');
-                    const chipBorder = item.severity === 'red'
-                        ? 'border-rose-300 bg-rose-50/40'
-                        : 'border-amber-300 bg-white';
-                    chipGroup.className = `inline-flex items-center rounded border ${chipBorder} overflow-hidden text-sm`;
-
-                    const seekBtn = document.createElement('button');
-                    seekBtn.type = 'button';
-                    seekBtn.className = 'px-2.5 py-1 font-medium text-gray-800 hover:bg-amber-50 transition';
-                    seekBtn.textContent = `${item.word} (/${item.target_phoneme}/)`;
-                    seekBtn.title = item.student_feedback || 'Listen to this word again.';
-                    seekBtn.addEventListener('click', () => {
-                        this.disposeTrajectory?.seekTo?.(item.start_time, item.end_time, item.word);
-                        if (Number.isInteger(item.error_index)) {
-                            window.selectError?.(item.error_index);
-                        }
-                    });
-
-                    const compareBtn = document.createElement('button');
-                    compareBtn.type = 'button';
-                    compareBtn.className = 'px-2 py-1 border-l border-amber-200 text-blue-600 hover:bg-blue-50 font-medium transition';
-                    compareBtn.textContent = 'Compare →';
-                    compareBtn.title = `Compare your "${item.word}" with the reference here`;
-                    compareBtn.addEventListener('click', () => {
-                        void this.reviewSyllable(
-                            item.comparison_prompt || item.word,
-                            item.start_time,
-                            item.end_time,
-                        );
-                    });
-
-                    chipGroup.append(seekBtn, compareBtn);
-                    wordsContainer.appendChild(chipGroup);
-                });
-
-                card.appendChild(wordsContainer);
-            }
-
-            grid.appendChild(card);
+        return buildDiagnosticsSection(diagnostics, {
+            onSeekWord: (item) => {
+                this.disposeTrajectory?.seekTo?.(item.start_time, item.end_time, item.word);
+                if (Number.isInteger(item.error_index)) {
+                    window.selectError?.(item.error_index);
+                }
+            },
+            onCompareWord: (prompt, start, end) => void this.reviewSyllable(prompt, start, end),
         });
-
-        wrapper.appendChild(grid);
-
-        if (diagnostics.disclaimer) {
-            const disclaimer = document.createElement('p');
-            disclaimer.className = 'mt-4 text-sm text-gray-600';
-            disclaimer.textContent = diagnostics.disclaimer;
-            wrapper.appendChild(disclaimer);
-        }
-
-        return wrapper;
     }
 
     displayResults(result, blob = null) {
@@ -1505,57 +1079,47 @@ class IntercomRecorder {
         this.clearAlert();
         const feedbackContainer = document.getElementById('feedback-container');
         if (feedbackContainer) {
-            if (result.success || result.status === 'partial') {
-                feedbackContainer.innerHTML = `
-                    <div class="bg-white rounded-lg shadow-md p-6 mb-6">
-                        <div class="prose max-w-none text-base">
-                            ${result.feedback}
-                        </div>
+            feedbackContainer.innerHTML = `
+                <div class="bg-white rounded-lg shadow-md p-6 mb-6">
+                    <div class="prose max-w-none text-base">
+                        ${result.feedback}
                     </div>
-                `;
-                const diffEl = this._buildSyllableDiffSection(
-                    result.alignment,
-                    result.errors || [],
-                    result.detected_passage || null,
-                );
-                if (diffEl) {
-                    const workspace = document.createElement('div');
-                    workspace.id = 'analysis-review';
-                    workspace.className = 'analysis-review';
-                    workspace.appendChild(diffEl);
-                    feedbackContainer.prepend(workspace);
-                }
+                </div>
+            `;
+            const diffEl = this._buildSyllableDiffSection(
+                result.alignment,
+                result.errors || [],
+                result.detected_passage || null,
+            );
+            if (diffEl) {
+                const workspace = document.createElement('div');
+                workspace.id = 'analysis-review';
+                workspace.className = 'analysis-review';
+                workspace.appendChild(diffEl);
+                feedbackContainer.prepend(workspace);
+            }
 
-                const bannerEl = this._buildDetectedPassageBanner(result.detected_passage || null);
-                if (bannerEl) {
-                    feedbackContainer.prepend(bannerEl);
-                }
+            const bannerEl = this._buildDetectedPassageBanner(result.detected_passage || null);
+            if (bannerEl) {
+                feedbackContainer.prepend(bannerEl);
+            }
 
-                const weaknessEl = this._buildWeaknessSummarySection(result.pronunciation_diagnostics);
-                if (weaknessEl) {
-                    feedbackContainer.appendChild(weaknessEl);
-                }
+            const weaknessEl = this._buildWeaknessSummarySection(result.pronunciation_diagnostics);
+            if (weaknessEl) {
+                feedbackContainer.appendChild(weaknessEl);
+            }
 
-                const diagnosticsEl = this._buildDiagnosticsSection(result.pronunciation_diagnostics);
-                if (diagnosticsEl) {
-                    feedbackContainer.appendChild(diagnosticsEl);
-                }
+            const diagnosticsEl = this._buildDiagnosticsSection(result.pronunciation_diagnostics);
+            if (diagnosticsEl) {
+                feedbackContainer.appendChild(diagnosticsEl);
+            }
 
-                if (result.status === 'partial') {
-                    const warning = document.createElement('p');
-                    warning.className = 'bg-red-50 text-red-700 p-4';
-                    warning.setAttribute('role', 'alert');
-                    warning.textContent = result.ssl_warning || result.message;
-                    feedbackContainer.prepend(warning);
-                }
-            } else {
-                const errorCard = document.createElement('div');
-                errorCard.className = 'bg-red-50 border border-red-200 rounded-lg p-6';
-                const errorText = document.createElement('p');
-                errorText.className = 'text-red-700';
-                errorText.textContent = result.error || 'Analysis failed';
-                errorCard.appendChild(errorText);
-                feedbackContainer.replaceChildren(errorCard);
+            if (result.status === 'partial') {
+                const warning = document.createElement('p');
+                warning.className = 'bg-red-50 text-red-700 p-4';
+                warning.setAttribute('role', 'alert');
+                warning.textContent = result.ssl_warning || result.message;
+                feedbackContainer.prepend(warning);
             }
         }
 
@@ -1563,19 +1127,33 @@ class IntercomRecorder {
         const parityStreamId = result.parity_stream_id || null;
         const parityCaptureEnabled = Boolean(parityStreamId);
         const workspace = document.getElementById('analysis-review');
+        const syllableSpans = workspace
+            ? Array.from(workspace.querySelectorAll('[data-syllable-start]')).map((el) => ({
+                el,
+                start: Number(el.dataset.syllableStart),
+                end: Number(el.dataset.syllableEnd),
+            }))
+            : [];
+        const phonemeSpans = workspace
+            ? Array.from(workspace.querySelectorAll('[data-phoneme-start]')).map((el) => ({
+                el,
+                start: Number(el.dataset.phonemeStart),
+                end: Number(el.dataset.phonemeEnd),
+            }))
+            : [];
         this.disposeTrajectory = showAnalysisTrajectory(workspace || feedbackContainer, result.ssl_trajectory, blob, {
             review: Boolean(workspace),
             targetText: result.target_text || this.targetTextInput?.value || '',
             alignment: result.alignment,
             onTime: (time) => {
-                workspace?.querySelectorAll('[data-syllable-start]').forEach(node => {
-                    node.classList.toggle('analysis-now', time >= Number(node.dataset.syllableStart) && time < Number(node.dataset.syllableEnd));
-                });
-                workspace?.querySelectorAll('[data-phoneme-start]').forEach(node => {
-                    const start = Number(node.dataset.phonemeStart);
-                    const end = Number(node.dataset.phonemeEnd);
-                    node.classList.toggle('analysis-phoneme-now', time >= start && time <= end);
-                });
+                for (let i = 0; i < syllableSpans.length; i += 1) {
+                    const span = syllableSpans[i];
+                    span.el.classList.toggle('analysis-now', time >= span.start && time < span.end);
+                }
+                for (let i = 0; i < phonemeSpans.length; i += 1) {
+                    const span = phonemeSpans[i];
+                    span.el.classList.toggle('analysis-phoneme-now', time >= span.start && time <= span.end);
+                }
             },
             modelVersion,
             parityStreamId,
@@ -1655,7 +1233,7 @@ if (typeof document !== 'undefined' && document.addEventListener) {
     });
 }
 
-export { IntercomRecorder };
+export { IntercomRecorder, isExact16kMonoPcm16Wav };
 
 if (typeof window !== 'undefined') {
     window.IntercomRecorder = IntercomRecorder;

@@ -13,13 +13,25 @@ class TauriController {
         this.currentErrorIndex = -1;
         this.prosodySamples = [];
         this.currentSampleIndex = -1;
-        this.isRecording = false;
         this.recordingMode = null;
         this.tabDownTime = null;
 
         if (this.isTauri) {
             this.init();
         }
+    }
+
+    activeRecorder(mode = this.currentMode) {
+        if (typeof window === 'undefined') return null;
+        if (mode === 'pronunciation') return window.recorder || null;
+        if (mode === 'prosody') return window.prosodyLabRecorder || null;
+        return null;
+    }
+
+    get isRecording() {
+        const recorder = this.activeRecorder(this.recordingMode || this.currentMode);
+        if (typeof recorder?.isRecording === 'boolean') return recorder.isRecording;
+        return Boolean(this.recordingMode);
     }
 
     /**
@@ -167,14 +179,12 @@ class TauriController {
                         this.handleRecordPress();
                         break;
                     }
-                    const recorder = this.currentMode === 'pronunciation' ? window.recorder : window.prosodyLabRecorder;
+                    const recorder = this.activeRecorder();
                     const recording = typeof recorder?.isRecording === 'boolean' ? recorder.isRecording : this.isRecording;
                     if (recording) {
-                        this.isRecording = true;
                         this.recordingMode = this.currentMode;
                         this.handleRecordRelease();
                     } else {
-                        this.isRecording = false;
                         this.handleRecordPress();
                     }
                     break;
@@ -228,7 +238,6 @@ class TauriController {
         console.log('[TauriController] Record press in', this.currentMode);
 
         if (this.isRecording) return;
-        this.isRecording = true;
         this.recordingMode = this.currentMode;
 
         switch (this.currentMode) {
@@ -247,9 +256,11 @@ class TauriController {
     handleRecordRelease() {
         console.log('[TauriController] Record release in', this.currentMode);
 
-        if (!this.isRecording) return;
-        this.isRecording = false;
-        const mode = this.recordingMode;
+        if (!this.isRecording) {
+            this.recordingMode = null;
+            return;
+        }
+        const mode = this.recordingMode || this.currentMode;
         this.recordingMode = null;
 
         switch (mode) {
@@ -260,13 +271,6 @@ class TauriController {
                 this.stopProsodyRecording();
                 break;
         }
-    }
-
-    /**
-   * Handle primary action (for non-recording modes)
-   */
-    handlePrimaryAction() {
-        console.log('[TauriController] Primary action in', this.currentMode);
     }
 
     // ========== PRONUNCIATION MODE ==========

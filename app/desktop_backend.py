@@ -86,12 +86,15 @@ async def _watch_parent(server: uvicorn.Server, parent_pid: int | None) -> None:
 
 async def _prewarm_models() -> None:
     """Warm SSL and forced-alignment models in the background after desktop startup."""
+    from app.services.concurrency import is_server_busy
     from src.services.model_cache import get_forced_aligner, get_ssl_predictor
 
     for loader, label in (
         (get_ssl_predictor, "SSL predictor"),
         (get_forced_aligner, "mHuBERT forced aligner"),
     ):
+        while is_server_busy():
+            await asyncio.sleep(0.25)
         try:
             await asyncio.to_thread(loader)
         except asyncio.CancelledError:
@@ -137,7 +140,13 @@ async def _serve(listener: socket.socket, ready_file: Path, parent_pid: int | No
     finally:
         if prewarm_task is not None:
             prewarm_task.cancel()
-            await asyncio.gather(prewarm_task, return_exceptions=True)
+            try:
+                await asyncio.wait_for(
+                    asyncio.gather(prewarm_task, return_exceptions=True),
+                    timeout=1.5,
+                )
+            except TimeoutError:
+                logger.debug("Timed out waiting for background prewarm to drain during shutdown")
         if not worker.done():
             server.should_exit = True
             await worker

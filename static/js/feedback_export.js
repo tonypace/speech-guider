@@ -111,11 +111,13 @@ export function collectTabContext(tabName) {
 }
 
 export function initFeedbackExport() {
-    removeOpenHandler?.();
     const modal = document.getElementById('dev-feedback-modal');
     const form = document.getElementById('dev-feedback-form');
     const fields = document.getElementById('dev-feedback-fields');
     if (!modal || !form || !fields) return;
+    if (form.dataset.feedbackExportBound === 'true') return;
+    form.dataset.feedbackExportBound = 'true';
+    removeOpenHandler?.();
     buildReportFields(fields);
     const submit = document.getElementById('dev-feedback-submit');
     const status = document.getElementById('dev-feedback-status');

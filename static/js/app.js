@@ -27,13 +27,7 @@ window.switchTab = function switchTab(tabName) {
     const activePanel = document.getElementById(`tab-panel-${tabName}`);
     if (activePanel) activePanel.classList.remove('hidden');
 
-    if (tabName === 'prosody' && window.prosodyLabRecorder) {
-        window.prosodyLabRecorder.renderFromStorage();
-        void window.prosodyLabRecorder.init();
-    }
-    if (tabName === 'analysis') {
-        void window.recorder?.init();
-    }
+    window.dispatchEvent(new CustomEvent('speechguider:tabchange', { detail: tabName }));
 
     if (previousTab === 'analysis' && tabName !== 'analysis') {
         void resetRecorderInput(window.recorder);
@@ -43,12 +37,30 @@ window.switchTab = function switchTab(tabName) {
         window.prosodyLabRecorder?.stopFlowLoop();
         void resetRecorderInput(window.prosodyLabRecorder);
     }
-    window.dispatchEvent(new CustomEvent('speechguider:tabchange', { detail: tabName }));
+    if (tabName === 'prosody' && window.prosodyLabRecorder) {
+        window.prosodyLabRecorder.renderFromStorage();
+        void queueRecorderOp(window.prosodyLabRecorder, () => window.prosodyLabRecorder.init());
+    }
+    if (tabName === 'analysis' && window.recorder) {
+        void queueRecorderOp(window.recorder, () => window.recorder.init());
+    }
 };
+
+const recorderOpChains = new WeakMap();
+
+function queueRecorderOp(recorder, operation) {
+    if (!recorder || recorder.destroyed) return Promise.resolve();
+    const prev = recorderOpChains.get(recorder) || Promise.resolve();
+    const next = prev
+        .catch(() => {})
+        .then(() => (recorder.destroyed ? undefined : operation()));
+    recorderOpChains.set(recorder, next);
+    return next;
+}
 
 async function resetRecorderInput(recorder) {
     if (!recorder || recorder.destroyed) return;
-    await recorder.resetInput?.();
+    await queueRecorderOp(recorder, () => recorder.resetInput?.());
 }
 
 window.addEventListener('speechguider:settingschange', ({ detail: { previous, next } }) => {
@@ -57,7 +69,10 @@ window.addEventListener('speechguider:settingschange', ({ detail: { previous, ne
         previous.microphone_label !== next.microphone_label) {
         void resetRecorderInput(window.recorder);
         void resetRecorderInput(window.prosodyLabRecorder);
-        if (next.microphone_enabled === false) window.comparisonLab?.stopRecording();
+        if (next.microphone_enabled === false) {
+            window.comparisonLab?.cancelRecording?.();
+            if (!window.comparisonLab?.cancelRecording) window.comparisonLab?.stopRecording?.({ cancel: true });
+        }
     }
 });
 

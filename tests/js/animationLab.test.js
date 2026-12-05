@@ -21,6 +21,21 @@ describe('SvgArticulatoryRenderer', () => {
         expect(container.querySelector('#test-mouth-svg')).toBeTruthy();
     });
 
+    it('renders once on initial setState and resets cached state in destroy()', () => {
+        const renderSpy = vi.spyOn(renderer, 'render');
+        renderer.setState({ lip_aperture: 0.4 });
+        expect(renderSpy).toHaveBeenCalledOnce();
+        expect(Object.keys(renderer._elements).length).toBeGreaterThan(0);
+
+        renderer.destroy();
+        expect(renderer._mounted).toBe(false);
+        expect(renderer._hasRendered).toBe(false);
+        expect(renderer._elements).toEqual({});
+        expect(renderer.history).toEqual([]);
+        expect(renderer._lastGlowTimeS).toBeNull();
+        expect(renderer._contactGlowLastClosed.tip).toBe(-Infinity);
+    });
+
     it('renders state updates', () => {
         renderer.mount();
         renderer.setState({ lip_aperture: 0.5, glottal_aperture: 1 });

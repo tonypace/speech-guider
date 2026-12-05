@@ -58,12 +58,15 @@ async def progress_generator(job_id: str, after: int = 0) -> AsyncGenerator[dict
             try:
                 event = await asyncio.wait_for(queue.get(), timeout=15.0)
             except TimeoutError:
-                if job.status == "pending":
-                    try:
-                        get_job(job_id)
-                    except HTTPException:
-                        yield {"event": "expired", "data": json.dumps({"job_id": job_id})}
-                        return
+                if job.status in TERMINAL_STATES:
+                    if job.history and job.history[-1]["status"] in TERMINAL_STATES:
+                        yield _serialize_event(job.history[-1])
+                    return
+                try:
+                    get_job(job_id)
+                except HTTPException:
+                    yield {"event": "expired", "data": json.dumps({"job_id": job_id})}
+                    return
                 yield {"event": "heartbeat", "data": json.dumps({"job_id": job_id})}
                 continue
             yield _serialize_event(event)

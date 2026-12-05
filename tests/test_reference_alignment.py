@@ -46,7 +46,7 @@ def test_prebaked_reference_alignment_uses_exact_audio_and_is_reused(
     monkeypatch.setattr(
         comparison, "get_forced_aligner", lambda: SimpleNamespace(align_with_posteriors=align)
     )
-    comparison._align_reference.cache_clear()
+    comparison._align_reference.cache_clear()  # type: ignore[attr-defined]
     try:
         client = TestClient(app)
         plain = client.post("/api/reference-animation", json={"target_text": "work"})
@@ -67,7 +67,7 @@ def test_prebaked_reference_alignment_uses_exact_audio_and_is_reused(
         assert text == "work" and rate == 16000
         assert align.call_args.kwargs["allow_partial"] is False
     finally:
-        comparison._align_reference.cache_clear()
+        comparison._align_reference.cache_clear()  # type: ignore[attr-defined]
 
 
 def test_reference_alignment_missing_models_preserves_reference_audio(

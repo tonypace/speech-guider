@@ -1,9 +1,16 @@
 import { loadHistory, storeRecord, getRoleId, setRoleId, createDesktopHistoryStorage, formatRecordingLabel } from './prosody_history.js';
 import { measureSpeech } from './comparison_timing.js';
-import { listen, releaseCapture } from './capture_resources.js';
+import { hasLiveAudioTrack, listen, releaseCapture, watchStreamTracks } from './capture_resources.js';
+import {
+    bindRecordControls,
+    clearStopWatchdog,
+    drawWaveformFrame,
+    safeStopMediaRecorder,
+} from './mic_capture.js';
 import { getSettings, microphoneError, openMicrophone } from './microphone.js';
 import { convertAudioToWav, encodePcmWav } from './audio_conversion.js';
 import { escapeHtml } from './ipa_tooltips.js';
+import { FlowLoopController } from './prosody_flow_controller.js';
 import {
     getPhraseById,
     setCustomPhrase,
@@ -60,23 +67,18 @@ class ProsodyLabRecorder {
         this.performer = 'recorded_take';
         this.flowPlaying = false;
         this.flowStartMs = 0;
-        this.flowBeat = 0.0;
-        this.flowResponseBar = false;
         this.flowAnimationId = null;
         this.previewAnimationId = null;
         this.flowSessionId = 0;
         this.flowAutoRecording = false;
         this.flowPreviewMode = null;
-        this.flowAnalyzing = false;
-        this.flowPhase = 'idle';
-        this.flowCountdownDots = 0;
-        this.flowBannerMessage = '';
-        this.flowBannerIsError = false;
+        this.resetFlowState();
         this.pendingAnalysisSource = 'user';
         this.pendingStayInLiveFlow = false;
         this.playheadRafId = null;
         this.playbackRequestId = 0;
         this.audioPlayer = new ProsodyAudioPlayer();
+        this.flowController = new FlowLoopController(this);
         this.latestRecordedBlobUrl = null;
         this.latestRecordedBlob = null;
         this.recordedBlobsById = new Map();
@@ -88,8 +90,15 @@ class ProsodyLabRecorder {
         this.destroyed = false;
         this.initPromise = null;
         this.permissionRequestId = 0;
+        this.isInitializing = false;
         this.isStartingRecording = false;
+        this.isStopping = false;
         this.cancelOnStop = false;
+        this.stopWatchdogTimer = null;
+        this._startToken = 0;
+        this._unwatchTracks = null;
+        this.analysisRequestId = 0;
+        this.analysisController = null;
 
         this.initElements();
         this.updateCustomSentenceBarVisibility();
@@ -175,68 +184,17 @@ class ProsodyLabRecorder {
         listen(this, window, 'beforeunload', () => this.destroy());
         this._syncRecordButtonLabel();
 
-        let heldKey = null;
-        let heldPointer = false;
-        const releaseHold = () => {
-            if (!heldKey && !heldPointer) return;
-            heldKey = null;
-            heldPointer = false;
-            if (this.isRecording || this.isStartingRecording) this.stopRecording();
-        };
-        listen(this, window, 'blur', releaseHold);
-        listen(this, window, 'keyup', (event) => {
-            if (event.key === heldKey) releaseHold();
+        bindRecordControls(this, {
+            recordBtn: this.recordBtn,
+            tabName: 'prosody',
+            usesHoldRecording: () => this.usesHoldRecording(),
+            onStart: () => this.startRecording(),
+            onReleaseHold: () => {
+                if (this.isRecording || this.isStartingRecording) this.stopRecording();
+            },
+            onToggle: () => this.toggleRecording(),
+            onModeChange: () => this._syncRecordButtonLabel(),
         });
-        listen(this, window, 'speechguider:settingschange', (event) => {
-            if (event.detail.previous?.remote_record_mode !== event.detail.next?.remote_record_mode) {
-                releaseHold();
-                this._syncRecordButtonLabel();
-            }
-        });
-
-        // F5 key listener (disabled in Tauri mode - Tauri uses Tab instead)
-        if (!window.__SPEECH_GUIDER_TAURI__ && !window.__TAURI__) {
-            listen(this, document, 'keydown', (event) => {
-                if (event.key === 'F5' && window.currentTab === 'prosody' && !event.repeat) {
-                    event.preventDefault();
-                    if (this.usesHoldRecording()) {
-                        heldKey = event.key;
-                        this.startRecording();
-                    } else {
-                        this.toggleRecording();
-                    }
-                }
-            });
-        }
-
-        if (this.recordBtn) {
-            listen(this, this.recordBtn, 'click', () => {
-                if (!this.usesHoldRecording()) this.toggleRecording();
-            });
-            listen(this, this.recordBtn, 'pointerdown', (event) => {
-                if (event.button !== 0 || !this.usesHoldRecording()) return;
-                event.preventDefault();
-                heldPointer = true;
-                this.startRecording();
-            });
-            listen(this, window, 'pointerup', () => {
-                if (heldPointer) releaseHold();
-            });
-            listen(this, window, 'pointercancel', () => {
-                if (heldPointer) releaseHold();
-            });
-            listen(this, this.recordBtn, 'keydown', (event) => {
-                if ((event.key === ' ' || event.key === 'Enter') && !event.repeat) {
-                    event.preventDefault();
-                    if (this.usesHoldRecording()) {
-                        heldKey = event.key;
-                        this.startRecording();
-                    } else {
-                        this.toggleRecording();
-                    }
-                }
-            });
-        }
 
         if (this.reviewTabBtnEl) {
             listen(this, this.reviewTabBtnEl, 'click', () => {
@@ -253,13 +211,7 @@ class ProsodyLabRecorder {
                 this.stopAllAudio();
                 this.stopFlowLoop();
                 this.phraseId = this.phraseSelectEl.value || 'prepared';
-                this.flowBeat = 0.0;
-                this.flowResponseBar = false;
-                this.flowPhase = 'idle';
-                this.flowCountdownDots = 0;
-                this.flowAnalyzing = false;
-                this.flowBannerMessage = '';
-                this.flowBannerIsError = false;
+                this.resetFlowState();
                 this.updateCustomSentenceBarVisibility();
                 const phrase = getPhraseById(this.phraseId);
                 if (this.customTextEl && this.phraseId !== 'custom') {
@@ -317,10 +269,7 @@ class ProsodyLabRecorder {
                 this.stopFlowLoop();
                 this.stopAllAudio();
                 this.performer = this.performerSelectEl.value || 'recorded_take';
-                this.flowPhase = 'idle';
-                this.flowCountdownDots = 0;
-                this.flowBannerMessage = '';
-                this.flowBannerIsError = false;
+                this.resetFlowState();
                 const history = this.loadHistory();
                 this.renderRhythmViews(history);
                 this.updateLiveFlowControls(history);
@@ -373,37 +322,40 @@ class ProsodyLabRecorder {
 
     async init() {
         if (this.destroyed) return;
-        if (this.stream && this.mediaRecorder) return;
+        if (this.stream && this.mediaRecorder && hasLiveAudioTrack(this.stream)) return;
         if (this.initPromise) return this.initPromise;
-        this.initPromise = this._initialize();
-        return this.initPromise;
+        const promise = (async () => {
+            try {
+                await this._initialize();
+            } finally {
+                if (this.initPromise === promise) this.initPromise = null;
+            }
+        })();
+        this.initPromise = promise;
+        return promise;
     }
 
     async _initialize() {
-        if (this.recordBtn) this.recordBtn.disabled = getSettings().microphone_enabled === false;
-        if (getSettings().microphone_enabled === false) {
-            this.setStatus('Microphone is off in Settings.', true);
-            this.initPromise = null;
-            return;
-        }
-        if (!navigator.mediaDevices?.getUserMedia) {
-            this.setStatus('Microphone recording is not supported in this browser.', true);
-            this.initPromise = null;
-            return;
-        }
-        const isLocalhost = this.location.hostname === 'localhost' || this.location.hostname === '127.0.0.1';
-        const isHttps = this.location.protocol === 'https:';
-        if (!isHttps && !isLocalhost) {
-            this.setStatus('Microphone access requires HTTPS or localhost.', true);
-            this.initPromise = null;
-            return;
-        }
-
         const requestId = ++this.permissionRequestId;
-        this.isStartingRecording = true;
+        this.isInitializing = true;
         try {
+            if (this.recordBtn) this.recordBtn.disabled = getSettings().microphone_enabled === false;
+            if (getSettings().microphone_enabled === false) {
+                this.setStatus('Microphone is off in Settings.', true);
+                return;
+            }
+            if (!navigator.mediaDevices?.getUserMedia) {
+                this.setStatus('Microphone recording is not supported in this browser.', true);
+                return;
+            }
+            const isLocalhost = this.location.hostname === 'localhost' || this.location.hostname === '127.0.0.1';
+            const isHttps = this.location.protocol === 'https:';
+            if (!isHttps && !isLocalhost) {
+                this.setStatus('Microphone access requires HTTPS or localhost.', true);
+                return;
+            }
+
             const stream = await openMicrophone();
-            this.isStartingRecording = false;
             if (this.destroyed || requestId !== this.permissionRequestId) {
                 stream.getTracks().forEach((track) => track.stop());
                 return;
@@ -413,23 +365,31 @@ class ProsodyLabRecorder {
             this.setStatus('Ready to record a short sample.');
             this.renderFromStorage();
         } catch (error) {
-            this.isStartingRecording = false;
             if (this.destroyed || requestId !== this.permissionRequestId) return;
             releaseCapture(this);
             this.mediaRecorder = null;
             this.setStatus(microphoneError(error), true);
         } finally {
+            this.isInitializing = false;
             if (!this.destroyed) this.initPromise = null;
         }
     }
 
+    cancelRecording() {
+        this.cancelOnStop = true;
+        this._startToken += 1;
+        this.stopRecording();
+    }
+
     async resetInput() {
         if (this.destroyed) return;
-        this.stopRecording();
+        this.cancelRecording();
         const pending = this.initPromise;
         this.permissionRequestId += 1;
         releaseCapture(this);
         this.mediaRecorder = null;
+        this.isStopping = false;
+        clearStopWatchdog(this);
         await pending;
         if (this.initPromise === pending) this.initPromise = null;
         if (window.currentTab === 'prosody') await this.init();
@@ -439,11 +399,18 @@ class ProsodyLabRecorder {
         if (this.destroyed) return;
         this.destroyed = true;
         this.permissionRequestId += 1;
+        this._startToken += 1;
         this.flowSessionId += 1;
+        this.analysisRequestId += 1;
+        this.analysisController?.abort();
+        this.analysisController = null;
+        this.isInitializing = false;
         this.isStartingRecording = false;
+        this.isStopping = false;
         this.cancelOnStop = true;
         this.flowAutoRecording = false;
         this.isRecording = false;
+        clearStopWatchdog(this);
         this.stopAllAudio();
         this.stopFlowLoop();
         this.audioPlayer?.destroy();
@@ -465,7 +432,9 @@ class ProsodyLabRecorder {
         clearTimeout(this.recordingTimeout);
         if (this.animationId) cancelAnimationFrame(this.animationId);
         this.animationId = null;
-        if (this.mediaRecorder && this.mediaRecorder.state !== 'inactive') this.mediaRecorder.stop();
+        if (this.mediaRecorder && this.mediaRecorder.state !== 'inactive') {
+            try { this.mediaRecorder.stop(); } catch { /* Ignore invalid recorder state during teardown. */ }
+        }
         this.eventListeners.forEach(([target, type, handler, options]) => target.removeEventListener(type, handler, options));
         this.eventListeners = [];
         releaseCapture(this);
@@ -475,23 +444,56 @@ class ProsodyLabRecorder {
     }
 
     setupRecorder(stream) {
+        this._unwatchTracks?.();
         this.stream = stream;
+        this._unwatchTracks = watchStreamTracks(stream, () => {
+            if (this.destroyed || this.stream !== stream) return;
+            const wasRecording = this.isRecording;
+            this.isRecording = false;
+            this.isStopping = false;
+            clearStopWatchdog(this);
+            this.flowAutoRecording = false;
+            this._stopRecordingIndicators({ resetTimer: true });
+            releaseCapture(this);
+            this.mediaRecorder = null;
+            if (wasRecording) {
+                this.setStatus('Microphone was disconnected during recording.', true);
+            }
+        });
         this.mediaRecorder = new MediaRecorder(stream);
         this.mediaRecorder.ondataavailable = (event) => {
             if (event.data.size > 0) {
                 this.audioChunks.push(event.data);
             }
         };
+        this.mediaRecorder.onerror = (event) => {
+            if (this.destroyed) return;
+            console.error('Prosody Lab MediaRecorder error:', event?.error || event);
+            this.isRecording = false;
+            this.isStopping = false;
+            this.cancelOnStop = false;
+            this.flowAutoRecording = false;
+            this.audioChunks = [];
+            clearStopWatchdog(this);
+            this._stopRecordingIndicators({ resetTimer: true });
+            releaseCapture(this);
+            this.mediaRecorder = null;
+            this.setStatus('Recording failed due to a microphone error.', true);
+        };
         this.mediaRecorder.onstop = () => {
+            clearStopWatchdog(this);
+            const chunks = this.audioChunks;
             const shouldCancel = this.cancelOnStop;
             const source = this.pendingAnalysisSource || 'user';
             const stayInLiveFlow = Boolean(this.pendingStayInLiveFlow);
+            this.audioChunks = [];
+            this.isStopping = false;
             this.cancelOnStop = false;
             this.flowAutoRecording = false;
             this.pendingAnalysisSource = 'user';
             this.pendingStayInLiveFlow = false;
             if (!shouldCancel && !this.destroyed) {
-                void this.sendForAnalysis({ source, stayInLiveFlow });
+                void this.sendForAnalysis({ source, stayInLiveFlow, chunks });
             }
         };
     }
@@ -512,24 +514,57 @@ class ProsodyLabRecorder {
         this.statusEl.className = `text-xs ${isError ? 'text-red-600' : 'text-gray-600'}`;
     }
 
+    async _ensureReadyAndStart() {
+        if (this.destroyed || this.isStartingRecording || this.isRecording || this.isStopping) return;
+        this.isStartingRecording = true;
+        const startToken = ++this._startToken;
+        if (this.stream && !hasLiveAudioTrack(this.stream)) {
+            releaseCapture(this);
+            this.mediaRecorder = null;
+        }
+        try {
+            await this.init();
+        } finally {
+            if (!this.isStartingRecording || startToken !== this._startToken) {
+                this.isStartingRecording = false;
+            }
+        }
+        if (this.destroyed || !this.isStartingRecording || startToken !== this._startToken) return;
+        this.isStartingRecording = false;
+        if (window.currentTab === 'prosody' && this.mediaRecorder && (!this.stream || hasLiveAudioTrack(this.stream))) {
+            this.startRecording();
+        }
+    }
+
     startRecording() {
-        if (this.destroyed || this.isStartingRecording || this.isRecording || !this.mediaRecorder || window.currentTab !== 'prosody') return;
+        if (this.destroyed || this.isStartingRecording || this.isRecording || this.isStopping || window.currentTab !== 'prosody') return;
+        if (!this.mediaRecorder || (this.stream && !hasLiveAudioTrack(this.stream))) {
+            void this._ensureReadyAndStart();
+            return;
+        }
 
         this.stopFlowLoop();
         this.stopAllAudio();
         this.pendingAnalysisSource = 'user';
         this.pendingStayInLiveFlow = this.activeRhythmTab === 'live';
         this.flowAutoRecording = false;
-        this.flowAnalyzing = false;
-        this.flowPhase = 'idle';
-        this.flowCountdownDots = 0;
-        this.flowBannerMessage = '';
-        this.flowBannerIsError = false;
+        this.resetFlowState();
         this.cancelOnStop = false;
-        this.isRecording = true;
         this.audioChunks = [];
+        try {
+            this.mediaRecorder.start(100);
+        } catch (error) {
+            console.error('Prosody Lab failed to start recording:', error);
+            this.isRecording = false;
+            this._stopRecordingIndicators({ resetTimer: true });
+            releaseCapture(this);
+            this.mediaRecorder = null;
+            this.setStatus('Could not start recording. Reinitializing microphone...', true);
+            void this.init();
+            return;
+        }
+        this.isRecording = true;
         this.setStatus(this.usesHoldRecording() ? 'Recording... release to analyze.' : 'Recording... press again to analyze.');
-        this.mediaRecorder.start(100);
         this._startRecordingIndicators(this.usesHoldRecording() ? 'Release to Stop' : 'Stop Recording');
 
         this.recordingTimeout = setTimeout(() => {
@@ -539,24 +574,71 @@ class ProsodyLabRecorder {
         }, this.maxDuration * 1000);
     }
 
+    resetFlowState(overrides = {}) {
+        this.flowBeat = 0.0;
+        this.flowResponseBar = false;
+        this.flowPhase = 'idle';
+        this.flowCountdownDots = 0;
+        this.flowAnalyzing = false;
+        this.flowBannerMessage = '';
+        this.flowBannerIsError = false;
+        Object.assign(this, overrides);
+    }
+
     stopRecording() {
         if (this.destroyed) return;
         if (!this.isRecording) {
             if (this.isStartingRecording) {
                 this.permissionRequestId += 1;
+                this._startToken += 1;
                 this.isStartingRecording = false;
                 this._syncRecordButtonLabel();
                 this.setStatus('Recording cancelled.');
             }
             return;
         }
+        if (this.isStopping) return;
 
+        if (this.flowAutoRecording || this.flowPlaying) {
+            this.stopFlowLoop({ keepRecording: true });
+        }
         this.isRecording = false;
         this._stopRecordingIndicators();
 
         if (this.mediaRecorder && this.mediaRecorder.state !== 'inactive') {
-            this.setStatus('Analyzing recording...');
-            this.mediaRecorder.stop();
+            this.isStopping = true;
+            this.setStatus(this.cancelOnStop ? 'Recording cancelled.' : 'Analyzing recording...');
+            safeStopMediaRecorder(this, this.mediaRecorder, {
+                onTimeout: () => {
+                    if (!this.isStopping || this.destroyed) return;
+                    this.isStopping = false;
+                    const chunks = this.audioChunks;
+                    const shouldCancel = this.cancelOnStop;
+                    const source = this.pendingAnalysisSource || 'user';
+                    const stayInLiveFlow = Boolean(this.pendingStayInLiveFlow);
+                    this.audioChunks = [];
+                    this.cancelOnStop = false;
+                    this.flowAutoRecording = false;
+                    releaseCapture(this);
+                    this.mediaRecorder = null;
+                    if (!shouldCancel && chunks.length > 0) {
+                        void this.sendForAnalysis({ source, stayInLiveFlow, chunks });
+                    } else if (!shouldCancel) {
+                        if (this.recTimer) this.recTimer.textContent = '00:00';
+                        this.setStatus('Recording did not finalize cleanly. Please try again.', true);
+                    }
+                },
+                onError: (error) => {
+                    this.isStopping = false;
+                    this.cancelOnStop = false;
+                    this.audioChunks = [];
+                    console.error('Prosody Lab failed to stop recording:', error);
+                    releaseCapture(this);
+                    this.mediaRecorder = null;
+                    if (this.recTimer) this.recTimer.textContent = '00:00';
+                    this.setStatus('Failed to finalize recording. Please try again.', true);
+                },
+            });
         }
     }
 
@@ -564,41 +646,33 @@ class ProsodyLabRecorder {
         if (!this.isRecording || !this.analyser || !this.canvas || !this.canvasCtx || !this.dataArray) return;
 
         this.animationId = requestAnimationFrame(() => this.drawWaveform());
-        this.analyser.getByteTimeDomainData(this.dataArray);
-
-        this.canvasCtx.fillStyle = 'rgb(240, 240, 240)';
-        this.canvasCtx.fillRect(0, 0, this.canvas.width, this.canvas.height);
-        this.canvasCtx.lineWidth = 2;
-        this.canvasCtx.strokeStyle = 'rgb(220, 38, 38)';
-        this.canvasCtx.beginPath();
-
-        const sliceWidth = this.canvas.width / this.dataArray.length;
-        let x = 0;
-        for (let index = 0; index < this.dataArray.length; index += 1) {
-            const y = (this.dataArray[index] / 128.0) * (this.canvas.height / 2);
-            if (index === 0) {
-                this.canvasCtx.moveTo(x, y);
-            } else {
-                this.canvasCtx.lineTo(x, y);
-            }
-            x += sliceWidth;
-        }
-        this.canvasCtx.lineTo(this.canvas.width, this.canvas.height / 2);
-        this.canvasCtx.stroke();
+        drawWaveformFrame(this);
     }
 
     async _measureWavSpeech(wavBlob) {
+        const OfflineCtx = window.OfflineAudioContext || window.webkitOfflineAudioContext;
         const AudioCtx = window.AudioContext || window.webkitAudioContext;
-        if (!AudioCtx || !wavBlob?.arrayBuffer) return null;
+        const Ctor = OfflineCtx || AudioCtx;
+        if (!Ctor || !wavBlob?.arrayBuffer) return null;
         let ctx;
+        let timer = null;
         try {
-            ctx = new AudioCtx();
-            const buffer = await ctx.decodeAudioData(await wavBlob.arrayBuffer());
+            ctx = OfflineCtx ? new OfflineCtx(1, 1, 16000) : new AudioCtx();
+            const raw = await wavBlob.arrayBuffer();
+            const buffer = await Promise.race([
+                ctx.decodeAudioData(raw),
+                new Promise((_, reject) => {
+                    timer = setTimeout(() => reject(new Error('Decode timed out')), 10000);
+                }),
+            ]);
             return measureSpeech(buffer);
         } catch {
             return null;
         } finally {
-            void ctx?.close?.().catch(() => {});
+            if (timer !== null) clearTimeout(timer);
+            if (typeof ctx?.close === 'function') {
+                void Promise.resolve(ctx.close()).catch(() => {});
+            }
         }
     }
 
@@ -630,27 +704,34 @@ class ProsodyLabRecorder {
         return null;
     }
 
-    async sendForAnalysis({ source = 'user', stayInLiveFlow = false } = {}) {
-        if (!this.audioChunks.length) {
+    async sendForAnalysis({ source = 'user', stayInLiveFlow = false, chunks = this.audioChunks } = {}) {
+        const audioChunks = Array.isArray(chunks) ? chunks : [];
+        if (this.destroyed) return;
+        if (!audioChunks.length) {
+            if (this.recTimer) this.recTimer.textContent = '00:00';
             this.setStatus('No audio recorded.', true);
             return;
         }
 
         const targetPhraseId = this.phraseId;
         const targetPhraseTitle = getPhraseById(targetPhraseId)?.title || '';
-        this.flowAnalyzing = true;
-        this.flowPhase = 'analyzing';
-        this.flowBannerMessage = '';
-        this.flowBannerIsError = false;
+        this.resetFlowState({ flowAnalyzing: true, flowPhase: 'analyzing' });
         if (stayInLiveFlow) {
             this.updateLiveFlowControls();
         }
 
+        this.analysisController?.abort();
+        const requestId = ++this.analysisRequestId;
+        const isCurrent = () => !this.destroyed && requestId === this.analysisRequestId;
+        const controller = typeof AbortController === 'function' ? new AbortController() : null;
+        this.analysisController = controller;
+        const fetchTimer = controller ? setTimeout(() => controller.abort(), 120000) : null;
+
         try {
-            const wavBlob = await this.convertToWav(new Blob(this.audioChunks, { type: this.mediaRecorder?.mimeType || this.audioChunks[0]?.type }));
-            if (this.destroyed) return;
+            const wavBlob = await this.convertToWav(new Blob(audioChunks, { type: this.mediaRecorder?.mimeType || audioChunks[0]?.type }));
+            if (!isCurrent()) return;
             const speech = await this._measureWavSpeech(wavBlob);
-            if (this.destroyed) return;
+            if (!isCurrent()) return;
             const prevUrl = this.latestRecordedBlobUrl;
             const prevStored = Array.from(this.recordedBlobsById.values()).some((entry) => entry?.url === prevUrl);
             if (prevUrl && !prevStored && typeof URL?.revokeObjectURL === 'function') {
@@ -664,14 +745,18 @@ class ProsodyLabRecorder {
             const formData = new FormData();
             formData.append('audio', wavBlob, 'prosody-recording.wav');
 
-            const response = await fetch('/api/prosody-lab/analyze', { method: 'POST', body: formData });
+            const response = await fetch('/api/prosody-lab/analyze', {
+                method: 'POST',
+                body: formData,
+                ...(controller ? { signal: controller.signal } : {}),
+            });
             if (!response.ok) {
                 const payload = await response.json().catch(() => null);
                 throw new Error(payload?.detail || payload?.error || `HTTP ${response.status}: ${response.statusText}`);
             }
 
             const result = await response.json();
-            if (this.destroyed) {
+            if (!isCurrent()) {
                 if (blobUrl && typeof URL?.revokeObjectURL === 'function') URL.revokeObjectURL(blobUrl);
                 return;
             }
@@ -692,10 +777,12 @@ class ProsodyLabRecorder {
                 phrase_text: targetPhraseTitle,
                 source,
             });
+            if (!isCurrent()) return;
             if (result?.recording_id) {
                 setRoleId('student', result.recording_id, this.historyStorage);
                 await this.historyStorage?.flush();
             }
+            if (!isCurrent()) return;
             this.flowAnalyzing = false;
             this.flowPhase = 'idle';
             const sylCount = Number(result?.summary?.syllable_count || 0);
@@ -715,6 +802,7 @@ class ProsodyLabRecorder {
                 this.setStatus(stayInLiveFlow ? 'Bar 2 captured and aligned to Ghost Trail.' : 'Analysis complete.');
             }
         } catch (error) {
+            if (error?.name === 'AbortError' || !isCurrent()) return;
             console.error('Prosody Lab analysis failed:', error);
             this.flowAnalyzing = false;
             this.flowPhase = 'error';
@@ -724,6 +812,10 @@ class ProsodyLabRecorder {
             this.updateLiveFlowControls();
             this.setStatus(`Analysis failed: ${error.message}`, true);
         } finally {
+            if (fetchTimer !== null) clearTimeout(fetchTimer);
+            if (this.analysisController === controller) {
+                this.analysisController = null;
+            }
             if (this.recTimer) {
                 this.recTimer.textContent = '00:00';
             }
@@ -784,13 +876,7 @@ class ProsodyLabRecorder {
             if (this.phraseSelectEl) {
                 this.phraseSelectEl.value = 'custom';
             }
-            this.flowBeat = 0.0;
-            this.flowResponseBar = false;
-            this.flowPhase = 'idle';
-            this.flowCountdownDots = 0;
-            this.flowAnalyzing = false;
-            this.flowBannerMessage = '';
-            this.flowBannerIsError = false;
+            this.resetFlowState();
             this.updateCustomSentenceBarVisibility();
             this.renderFromStorage();
             this.setStatus(`Reference ready (${data.phrase?.syllables?.length || 0} syllables).`);
@@ -1058,12 +1144,7 @@ class ProsodyLabRecorder {
                             if (this.phraseSelectEl) {
                                 this.phraseSelectEl.value = targetPhraseId;
                             }
-                            this.flowBeat = 0.0;
-                            this.flowResponseBar = false;
-                            this.flowPhase = 'idle';
-                            this.flowAnalyzing = false;
-                            this.flowBannerMessage = '';
-                            this.flowBannerIsError = false;
+                            this.resetFlowState();
                             this.updateCustomSentenceBarVisibility();
                         }
                     }
@@ -1109,7 +1190,6 @@ class ProsodyLabRecorder {
                 ['Stress contrast', formatStressContrastLabel(summary.stress_contrast)],
                 ['Mean F0', formatMetricValue(summary.mean_f0_hz, ' Hz')],
                 ['Rate', formatMetricValue(summary.speech_rate, ' syll/s')],
-                ['Rhythm nPVI', formatMetricValue(summary.npvi)],
             ]
                 .map(([label, value]) => `
           <div class="rounded-lg border border-gray-200 bg-white px-3 py-2">
@@ -1314,12 +1394,7 @@ class ProsodyLabRecorder {
         const defaultDurMs = Math.round((60 / bpm) * 4.0 * 1000);
 
         this.flowPreviewMode = 'model';
-        this.flowPhase = 'listen_model';
-        this.flowCountdownDots = 0;
-        this.flowResponseBar = false;
-        this.flowBeat = 0.0;
-        this.flowBannerMessage = '';
-        this.flowBannerIsError = false;
+        this.resetFlowState({ flowPhase: 'listen_model' });
         this.renderFlowMatrixStage(history);
         this.updateLiveFlowControls(history);
         this.setStatus('Playing exemplar model (Bar 1)...');
@@ -1336,6 +1411,7 @@ class ProsodyLabRecorder {
             this.setStatus('Model finished. Click Listen & Speak (2-Bar) when ready to record.');
         };
 
+        const hasCapturedTake = this.performer === 'recorded_take' && Boolean(this.getStudentRecord(history));
         const animateBar1 = (targetDurMs) => {
             const startMs = performance.now();
             const step = (now) => {
@@ -1349,7 +1425,7 @@ class ProsodyLabRecorder {
                     performer: this.performer,
                     isAutoRecording: false,
                     isAnalyzing: false,
-                    hasCapturedTake: this.performer === 'recorded_take' && Boolean(this.getStudentRecord(this.loadHistory())),
+                    hasCapturedTake,
                 });
                 if (frac < 1) {
                     this.previewAnimationId = requestAnimationFrame(step);
@@ -1413,223 +1489,7 @@ class ProsodyLabRecorder {
     }
 
     async startFlowLoop() {
-        if (this.flowPlaying || this.destroyed) return;
-        this.stopAllAudio();
-        const sessionId = ++this.flowSessionId;
-        this.flowPlaying = true;
-        this.lastLoopBarIndex = -1;
-        this.lastStageKey = '';
-        this.flowAutoRecording = false;
-        this.flowCountdownDots = 0;
-        this.flowAnalyzing = false;
-        this.flowPhase = 'preparing';
-        this.flowBannerMessage = '';
-        this.flowBannerIsError = false;
-        this.updateLiveFlowControls();
-        const isCurrent = () => this.flowPlaying && !this.destroyed && sessionId === this.flowSessionId;
-
-        let tts = null;
-        if (this.audioMode === 'real_tts') {
-            this.setStatus('Preparing reference voice...');
-            tts = await this.getReferenceTts(this.phraseId, isCurrent);
-            if (!isCurrent()) return;
-        }
-
-        if (this.performer === 'recorded_take' && !this.mediaRecorder) {
-            await this.init();
-            if (!isCurrent()) return;
-            if (!this.mediaRecorder) {
-                this.flowBannerMessage = 'Microphone unavailable — visual guide running without auto-recording.';
-                this.flowBannerIsError = true;
-                this.setStatus('Microphone unavailable — running visual guide without auto-recording.', true);
-            }
-        }
-
-        const phrase = getPhraseById(this.phraseId);
-        const bpm = phrase.bpm || 88;
-        const ttsSpeechSec = tts?.speechEndSec || tts?.durationSec;
-        const bar1SpeechMs = this.audioMode === 'real_tts' && ttsSpeechSec
-            ? Math.round(Math.max(1400, Math.min(8000, ttsSpeechSec * 1000)))
-            : Math.round((60 / bpm) * 4.0 * 1000);
-        const ttsFullMs = this.audioMode === 'real_tts' && tts?.durationSec
-            ? Math.round(tts.durationSec * 1000)
-            : bar1SpeechMs;
-        const bar1TotalMs = this.audioMode === 'real_tts' && tts?.speechEndSec
-            ? Math.max(bar1SpeechMs + 120, Math.min(ttsFullMs, bar1SpeechMs + 320))
-            : bar1SpeechMs;
-        const beatDurMs = bar1SpeechMs / 4.0;
-        const dotStepMs = Math.round(Math.max(580, Math.min(780, bar1TotalMs / 4.0)));
-        const countInDurMs = dotStepMs * 3;
-        const countdownStartMs = Math.max(Math.round(bar1TotalMs * 0.20), bar1TotalMs - countInDurMs);
-        const bar2StartMs = Math.max(bar1TotalMs, countdownStartMs + countInDurMs);
-        const bar2DurMs = Math.max(bar1TotalMs + 350, 2200);
-        const firstText = phrase.syllables?.[0]?.text || 'phrase';
-        const cachedHistory = this.loadHistory();
-        const hasCapturedTake = this.performer === 'recorded_take' && Boolean(this.getStudentRecord(cachedHistory));
-        let bar1Started = false;
-        this.flowStartMs = performance.now();
-
-        const step = (now) => {
-            if (!isCurrent()) return;
-            const elapsedMs = Math.max(0, now - this.flowStartMs);
-            const includeBeats = this.audioMode === 'synth_beats';
-
-            if (this.performer === 'recorded_take') {
-                if (elapsedMs >= bar2StartMs + bar2DurMs) {
-                    if (this.flowAutoRecording && this.mediaRecorder && this.mediaRecorder.state !== 'inactive') {
-                        this.stopFlowLoop({ keepRecording: true });
-                        this._stopRecordingIndicators();
-                        this.isRecording = false;
-                        this.flowAutoRecording = false;
-                        this.flowCountdownDots = 0;
-                        this.flowAnalyzing = true;
-                        this.flowPhase = 'analyzing';
-                        this.flowResponseBar = true;
-                        this.flowBeat = 0.0;
-                        this.pendingAnalysisSource = 'auto';
-                        this.pendingStayInLiveFlow = true;
-                        this.renderFlowMatrixStage(cachedHistory);
-                        this.updateLiveFlowControls(cachedHistory);
-                        this.setStatus('Analyzing Bar 2 recording...');
-                        this.mediaRecorder.stop();
-                    } else {
-                        this.stopFlowLoop();
-                        this.setStatus('2-bar cycle complete.');
-                    }
-                    return;
-                }
-
-                let stageKey;
-                if (elapsedMs < bar2StartMs) {
-                    this.flowResponseBar = false;
-                    this.flowAutoRecording = false;
-                    this.flowBeat = Math.min(3.99, (elapsedMs / bar1SpeechMs) * 4.0);
-                    const dots = elapsedMs >= countdownStartMs
-                        ? Math.min(3, Math.floor((elapsedMs - countdownStartMs) / dotStepMs) + 1)
-                        : 0;
-                    this.flowCountdownDots = dots;
-                    stageKey = dots > 0 ? `bar1_cd_${dots}` : 'bar1';
-                } else {
-                    stageKey = 'bar2';
-                    this.flowResponseBar = true;
-                    this.flowCountdownDots = 0;
-                    this.flowBeat = ((elapsedMs - bar2StartMs) / bar2DurMs) * 4.0;
-                }
-
-                if (stageKey !== this.lastStageKey) {
-                    this.lastStageKey = stageKey;
-                    if (stageKey !== 'bar2') {
-                        if (!bar1Started) {
-                            bar1Started = true;
-                            if (this.audioMode === 'real_tts' && tts?.audioBase64) {
-                                this.audioPlayer.playBase64Audio(tts.audioBase64, tts.mimeType);
-                            } else {
-                                this.audioPlayer.playSyllableSequence(phrase.syllables, bpm, includeBeats);
-                            }
-                        }
-                        if (this.flowCountdownDots === 0) {
-                            this.flowPhase = 'bar1_listen';
-                            this.setStatus('Bar 1: Listen to model...');
-                        } else {
-                            this.flowPhase = 'count_in';
-                            if (includeBeats) {
-                                const dotIdx = Math.max(0, this.flowCountdownDots - 1);
-                                const ctx = this.audioPlayer._ensureCtx();
-                                if (ctx) {
-                                    this.audioPlayer.scheduleBeatClick(dotIdx, ctx.currentTime + 0.01);
-                                }
-                            }
-                            this.setStatus(`Get ready to say "${firstText}" (${Math.max(1, 4 - this.flowCountdownDots)})...`);
-                        }
-                    } else {
-                        this.audioPlayer.stop();
-                        if (this.mediaRecorder && this.mediaRecorder.state === 'inactive') {
-                            this.flowAutoRecording = true;
-                            this.flowPhase = 'bar2_record';
-                            this.isRecording = true;
-                            this.audioChunks = [];
-                            this.cancelOnStop = false;
-                            this.pendingAnalysisSource = 'auto';
-                            this.pendingStayInLiveFlow = true;
-                            this.mediaRecorder.start(100);
-                            this._startRecordingIndicators('Auto-Recording…');
-                            this.setStatus('Bar 2: Speak now — auto-recording...');
-                        } else {
-                            this.flowPhase = 'preview_bar2';
-                            if (includeBeats) {
-                                for (let b = 0; b < 4; b += 1) {
-                                    const ctx = this.audioPlayer._ensureCtx();
-                                    if (ctx) {
-                                        this.audioPlayer.scheduleBeatClick(b, ctx.currentTime + 0.02 + b * (60 / bpm));
-                                    }
-                                }
-                            }
-                        }
-                    }
-                    this.renderFlowMatrixStage(cachedHistory);
-                    this.updateLiveFlowControls(cachedHistory);
-                } else {
-                    const updated = updateFlowMatrixFrame(this.flowStageEl, {
-                        phraseId: this.phraseId,
-                        beat: this.flowBeat,
-                        isResponseBar: this.flowResponseBar,
-                        performer: this.performer,
-                        isAutoRecording: this.flowAutoRecording,
-                        isAnalyzing: this.flowAnalyzing,
-                        hasCapturedTake,
-                        countdownDots: this.flowCountdownDots,
-                    });
-                    if (!updated) this.renderFlowMatrixStage(cachedHistory);
-                }
-
-                this.flowAnimationId = requestAnimationFrame(step);
-                return;
-            }
-
-            // Demo performer continuous 2-bar loop
-            const totalBeats = elapsedMs / beatDurMs;
-            const barIdx = Math.floor(totalBeats / 4.0);
-            const elapsedBeats = totalBeats % 8.0;
-            this.flowResponseBar = elapsedBeats >= 4.0;
-            this.flowBeat = elapsedBeats % 4.0;
-            this.flowCountdownDots = 0;
-
-            if (barIdx !== this.lastLoopBarIndex) {
-                this.lastLoopBarIndex = barIdx;
-                if (!this.flowResponseBar) {
-                    this.flowAutoRecording = false;
-                    this.flowPhase = 'bar1_listen';
-                    if (this.audioMode === 'real_tts' && tts?.audioBase64) {
-                        this.audioPlayer.playBase64Audio(tts.audioBase64, tts.mimeType);
-                    } else {
-                        this.audioPlayer.playSyllableSequence(phrase.syllables, bpm, includeBeats);
-                    }
-                    this.setStatus('Bar 1: Model Call...');
-                } else {
-                    this.flowPhase = 'preview_bar2';
-                    const botSyls = this._buildBotPerformerSequence(phrase, this.performer);
-                    this.audioPlayer.playSyllableSequence(botSyls, bpm, includeBeats);
-                    this.setStatus('Bar 2: Playing demo response...');
-                }
-                this.renderFlowMatrixStage(cachedHistory);
-                this.updateLiveFlowControls(cachedHistory);
-            } else {
-                const updated = updateFlowMatrixFrame(this.flowStageEl, {
-                    phraseId: this.phraseId,
-                    beat: this.flowBeat,
-                    isResponseBar: this.flowResponseBar,
-                    performer: this.performer,
-                    isAutoRecording: false,
-                    isAnalyzing: false,
-                    hasCapturedTake: false,
-                    countdownDots: 0,
-                });
-                if (!updated) this.renderFlowMatrixStage(cachedHistory);
-            }
-
-            this.flowAnimationId = requestAnimationFrame(step);
-        };
-        this.flowAnimationId = requestAnimationFrame(step);
+        return this.flowController.startLoop();
     }
 
     async previewBar2Response() {
@@ -1701,11 +1561,7 @@ class ProsodyLabRecorder {
                 return;
             }
             this.flowPreviewMode = 'bar2';
-            this.flowPhase = 'preview_bar2';
-            this.flowResponseBar = true;
-            this.flowBeat = 0.0;
-            this.flowBannerMessage = '';
-            this.flowBannerIsError = false;
+            this.resetFlowState({ flowPhase: 'preview_bar2', flowResponseBar: true });
             this.renderFlowMatrixStage(history);
             this.updateLiveFlowControls(history);
             this.setStatus('Playing your Bar 2 take...');
@@ -1726,11 +1582,7 @@ class ProsodyLabRecorder {
         }
 
         this.flowPreviewMode = 'bar2';
-        this.flowPhase = 'preview_bar2';
-        this.flowResponseBar = true;
-        this.flowBeat = 0.0;
-        this.flowBannerMessage = '';
-        this.flowBannerIsError = false;
+        this.resetFlowState({ flowPhase: 'preview_bar2', flowResponseBar: true });
         this.renderFlowMatrixStage(history);
         this.updateLiveFlowControls(history);
         const botSyls = this._buildBotPerformerSequence(phrase, this.performer);
@@ -1739,36 +1591,8 @@ class ProsodyLabRecorder {
         animateBar2(seqMs, false);
     }
 
-    stopFlowLoop({ keepRecording = false } = {}) {
-        this.flowSessionId += 1;
-        this.flowPlaying = false;
-        this.flowCountdownDots = 0;
-        if (this.flowAnimationId) {
-            cancelAnimationFrame(this.flowAnimationId);
-            this.flowAnimationId = null;
-        }
-        if (this.previewAnimationId) {
-            cancelAnimationFrame(this.previewAnimationId);
-            this.previewAnimationId = null;
-        }
-        if (!keepRecording && this.flowAutoRecording) {
-            this.cancelOnStop = true;
-            this.isRecording = false;
-            this.flowAutoRecording = false;
-            this._stopRecordingIndicators({ resetTimer: true });
-            if (this.mediaRecorder && this.mediaRecorder.state !== 'inactive') {
-                this.mediaRecorder.stop();
-            }
-        } else if (!keepRecording) {
-            this.flowAutoRecording = false;
-        }
-        this.audioPlayer.stop();
-        if (!keepRecording && this.flowPhase !== 'listen_model' && this.flowPhase !== 'preview_bar2') {
-            this.flowPhase = 'idle';
-        } else if (keepRecording) {
-            this.flowPhase = 'analyzing';
-        }
-        this.updateLiveFlowControls();
+    stopFlowLoop(options = {}) {
+        this.flowController.stopLoop(options);
     }
 
     updateLiveFlowControls(history = this.loadHistory()) {

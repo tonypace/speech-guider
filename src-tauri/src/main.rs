@@ -228,10 +228,14 @@ fn setup(app: &mut App) -> Result<(), Box<dyn std::error::Error>> {
             if payload.event() == PageLoadEvent::Finished
                 && is_backend_origin(payload.url(), page_port.load(Ordering::Acquire))
             {
-                if let Ok(mut pending) = window.state::<PendingMode>().0.lock() {
-                    if let Some(mode) = pending.take() {
-                        open_mode(&window, mode);
-                    }
+                let pending_mode = window
+                    .state::<PendingMode>()
+                    .0
+                    .lock()
+                    .ok()
+                    .and_then(|mut pending| pending.take());
+                if let Some(mode) = pending_mode {
+                    open_mode(&window, mode);
                 }
             }
         })

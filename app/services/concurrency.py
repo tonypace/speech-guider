@@ -43,14 +43,27 @@ async def run_blocking(operation: Callable[..., T], *args: Any, **kwargs: Any) -
 async def run_with_semaphore(coro: Coroutine[Any, Any, T]) -> T:
     """Admit one complete workflow, rejecting competing requests with HTTP 503.
 
-    A threading lock also protects separate event loops in local TestClient uses.
-    The gate is per process; production must use one inference worker process.
+    Cancels the outer multi-stage workflow if the client disconnects while each
+    active blocking stage drains safely via await_owned() before releasing the
+    per-process inference lock.
     """
     if not _inference_lock.acquire(blocking=False):
         coro.close()
         raise HTTPException(status_code=503, detail=BUSY_MESSAGE)
+    task = asyncio.create_task(coro)
     try:
-        return await await_owned(asyncio.create_task(coro))
+        return await task
+    except asyncio.CancelledError:
+        if not task.done():
+            task.cancel()
+        while not task.done():
+            try:
+                await asyncio.shield(task)
+            except asyncio.CancelledError:
+                continue
+            except Exception:
+                break
+        raise
     finally:
         _inference_lock.release()
 

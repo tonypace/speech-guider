@@ -80,3 +80,23 @@ def test_prebaked_references_cover_canned_texts_and_serve_without_inference() ->
         assert prosody_data["audio_base64"]
         assert prosody_data["phrase"]
         assert prosody_data["analysis"]
+
+
+def test_comprehensive_feedback_escapes_primary_stress_word() -> None:
+    from types import SimpleNamespace
+    from typing import cast
+
+    from app.api.analyze import _generate_comprehensive_feedback
+    from src.audio.processor import ProsodyMetrics
+
+    metrics = cast(
+        ProsodyMetrics,
+        SimpleNamespace(
+            pitch=None,
+            stress=SimpleNamespace(primary_stress_word='<script>alert("xss")</script>'),
+            rhythm=None,
+        ),
+    )
+    html_out = _generate_comprehensive_feedback(metrics, diagnostics_payload=None)
+    assert "<script>" not in html_out
+    assert "&lt;script&gt;alert(&quot;xss&quot;)&lt;/script&gt;" in html_out
