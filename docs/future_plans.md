@@ -49,6 +49,10 @@ The initial codebase cleanup stack (`P0.1`–`P4.3`) was completed on **2026-11-
 - **Animation evidence (#15/#25 follow-up):** Upper-surface contact glows and a distinct constriction airflow stream are implemented with existing model geometry; contact exaggeration defaults off. Validate brief contacts and /s, z, ʃ, ʒ/ constrictions against labelled recordings. The blue stream is a geometry estimate, not a sound classifier or measured airflow. Better contact/constriction inference may need R6 model work; the rendering itself does not. Test projector readability at roughly 10 m using the selected Mouths across layout.
 - **Target sentence detection (#24):** Clarify arbitrary transcription versus matching known diagnostic prompts before selecting an offline recognition workflow.
 
+### Speech Teacher — classroom pilot and alignment validation
+- Run the [pilot protocol](speech-teacher-pilot.md) with a teacher and learner on the classroom Mac. Time preparation of both exemplars, check microphone capture and Help with headphones, compare selected takes after relaunch and trial echo separately.
+- Inspect held-out pronunciation and pitch examples, including acceptable reductions, before enabling automated live error highlights. Test automatic phrase reacquisition after skips and repeats against hand-corrected replay spans. Evaluate persistent restart drift across confirmed phrase boundaries before offering a pace diagnosis.
+
 ### Prosody Lab overhaul with forced-aligned vowels, stress, and reduction
 - **Files:** `src/audio/prosody_lab.py`, `src/models/alignment.py`, `app/api/prosody_lab.py`, `static/js/prosody_lab.js`
 - **Scope:** Replace acoustic-only syllable/P-center heuristics in Prosody Lab with `mHuBERT-147` forced-aligned vowel/word boundaries combined with Praat F0, intensity, duration, and `ctc_v1` `/ə/` vs. full-vowel posteriors to measure lexical/contrastive stress and vowel reduction accurately, and cross-link detected prosody issues to targeted diagnostic passages.

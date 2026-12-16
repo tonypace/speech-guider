@@ -1,0 +1,99 @@
+<section id="tab-panel-speech-teacher" class="tab-panel hidden speech-teacher" role="tabpanel" aria-labelledby="tab-btn-speech-teacher">
+    <nav class="speech-actions" aria-label="Speech Teacher workflow">
+        <button type="button" data-speech="prepare-tab">Prepare</button>
+        <button type="button" data-speech="start">Rehearse</button>
+        <button type="button" data-speech="review-tab" disabled>Review</button>
+        <button type="button" data-speech="library-tab">Saved recordings</button>
+    </nav>
+    <p data-speech="status" class="speech-status" role="status"></p>
+    <section data-view="prepare">
+        <label for="speech-script">Speech text</label>
+        <textarea id="speech-script" data-speech="script" rows="7" maxlength="20500" placeholder="Place each thought or phrase on its own line."></textarea>
+        <div class="speech-actions">
+            <button type="button" data-speech="apply">Set phrases</button>
+            <label>Exemplar
+                <select data-speech="source"><option>Teacher</option><option>Generated</option></select>
+            </label>
+            <label>Import teacher recording <input data-speech="import" type="file" accept="audio/*"></label>
+            <button type="button" data-speech="teacher-record">Record teacher</button>
+            <label>Target WPM <input data-speech="wpm" type="number" min="80" max="165" value="105"></label>
+            <label>OmniVoice attributes <input data-speech="voice" maxlength="160" value="female, young adult, moderate pitch, american accent"></label>
+            <button type="button" data-speech="generate">Generate locally</button>
+            <button type="button" data-speech="regenerate">Regenerate selected phrase</button>
+            <button type="button" data-speech="cancel-generation" hidden>Cancel generation</button>
+        </div>
+        <p data-speech="guide-summary"></p>
+        <div class="speech-actions">
+            <button type="button" data-speech="preview">Preview scroll</button>
+            <button type="button" data-speech="echo">Audition echo</button>
+            <button type="button" data-speech="suggest">Suggest cues from pauses</button>
+            <button type="button" data-speech="tap-start">Set selected start to playhead</button>
+            <button type="button" data-speech="tap-end">Set end and select next</button>
+            <button type="button" data-speech="undo">Undo cue edit</button>
+        </div>
+        <div class="speech-actions">
+            <label>Guide name <input data-speech="guide-title" maxlength="100" placeholder="School speech"></label>
+            <button type="button" data-speech="save-guide">Save approved guide</button>
+            <label><input type="checkbox" data-speech="hints"> Trial live timing hints</label>
+            <label>Text size <input type="range" data-speech="text-size" min="24" max="64" value="38"></label>
+        </div>
+        <div class="speech-cue-table">
+            <table>
+                <thead><tr><th scope="col">Phrase</th><th scope="col">Start (s)</th><th scope="col">End (s)</th><th scope="col">Extra generated pause (s)</th><th scope="col">Falling ending</th></tr></thead>
+                <tbody data-speech="cues"></tbody>
+            </table>
+        </div>
+    </section>
+    <section data-view="run" hidden>
+        <div class="speech-run-header">
+            <p data-speech="run-cue"></p>
+            <p data-speech="hint" class="speech-hint" aria-live="polite"></p>
+        </div>
+        <div data-speech="prompter" class="speech-prompter" aria-label="Teleprompter"></div>
+        <div class="speech-actions">
+            <button type="button" data-speech="help">Help</button>
+            <button type="button" data-speech="keep" hidden>Keep listening</button>
+            <button type="button" data-speech="rejoin" hidden>Rejoin next cue</button>
+            <button type="button" data-speech="mark">Mark for review</button>
+            <button type="button" data-speech="finish">Finish</button>
+        </div>
+    </section>
+    <section data-view="review" hidden>
+        <div class="speech-actions">
+            <label>Saved take name <input data-speech="take-title" maxlength="100" placeholder="Rehearsal 1"></label>
+            <label>Learner alias <input data-speech="alias" maxlength="60"></label>
+            <button type="button" data-speech="save-take">Save take locally</button>
+            <button type="button" data-speech="whole">Play full take</button>
+            <button type="button" data-speech="discard">Close take</button>
+        </div>
+        <label>Review marks <select data-speech="marks"><option value="">Find a marked moment</option></select></label>
+        <div class="speech-review">
+            <div data-speech="review-lines" class="speech-review-lines" aria-label="Speech phrases"></div>
+            <div class="speech-review-detail">
+                <h3 data-speech="selected"></h3>
+                <p data-speech="review-note"></p>
+                <div class="speech-actions">
+                    <label>Clip start (s) <input data-speech="clip-start" type="number" min="0" step="0.01"></label>
+                    <label>Clip end (s) <input data-speech="clip-end" type="number" min="0" step="0.01"></label>
+                    <button type="button" data-speech="play-me">Play me</button>
+                    <button type="button" data-speech="play-model">Play model</button>
+                </div>
+                <div class="speech-actions">
+                    <label>Compare saved take <select data-speech="compare"></select></label>
+                    <button type="button" data-speech="play-other">Play saved phrase</button>
+                    <button type="button" data-speech="retry">Try this phrase</button>
+                    <button type="button" data-speech="measure">Measure confirmed phrase</button>
+                </div>
+                <div data-speech="measurements" role="status"></div>
+                <label>Teacher note <input data-speech="note" maxlength="500" placeholder="Leave one breath before the question."></label>
+                <button type="button" data-speech="add-note">Add bookmark</button>
+                <button type="button" data-speech="dismiss-mark">Dismiss selected mark</button>
+            </div>
+        </div>
+    </section>
+    <section data-view="library" hidden>
+        <div data-speech="library"></div>
+    </section>
+    <audio data-speech="player" controls hidden></audio>
+    <audio data-speech="assist-player" hidden></audio>
+</section>

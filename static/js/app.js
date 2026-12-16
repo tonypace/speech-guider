@@ -1,6 +1,7 @@
 import { initFeedbackExport } from './feedback_export.js';
 import './ipa_tooltips.js';
 import './recorder.js';
+import { initSpeechTeacher } from './speech_teacher.js';
 
 window.currentTab = 'analysis';
 
@@ -192,6 +193,7 @@ window.selectError = async function selectError(index, options = {}) {
 document.addEventListener('DOMContentLoaded', () => {
     bindTargetSentenceSync();
     initFeedbackExport();
+    initSpeechTeacher();
     window.switchTab(window.currentTab);
 });
 

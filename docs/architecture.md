@@ -116,6 +116,20 @@ The SVG renderer owns tract drawing;
 lab controllers own interaction. The template and large controllers still contain
 mixed presentation/state logic; decomposition is prioritized in the review.
 
+## Speech Teacher
+
+Speech Teacher owns a full-speech AudioWorklet recorder, a fixed phrase
+timeline, and native playback for Help and review. Its audio clock remains
+continuous during Help, and a rejoin cue creates a new schedule anchor.
+Help playback and rejoin count-in intervals are retained as assistance so review can
+exclude them from acoustic measurements. Timeline-based replay spans are
+editable by the teacher.
+
+The Speech Teacher API generates a clean OmniVoice WAV with exact chunk
+offsets and measures individual confirmed clips through the shared inference
+gate. Explicit saves publish local manifests with the exact guide audio and
+any selected learner take. See the [Speech Teacher plan](speech-teacher-plan.md).
+
 ## Classroom developer reports
 
 The [report workflow](classroom-reports.md) uses persistent grouped labels and
