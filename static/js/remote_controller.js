@@ -284,7 +284,7 @@ export class PresenterRemoteController {
             return true;
         }
 
-        if (this._activeTab() === 'settings') return false;
+        if (['settings', 'speech-teacher'].includes(this._activeTab())) return false;
 
         const action = this.findActionForKey(key);
         if (!action) return false;

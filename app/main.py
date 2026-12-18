@@ -18,6 +18,7 @@ from app.api import (
     feedback_export,
     prosody_lab,
     settings,
+    speech_teacher,
     sse,
 )
 from app.services.parity_trace import get_app_commit, get_app_version, get_renderer_sha256
@@ -69,6 +70,7 @@ app.include_router(prosody_lab.router)
 app.include_router(settings.router)
 app.include_router(errors.router)
 app.include_router(sse.router)
+app.include_router(speech_teacher.router)
 
 
 @app.get("/", response_class=HTMLResponse)

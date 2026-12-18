@@ -360,6 +360,73 @@ class OmniVoiceTTSProvider(TTSProvider):
             format="ogg",
         )
 
+    def synthesize_cued(
+        self,
+        chunks: list[str],
+        pause_before_seconds: list[float],
+        output_sample_rate: int,
+        *,
+        cancel_event: threading.Event | None = None,
+        total_timeout_seconds: float | None = None,
+        trim_edges: bool = False,
+    ) -> tuple[np.ndarray, list[tuple[int, int]]]:
+        """Keep one voice across chunks and return their exact sample spans."""
+        import soundfile as sf  # type: ignore[import-untyped]
+
+        from src.audio.processor import resample_audio, to_mono_float32
+
+        if not chunks or len(chunks) != len(pause_before_seconds):
+            raise ValueError("Provide a pause for every synthesis chunk.")
+        budget = (
+            total_timeout_seconds
+            if total_timeout_seconds is not None
+            else float(os.environ.get("OMNIVOICE_TOTAL_TIMEOUT", "180.0"))
+        )
+        deadline = time.monotonic() + max(1.0, budget)
+        segments: list[np.ndarray] = []
+        spans: list[tuple[int, int]] = []
+        cursor = 0
+        with tempfile.TemporaryDirectory(prefix="omnivoice-chunks-") as tmp_dir:
+            root = Path(tmp_dir)
+            first_wav, first_text = str(root / "chunk_0.wav"), root / "chunk_0.txt"
+            first_text.write_text(chunks[0], encoding="utf-8")
+            for idx, chunk in enumerate(chunks):
+                if cancel_event is not None and cancel_event.is_set():
+                    raise InterruptedError("Synthesis cancelled")
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise RuntimeError(
+                        f"omnivoice-tts exceeded total synthesis budget of {int(budget)}s"
+                    )
+                out_wav = str(root / f"chunk_{idx}.wav")
+                self._synthesize_chunk(
+                    chunk,
+                    out_wav,
+                    ref_wav=first_wav if idx else None,
+                    ref_text_path=str(first_text) if idx else None,
+                    timeout_seconds=min(120.0, max(1.0, remaining)),
+                    cancel_event=cancel_event,
+                )
+                samples, rate = sf.read(out_wav, dtype="float32")
+                samples = resample_audio(to_mono_float32(samples), rate, output_sample_rate)
+                if trim_edges and len(samples):
+                    audible = np.flatnonzero(
+                        np.abs(samples) > max(0.004, np.max(np.abs(samples)) * 0.025)
+                    )
+                    if len(audible):
+                        pad = round(0.035 * output_sample_rate)
+                        samples = samples[max(0, audible[0] - pad) : audible[-1] + 1 + pad]
+                    else:
+                        raise ValueError(f"Generated phrase {idx + 1} is silent.")
+                gap = round(pause_before_seconds[idx] * output_sample_rate)
+                if gap:
+                    segments.append(np.zeros(gap, dtype=np.float32))
+                cursor += gap
+                spans.append((cursor, cursor + len(samples)))
+                segments.append(samples)
+                cursor += len(samples)
+        return np.concatenate(segments), spans
+
 
 class TTSProviderFactory:
     """Factory for creating TTS providers."""

@@ -12,6 +12,7 @@ PROJECT.md records product goals, and AGENTS.md defines contributor rules.
 | [Standalone macOS release](desktop-release.md) | Build, run, install local assets, and verify the desktop app |
 | [Release contracts](release-contracts.md) | Student audio, desktop packaging, offline assets and acoustic validation |
 | [Architecture](architecture.md) | Runtime ownership and data flow |
+| [Speech Teacher](speech-teacher-plan.md) | Setup, full-speech rehearsal, [pilot protocol](speech-teacher-pilot.md) and [sample speech](speech-teacher-sample.txt) |
 | [Review and refactor](review-refactor.md) | Changes, validation, and prioritized remaining work |
 | [Backend review](review-backend.md) | API and resource-lifecycle findings |
 | [Pipeline review](review-pipeline.md) | Audio, model, and cache findings |

@@ -36,7 +36,7 @@
         {% endif %}
 
         <!-- Tab Navigation -->
-        <div class="flex border-b border-gray-200 mb-6" role="tablist" aria-label="Main sections">
+        <div class="flex flex-wrap border-b border-gray-200 mb-6" role="tablist" aria-label="Main sections">
             <button id="tab-btn-analysis"
                     type="button"
                     role="tab"
@@ -63,6 +63,11 @@
                     onclick="switchTab('comparison')"
                     class="tab-btn px-3 sm:px-6 py-3 text-base sm:text-lg font-medium text-gray-500 hover:text-gray-700">
                 Comparison Lab
+            </button>
+            <button id="tab-btn-speech-teacher" type="button" role="tab" aria-selected="false"
+                    aria-controls="tab-panel-speech-teacher" onclick="switchTab('speech-teacher')"
+                    class="tab-btn px-3 sm:px-6 py-3 text-base sm:text-lg font-medium text-gray-500 hover:text-gray-700">
+                Speech Teacher
             </button>
             <button id="tab-btn-settings"
                     type="button"
@@ -536,6 +541,8 @@
                 </div>
             </section>
         </div><!-- End tab-panel-comparison -->
+
+        {% include "speech_teacher.html" %}
 
         <div id="tab-panel-settings" class="tab-panel hidden" role="tabpanel" aria-labelledby="tab-btn-settings">
             <form id="settings-form" class="bg-white rounded-lg shadow-md p-6 mb-8 space-y-6">
