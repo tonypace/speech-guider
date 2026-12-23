@@ -132,6 +132,7 @@ def _generate(request: Generation, stop: Event) -> tuple[bytes, str]:
         cancel_event=stop,
         trim_edges=True,
         total_timeout_seconds=max(180, len(request.phrases) * 30 + 90),
+        trailing_pause_seconds=request.pauses[-1],
     )
     if not len(samples) or len(samples) > MAX_SECONDS * SAMPLE_RATE:
         raise ValueError("Generated audio is outside the rehearsal duration limit.")
@@ -195,7 +196,7 @@ def _root() -> Path:
     return state.data_file("speech-teacher")
 
 
-def _save(item: Rehearsal, model: bytes, take: bytes | None) -> SavedRehearsal:
+def _validate_rehearsal_audio(item: Rehearsal, model: bytes, take: bytes | None) -> None:
     duration = _pcm_seconds(model)
     if item.cues[-1].end > duration + 0.001:
         raise ValueError("A phrase extends beyond the model audio.")
@@ -210,6 +211,21 @@ def _save(item: Rehearsal, model: bytes, take: bytes | None) -> SavedRehearsal:
         ]
         if max([0.0, *ends, *(mark.time for mark in item.marks)]) > take_duration + 0.001:
             raise ValueError("Saved marks extend beyond the recording.")
+
+
+def _write_bytes_atomic(path: Path, data: bytes) -> None:
+    fd, tmp_name = tempfile.mkstemp(prefix=f".{path.name}-", dir=path.parent)
+    try:
+        with os.fdopen(fd, "wb") as handle:
+            handle.write(data)
+        os.replace(tmp_name, path)
+    finally:
+        if os.path.exists(tmp_name):
+            os.unlink(tmp_name)
+
+
+def _save(item: Rehearsal, model: bytes, take: bytes | None) -> SavedRehearsal:
+    _validate_rehearsal_audio(item, model, take)
     saved = SavedRehearsal(id=uuid4(), **item.model_dump())
     root = _root()
     with state.STATE_LOCK:
@@ -227,6 +243,36 @@ def _save(item: Rehearsal, model: bytes, take: bytes | None) -> SavedRehearsal:
     return saved
 
 
+def _update(
+    item_id: UUID, item: Rehearsal, model: bytes | None, take: bytes | None
+) -> SavedRehearsal:
+    with state.STATE_LOCK:
+        target = _root() / str(item_id)
+        if not target.is_dir():
+            raise HTTPException(404, "Saved rehearsal unavailable.")
+        model_path = target / "model.wav"
+        take_path = target / "take.wav"
+        effective_model = model if model is not None else model_path.read_bytes()
+        if item.finish == "guide":
+            if take is not None:
+                raise ValueError("A saved guide cannot include learner audio.")
+            effective_take = None
+        elif take is not None:
+            effective_take = take
+        elif take_path.is_file():
+            effective_take = take_path.read_bytes()
+        else:
+            raise ValueError("A saved take requires learner audio.")
+        _validate_rehearsal_audio(item, effective_model, effective_take)
+        saved = SavedRehearsal(id=item_id, **item.model_dump())
+        if model is not None:
+            _write_bytes_atomic(model_path, model)
+        if take is not None:
+            _write_bytes_atomic(take_path, take)
+        write_json_atomic(target / "record.json", saved.model_dump(mode="json"))
+        return saved
+
+
 @router.post("/library", status_code=201)
 async def save(
     metadata: Annotated[str, Form()], model: UploadFile, take: UploadFile | None = None
@@ -240,6 +286,27 @@ async def save(
         raise HTTPException(422, "Check the cue timings and recording before saving.") from exc
     except OSError as exc:
         logger.exception("Could not save speech rehearsal")
+        raise HTTPException(500, "Local save failed. The current rehearsal is still open.") from exc
+
+
+@router.put("/library/{item_id}")
+async def update(
+    item_id: UUID,
+    metadata: Annotated[str, Form()],
+    model: UploadFile | None = None,
+    take: UploadFile | None = None,
+) -> SavedRehearsal:
+    try:
+        item = Rehearsal.model_validate_json(metadata)
+        model_bytes = await _read_audio(model) if model is not None else None
+        take_bytes = await _read_audio(take) if take is not None else None
+        return await run_blocking(_update, item_id, item, model_bytes, take_bytes)
+    except HTTPException:
+        raise
+    except (ValidationError, ValueError, FileNotFoundError) as exc:
+        raise HTTPException(422, "Check the cue timings and recording before saving.") from exc
+    except OSError as exc:
+        logger.exception("Could not update speech rehearsal")
         raise HTTPException(500, "Local save failed. The current rehearsal is still open.") from exc
 
 

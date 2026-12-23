@@ -369,6 +369,7 @@ class OmniVoiceTTSProvider(TTSProvider):
         cancel_event: threading.Event | None = None,
         total_timeout_seconds: float | None = None,
         trim_edges: bool = False,
+        trailing_pause_seconds: float = 0.0,
     ) -> tuple[np.ndarray, list[tuple[int, int]]]:
         """Keep one voice across chunks and return their exact sample spans."""
         import soundfile as sf  # type: ignore[import-untyped]
@@ -377,6 +378,8 @@ class OmniVoiceTTSProvider(TTSProvider):
 
         if not chunks or len(chunks) != len(pause_before_seconds):
             raise ValueError("Provide a pause for every synthesis chunk.")
+        if trailing_pause_seconds < 0 or any(p < 0 for p in pause_before_seconds):
+            raise ValueError("Pause durations must be non-negative.")
         budget = (
             total_timeout_seconds
             if total_timeout_seconds is not None
@@ -409,7 +412,9 @@ class OmniVoiceTTSProvider(TTSProvider):
                 )
                 samples, rate = sf.read(out_wav, dtype="float32")
                 samples = resample_audio(to_mono_float32(samples), rate, output_sample_rate)
-                if trim_edges and len(samples):
+                if not len(samples):
+                    raise ValueError(f"Generated phrase {idx + 1} is empty.")
+                if trim_edges:
                     audible = np.flatnonzero(
                         np.abs(samples) > max(0.004, np.max(np.abs(samples)) * 0.025)
                     )
@@ -425,6 +430,9 @@ class OmniVoiceTTSProvider(TTSProvider):
                 spans.append((cursor, cursor + len(samples)))
                 segments.append(samples)
                 cursor += len(samples)
+        tail_gap = round(trailing_pause_seconds * output_sample_rate)
+        if tail_gap:
+            segments.append(np.zeros(tail_gap, dtype=np.float32))
         return np.concatenate(segments), spans
 
 

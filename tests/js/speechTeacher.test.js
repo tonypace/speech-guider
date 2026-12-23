@@ -1,5 +1,76 @@
 import { pcmAudio, SpeechCapture } from '../../static/js/speech_capture.js';
+import { SpeechLibraryController } from '../../static/js/speech_library.js';
+import { SpeechReviewController } from '../../static/js/speech_review.js';
+import { SpeechTeacher } from '../../static/js/speech_teacher.js';
 import { cueAt, guideTime, PauseHints, suggestPauseCues, takeWindow, validCues } from '../../static/js/speech_timeline.js';
+
+function createDeferred() {
+    let resolve;
+    let reject;
+    const promise = new Promise((res, rej) => {
+        resolve = res;
+        reject = rej;
+    });
+    return { promise, resolve, reject };
+}
+
+function makeFakeHost(overrides = {}) {
+    const makeEl = (extra = {}) => ({
+        value: '',
+        valueAsNumber: NaN,
+        textContent: '',
+        disabled: false,
+        hidden: false,
+        children: [],
+        rows: [],
+        dataset: {},
+        style: { setProperty: vi.fn() },
+        classList: { toggle: vi.fn(), add: vi.fn(), remove: vi.fn() },
+        replaceChildren(...nodes) { this.children = nodes; },
+        append(...nodes) { this.children.push(...nodes); },
+        after: vi.fn(),
+        remove: vi.fn(),
+        querySelectorAll: () => [],
+        querySelector: () => ({ setAttribute: vi.fn() }),
+        addEventListener: vi.fn(),
+        ...extra,
+    });
+    const fields = {
+        status: makeEl(),
+        measurements: makeEl(),
+        'clip-start': makeEl({ valueAsNumber: 0 }),
+        'clip-end': makeEl({ valueAsNumber: 1 }),
+        'take-title': makeEl({ value: 'Take 1' }),
+        alias: makeEl({ value: 'Student' }),
+        'review-lines': makeEl(),
+        marks: makeEl(),
+        selected: makeEl(),
+        'review-note': makeEl(),
+        retry: makeEl(),
+        compare: makeEl(),
+        library: makeEl(),
+        script: makeEl(),
+        source: makeEl({ value: 'Teacher' }),
+        wpm: makeEl({ valueAsNumber: 105 }),
+        voice: makeEl({ value: 'female' }),
+        prompter: makeEl(),
+        player: makeEl({ pause: vi.fn(), load: vi.fn(), removeAttribute: vi.fn(), play: vi.fn().mockResolvedValue() }),
+        'assist-player': makeEl({ pause: vi.fn(), load: vi.fn(), removeAttribute: vi.fn() }),
+        ...overrides.fields,
+    };
+    return {
+        view: 'review',
+        take: null,
+        takeDirty: false,
+        fields,
+        status(msg) { fields.status.textContent = msg; },
+        updateControls: vi.fn(),
+        show: vi.fn(function show(v) { this.view = v; }),
+        report: fn => fn(),
+        play: vi.fn().mockResolvedValue(),
+        ...overrides,
+    };
+}
 
 describe('Speech Teacher timeline', () => {
     const cues = [{ start: 0, end: 2 }, { start: 4, end: 6 }, { start: 8, end: 10 }];
@@ -63,5 +134,296 @@ describe('Speech Teacher timeline', () => {
         const tail = audio.wav(299, 300);
         expect(tail.size).toBe(32044);
         expect(pcmAudio(audio.samples).duration).toBe(300);
+    });
+});
+
+describe('Speech Teacher review, library, and controller fixes', () => {
+    test('coalesces overlapping /measure requests: renders 1st, discards 2nd, runs 3rd', async () => {
+        const audio = pcmAudio(new Float32Array(16000 * 4));
+        const take = {
+            id: 't1',
+            phrases: ['One'],
+            cues: [{ start: 0, end: 2 }],
+            windows: { 0: { start: 0, end: 2 } },
+            assisted: [],
+            marks: [],
+            audio,
+            model: audio,
+            measurements: {},
+        };
+        const host = makeFakeHost({ take });
+        const deferreds = [];
+        const sent = [];
+        const helpers = {
+            request: vi.fn(async (_path, options) => {
+                const d = createDeferred();
+                deferreds.push(d);
+                sent.push(options.body.get('learner').size);
+                return d.promise;
+            }),
+            setPlayer: vi.fn(),
+            makeButton: (label, handler) => {
+                const b = document.createElement('button');
+                b.textContent = label;
+                b.addEventListener('click', handler);
+                return b;
+            },
+            rounded: t => Math.round(t * 1000) / 1000,
+            clipRange: (s, e, d) => ({ start: Math.max(0, s), end: Math.min(e, d) }),
+        };
+        const review = new SpeechReviewController(host, helpers);
+        const makeEvidence = label => ({
+            json: async () => ({
+                learner_seconds: 1,
+                model_seconds: 2,
+                learner_pitch_change_st: null,
+                model_pitch_change_st: null,
+                alignment: label,
+                candidates: [],
+            }),
+        });
+
+        host.fields['clip-end'].valueAsNumber = 1;
+        const p1 = review.measure();
+        host.fields['clip-end'].valueAsNumber = 2;
+        await review.measure();
+        host.fields['clip-end'].valueAsNumber = 3;
+        await review.measure();
+
+        expect(helpers.request).toHaveBeenCalledTimes(1);
+        deferreds[0].resolve(makeEvidence('first'));
+        await p1;
+        expect(host.fields.measurements.children.map(el => el.textContent)).toContain('first');
+        expect(helpers.request).toHaveBeenCalledTimes(2);
+        // 3rd request (3s -> 96044 bytes) replaced 2nd request (2s -> 64044 bytes).
+        expect(sent).toEqual([32044, 96044]);
+
+        deferreds[1].resolve(makeEvidence('third'));
+        await Promise.resolve();
+        await Promise.resolve();
+        await Promise.resolve();
+        expect(host.fields.measurements.children.map(el => el.textContent)).toContain('third');
+
+        // closeTake cancels pending and prevents crashes on stale responses
+        host.fields['clip-end'].valueAsNumber = 1.5;
+        const p4 = review.measure();
+        host.takeDirty = false;
+        review.closeTake();
+        expect(host.take).toBeNull();
+        deferreds[2].resolve(makeEvidence('stale'));
+        await expect(p4).resolves.toBeUndefined();
+    });
+
+    test('openItem auto-saves dirty previous take without confirming and deep-clones record', async () => {
+        const audio = pcmAudio(new Float32Array(16000));
+        const saveDeferred = createDeferred();
+        const confirmSpy = vi.spyOn(window, 'confirm');
+        const host = makeFakeHost({
+            view: 'library',
+            take: { id: 'prev', title: 'Prev', phrases: ['A'], cues: [{ start: 0, end: 1 }], audio, model: audio, marks: [], windows: {}, assisted: [], measurements: {} },
+            takeDirty: true,
+        });
+        host.review = {
+            saveTake: vi.fn(() => saveDeferred.promise),
+            openReview: vi.fn(),
+        };
+        const helpers = {
+            request: vi.fn(),
+            setPlayer: vi.fn(),
+            makeButton: (label, handler) => {
+                const b = document.createElement('button');
+                b.textContent = label;
+                b.addEventListener('click', handler);
+                return b;
+            },
+        };
+        const lib = new SpeechLibraryController(host, helpers);
+        vi.spyOn(lib, 'loadAudio').mockResolvedValue(audio);
+        window.currentTab = 'speech-teacher';
+
+        const cachedItem = {
+            id: 'saved-2',
+            title: 'Saved 2',
+            source: 'Teacher',
+            learner: 'S1',
+            finish: 'complete',
+            phrases: ['Line 1'],
+            cues: [{ start: 0, end: 1 }],
+            endings: [],
+            marks: [{ cue: 0, time: 0.5, kind: 'Teacher', note: 'Original' }],
+            windows: { 0: { start: 0, end: 1 } },
+            assisted: [],
+            measurements: {},
+        };
+        const openPromise = lib.openItem(cachedItem);
+        expect(host.fields.status.textContent).toBe('Saving previous take…');
+        expect(host.review.saveTake).toHaveBeenCalledTimes(1);
+        expect(confirmSpy).not.toHaveBeenCalled();
+
+        saveDeferred.resolve({ id: 'prev' });
+        await openPromise;
+
+        expect(host.take.id).toBe('saved-2');
+        expect(host.takeDirty).toBe(false);
+        host.take.marks[0].note = 'Edited';
+        expect(cachedItem.marks[0].note).toBe('Original');
+        confirmSpy.mockRestore();
+    });
+
+    test('finish clamps assisted intervals to flushed audio.duration', async () => {
+        const audio = pcmAudio(new Float32Array(16000 * 2));
+        const fakeCapture = {
+            time: 2.4,
+            stop: vi.fn().mockResolvedValue(audio),
+        };
+        const teacher = Object.create(SpeechTeacher.prototype);
+        teacher.capture = fakeCapture;
+        teacher.capturePurpose = 'run';
+        teacher.finishing = false;
+        teacher.run = {
+            source: 'Teacher',
+            phrases: ['One'],
+            cues: [{ start: 0, end: 1.5 }],
+            endings: [],
+            model: audio,
+            anchors: [{ take: 0, model: 0, firstCue: 0 }],
+            marks: [{ cue: 0, time: 2.3, kind: 'Teacher' }, { cue: 0, time: 1.0, kind: 'Teacher' }],
+            assisted: [{ start: 0.5, end: 2.35 }, { start: 2.2, end: 2.4 }],
+            assistedStart: null,
+            mode: 'speaking',
+        };
+        teacher.fields = makeFakeHost().fields;
+        teacher.fields['teacher-record'] = { textContent: '' };
+        teacher.fields.retry = { textContent: '' };
+        teacher.clearAssist = vi.fn();
+        teacher.updateControls = vi.fn();
+        teacher.review = { openReview: vi.fn() };
+        teacher.status = vi.fn();
+
+        await teacher.finish();
+        expect(teacher.take.assisted).toEqual([{ start: 0.5, end: 2 }]);
+        expect(teacher.take.marks).toEqual([{ cue: 0, time: 1.0, kind: 'Teacher' }]);
+        expect(teacher.takeDirty).toBe(true);
+    });
+
+    test('preview clears falling-ending class on non-active phrases', async () => {
+        const audio = pcmAudio(new Float32Array(16000 * 5));
+        const p0 = document.createElement('p');
+        const p1 = document.createElement('p');
+        const prompter = document.createElement('div');
+        prompter.append(p0, p1);
+        const teacher = Object.create(SpeechTeacher.prototype);
+        let rafCallback = null;
+        const origRaf = globalThis.requestAnimationFrame;
+        globalThis.requestAnimationFrame = cb => {
+            rafCallback = cb;
+            return 1;
+        };
+        try {
+            const player = {
+                paused: false,
+                currentTime: 1.9,
+                onplaying: null,
+            };
+            teacher.fields = {
+                ...makeFakeHost().fields,
+                prompter,
+                help: { hidden: false },
+                keep: { hidden: false },
+                rejoin: { hidden: false },
+                mark: { hidden: false },
+                finish: { textContent: '' },
+                hint: { textContent: '' },
+                player,
+            };
+            teacher.view = 'run';
+            teacher.capture = null;
+            teacher.snapshot = () => ({
+                source: 'Teacher',
+                phrases: ['First phrase', 'Second phrase'],
+                cues: [{ start: 0, end: 2 }, { start: 2.1, end: 4 }],
+                endings: [0],
+                model: audio,
+            });
+            teacher.show = vi.fn(() => { teacher.view = 'run'; });
+            teacher.setupPrompter = vi.fn();
+            teacher.drawCue = vi.fn();
+            teacher.play = vi.fn().mockResolvedValue();
+
+            await teacher.preview();
+            player.onplaying();
+            expect(p0.classList.contains('falling-ending')).toBe(true);
+            expect(p1.classList.contains('falling-ending')).toBe(false);
+
+            player.currentTime = 2.2;
+            rafCallback();
+            expect(p0.classList.contains('falling-ending')).toBe(false);
+            expect(p1.classList.contains('falling-ending')).toBe(false);
+        } finally {
+            globalThis.requestAnimationFrame = origRaf;
+        }
+    });
+
+    test('generate stores Generated result without hijacking source when user switched to Teacher', async () => {
+        const audio = pcmAudio(new Float32Array(16000 * 3));
+        const genDeferred = createDeferred();
+        const origFetch = globalThis.fetch;
+        const origOffline = window.OfflineAudioContext;
+        const origAudioCtx = window.AudioContext;
+        globalThis.fetch = vi.fn(() => genDeferred.promise);
+        window.OfflineAudioContext = class {
+            decodeAudioData() {
+                return Promise.resolve({
+                    length: audio.samples.length,
+                    duration: audio.duration,
+                    numberOfChannels: 1,
+                    sampleRate: audio.rate,
+                    getChannelData: () => audio.samples,
+                });
+            }
+        };
+        try {
+            const teacher = Object.create(SpeechTeacher.prototype);
+            const teacherAudio = pcmAudio(new Float32Array(16000 * 3));
+            teacher.view = 'prepare';
+            teacher.revision = 1;
+            teacher.sourceRevision = 0;
+            teacher.phrases = ['First phrase', 'Second phrase'];
+            teacher.pauses = [0.5, 0];
+            teacher.guides = new Map([
+                ['Teacher', { audio: teacherAudio, cues: [{ start: 0, end: 1 }, { start: 1.5, end: 2.5 }], undo: [] }],
+            ]);
+            teacher.fields = makeFakeHost({
+                fields: {
+                    source: { value: 'Teacher' },
+                    wpm: { valueAsNumber: 105 },
+                    voice: { value: 'female' },
+                    status: { textContent: '' },
+                },
+            }).fields;
+            teacher.updateControls = vi.fn();
+            teacher.setGuide = vi.fn();
+            teacher.selectCue = vi.fn();
+            teacher.status = msg => { teacher.fields.status.textContent = msg; };
+
+            const genPromise = teacher.generate();
+            // User switches source while waiting
+            teacher.sourceRevision += 1;
+            genDeferred.resolve({
+                ok: true,
+                headers: new Headers({ 'X-Speech-Cues': '0:16000,24000:40000' }),
+                blob: async () => ({ arrayBuffer: async () => new ArrayBuffer(8) }),
+            });
+            await genPromise;
+
+            expect(teacher.guides.has('Generated')).toBe(true);
+            expect(teacher.setGuide).not.toHaveBeenCalled();
+            expect(teacher.fields.source.value).toBe('Teacher');
+            expect(teacher.fields.status.textContent).toBe('Generated guide ready.');
+        } finally {
+            globalThis.fetch = origFetch;
+            window.OfflineAudioContext = origOffline;
+            window.AudioContext = origAudioCtx;
+        }
     });
 });
