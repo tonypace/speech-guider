@@ -36,8 +36,10 @@ def _verify(app: Path) -> str:
     if not (resources / "backend/speech-guider-backend").is_file():
         raise ValueError(f"Bundled backend missing: {app}")
     assets = resources / "assets"
-    if not (assets / "SHA256SUMS").is_file() or not all(
-        (assets / name).is_dir() for name in ("r4", "r5", "mhubert-147", "omnivoice")
+    if (
+        not (assets / "SHA256SUMS").is_file()
+        or not all((assets / name).is_dir() for name in ("r4", "mhubert-147", "omnivoice"))
+        or not any((assets / name).is_dir() for name in ("r6", "r5"))
     ):
         raise ValueError(f"Model-bundled app required: {app}")
     _run("/usr/bin/codesign", "--verify", "--deep", "--strict", app)

@@ -87,6 +87,7 @@ def smoke(
     r4_bundle: Path | None = None,
     r5_bundle: Path | None = None,
     mhubert_bundle: Path | None = None,
+    r6_bundle: Path | None = None,
 ) -> None:
     """Verify the frozen imports, HTML, static assets, and native audio stack."""
     with tempfile.TemporaryDirectory(prefix="speech guider smoke ") as directory:
@@ -100,6 +101,8 @@ def smoke(
         }
         if r4_bundle is not None:
             env["SSL_AAI_BUNDLE_PATH"] = str(r4_bundle.resolve(strict=True))
+        if r6_bundle is not None:
+            env["R6_BUNDLE_PATH"] = str(r6_bundle.resolve(strict=True))
         if r5_bundle is not None:
             env["R5_BUNDLE_PATH"] = str(r5_bundle.resolve(strict=True))
         if mhubert_bundle is not None:
@@ -132,7 +135,38 @@ def smoke(
             )
             if data.get("summary", {}).get("duration_seconds") != 1:
                 raise RuntimeError("Synthetic WAV analysis failed in the frozen backend")
-            if r5_bundle is not None:
+            if r6_bundle is not None:
+                r6_analysis = json.loads(
+                    _request(base, "/api/analyze", _wav_upload("Every Thursday morning"))
+                )
+                r6_traj = r6_analysis.get("ssl_trajectory") or {}
+                if not r6_traj.get("frames"):
+                    raise RuntimeError("Frozen R6 inference did not produce animation frames")
+                r6_meta = r6_analysis.get("integration_meta", {})
+                if r6_meta.get("model_version") != "r6":
+                    raise RuntimeError(f"Expected R6 model_version, got {r6_meta!r}")
+                if (
+                    any(
+                        (
+                            r6_bundle
+                            / f"coreml_{precision}"
+                            / "r6_mhubert_l8.mlpackage"
+                            / "Manifest.json"
+                        ).is_file()
+                        for precision in ("fp16", "fp32")
+                    )
+                    and r6_meta.get("runtime_backend") != "coreml_split"
+                ):
+                    raise RuntimeError(
+                        f"Expected R6 Core ML split backend, got {r6_meta.get('runtime_backend')!r}"
+                    )
+                if mhubert_bundle is not None:
+                    if r6_analysis.get("alignment_meta", {}).get("status") != "available":
+                        raise RuntimeError("Frozen mHuBERT forced alignment did not run")
+                    diag = r6_analysis.get("pronunciation_diagnostics", {})
+                    if diag.get("status") != "available" or len(diag.get("categories", [])) != 6:
+                        raise RuntimeError("Frozen 6-category pronunciation diagnostics failed")
+            if r5_bundle is not None and r6_bundle is None:
                 r5_analysis = json.loads(
                     _request(base, "/api/analyze", _wav_upload("Every Thursday morning"))
                 )
@@ -154,7 +188,7 @@ def smoke(
                     diag = r5_analysis.get("pronunciation_diagnostics", {})
                     if diag.get("status") != "available" or len(diag.get("categories", [])) != 6:
                         raise RuntimeError("Frozen 6-category pronunciation diagnostics failed")
-            if r4_bundle is not None and r5_bundle is None:
+            if r4_bundle is not None and r5_bundle is None and r6_bundle is None:
                 analysis = json.loads(_request(base, "/api/analyze", _wav_upload("Synthetic tone")))
                 trajectory = analysis.get("ssl_trajectory") or {}
                 if not trajectory.get("frames"):
@@ -235,9 +269,16 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("executable", nargs="?", type=Path, default=DEFAULT_EXECUTABLE)
     parser.add_argument("--r4-bundle", type=Path, help="Also run R4 on a generated one-second WAV")
+    parser.add_argument("--r6-bundle", type=Path, help="Also run R6 Core ML on a one-second WAV")
     parser.add_argument("--r5-bundle", type=Path, help="Also run R5 Core ML on a one-second WAV")
     parser.add_argument(
         "--mhubert-bundle", type=Path, help="Also run mHuBERT forced alignment + diagnostics"
     )
     args = parser.parse_args()
-    smoke(args.executable.resolve(strict=True), args.r4_bundle, args.r5_bundle, args.mhubert_bundle)
+    smoke(
+        args.executable.resolve(strict=True),
+        args.r4_bundle,
+        args.r5_bundle,
+        args.mhubert_bundle,
+        args.r6_bundle,
+    )

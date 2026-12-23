@@ -35,6 +35,8 @@ def _populate_extras(
     for src_key, dst_key in (
         ("tvs_raw", "tvs_raw"),
         ("tvs_11ch", "tvs_11ch"),
+        ("tvs_13ch", "tvs_13ch"),
+        ("place_probs_2ch", "place_probs_2ch"),
         ("bypass_43d", "bypass_43d"),
         ("labiodental_retraction", "labiodental_retraction"),
     ):
@@ -101,8 +103,20 @@ def run_ssl_prediction(
             )
             sibilance_tensor = prediction.get("sibilance")
             sibilance_array = sibilance_tensor.numpy() if sibilance_tensor is not None else None
+            tip_pitch_tensor = prediction.get("tongue_tip_pitch")
+            blcl_tensor = prediction.get("tongue_blade_constriction_location")
+            blcd_tensor = prediction.get("tongue_blade_constriction_degree")
             frames = r4_trajectory_to_canonical_frames(
-                tvs_array, labiodental_array, sibilance=sibilance_array
+                tvs_array,
+                labiodental_array,
+                sibilance=sibilance_array,
+                tongue_tip_pitch=tip_pitch_tensor.numpy() if tip_pitch_tensor is not None else None,
+                tongue_blade_constriction_location=(
+                    blcl_tensor.numpy() if blcl_tensor is not None else None
+                ),
+                tongue_blade_constriction_degree=(
+                    blcd_tensor.numpy() if blcd_tensor is not None else None
+                ),
             )
 
         return {

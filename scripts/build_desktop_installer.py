@@ -77,6 +77,30 @@ def _stage_r4(source: Path, target: Path) -> None:
     _copy(ROOT / "docs/third-party/contentvec/LICENSE.txt", target / "ContentVec-LICENSE.txt")
 
 
+def _stage_r6(source: Path, target: Path) -> None:
+    hashes: dict[str, str] = {}
+    for line in (source / "SHA256SUMS").read_text(encoding="utf-8").splitlines():
+        if not line.strip():
+            continue
+        digest, name = line.split(maxsplit=1)
+        hashes[name.removeprefix("*").removeprefix("./")] = digest
+    for rel in (
+        "configs/r6_streaming_contract.json",
+        "export_manifest.json",
+        "SHA256SUMS",
+        "torchscript/r6_bypass_decoder.ts.pt",
+        "torchscript/r6_end_to_end.ts.pt",
+    ):
+        _copy(source / rel, target / rel, hashes.get(rel))
+    for precision in ("fp16", "fp32"):
+        coreml_pkg = source / f"coreml_{precision}" / "r6_mhubert_l8.mlpackage"
+        if coreml_pkg.is_dir():
+            dst_pkg = target / f"coreml_{precision}" / "r6_mhubert_l8.mlpackage"
+            shutil.copytree(coreml_pkg, dst_pkg, dirs_exist_ok=True)
+            for item in dst_pkg.rglob("*"):
+                item.chmod(0o755 if item.is_dir() else 0o644)
+
+
 def _stage_r5(source: Path, target: Path) -> None:
     hashes: dict[str, str] = {}
     for line in (source / "SHA256SUMS").read_text(encoding="utf-8").splitlines():
@@ -266,6 +290,7 @@ def main() -> None:
     parser.add_argument("--app", type=Path, default=APP)
     parser.add_argument("--r4", type=Path, default=ROOT / "external/R4 final with hinting models")
     parser.add_argument("--r5", type=Path, default=ROOT / "external/R5_CoreML_Export_v1")
+    parser.add_argument("--r6", type=Path, default=ROOT / "external/R6_CoreML_Export_v1")
     parser.add_argument("--mhubert", type=Path, default=ROOT / "external/mhubert-147")
     parser.add_argument("--omnivoice", type=Path, default=ROOT / "omnivoice-tts")
     parser.add_argument("--output", type=Path, default=OUTPUT)
@@ -311,7 +336,12 @@ def main() -> None:
             shutil.rmtree(assets)
         assets.mkdir()
         _stage_r4(args.r4.resolve(strict=True), assets / "r4")
-        _stage_r5(args.r5.resolve(strict=True), assets / "r5")
+        if args.r6.exists():
+            _stage_r6(args.r6.resolve(strict=True), assets / "r6")
+        if args.r5.exists():
+            _stage_r5(args.r5.resolve(strict=True), assets / "r5")
+        if not ((assets / "r6").is_dir() or (assets / "r5").is_dir()):
+            raise FileNotFoundError("Expected at least one of --r6 or --r5 model bundles to exist.")
         _stage_mhubert(args.mhubert.resolve(strict=True), assets / "mhubert-147")
         _stage_omnivoice(args.omnivoice.resolve(strict=True), assets / "omnivoice")
         installer_credits = (ROOT / "docs/installer-assets.md").read_text(encoding="utf-8")

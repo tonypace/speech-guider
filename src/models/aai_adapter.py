@@ -440,27 +440,31 @@ def r4_trajectory_to_canonical_frames(
     tvs_array: np.ndarray,
     labiodental_retraction: np.ndarray | Sequence[float] | None = None,
     sibilance: np.ndarray | Sequence[float] | None = None,
+    *,
+    tongue_tip_pitch: np.ndarray | Sequence[float] | None = None,
+    tongue_blade_constriction_location: np.ndarray | Sequence[float] | None = None,
+    tongue_blade_constriction_degree: np.ndarray | Sequence[float] | None = None,
 ) -> list[dict[str, float]]:
-    """Convert an R4/R5 speaker-Z trajectory array (T, 9 or 11) into canonical renderer frames."""
+    """Convert an R4/R5/R6 speaker-Z trajectory array (T, 9 or 11) into canonical frames."""
     if tvs_array.ndim == 2 and tvs_array.shape[1] == 11:
         tvs_array = tvs_array[:, :9]
     frames = aai_to_canonical_states_batch(tvs_array, SPEAKER_Z_METADATA)
-    if labiodental_retraction is not None:
-        ret_values = np.asarray(labiodental_retraction, dtype=np.float32)
-        if len(ret_values) != len(frames):
+    for field_name, values in (
+        ("labiodental_retraction", labiodental_retraction),
+        ("sibilance", sibilance),
+        ("tongue_tip_pitch", tongue_tip_pitch),
+        ("tongue_blade_constriction_location", tongue_blade_constriction_location),
+        ("tongue_blade_constriction_degree", tongue_blade_constriction_degree),
+    ):
+        if values is None:
+            continue
+        arr = np.asarray(values, dtype=np.float32)
+        if len(arr) != len(frames):
             raise ValueError(
-                f"labiodental_retraction length ({len(ret_values)}) does not match frames ({len(frames)})"
+                f"{field_name} length ({len(arr)}) does not match frames ({len(frames)})"
             )
-        for frame, ret in zip(frames, ret_values):
-            frame["labiodental_retraction"] = clamp_unit(float(ret))
-    if sibilance is not None:
-        sib_values = np.asarray(sibilance, dtype=np.float32)
-        if len(sib_values) != len(frames):
-            raise ValueError(
-                f"sibilance length ({len(sib_values)}) does not match frames ({len(frames)})"
-            )
-        for frame, sib in zip(frames, sib_values):
-            frame["sibilance"] = clamp_unit(float(sib))
+        for frame, val in zip(frames, arr):
+            frame[field_name] = clamp_unit(float(val))
     return frames
 
 
