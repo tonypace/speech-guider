@@ -7,6 +7,7 @@ DEFAULT_R4_BUNDLE = (
     Path(__file__).resolve().parents[2] / "external" / "R4 final with hinting models"
 )
 DEFAULT_R5_BUNDLE = Path(__file__).resolve().parents[2] / "external" / "R5_CoreML_Export_v1"
+DEFAULT_R6_BUNDLE = Path(__file__).resolve().parents[2] / "external" / "R6_CoreML_Export_v1"
 
 
 def desktop_asset_dir() -> Path | None:
@@ -19,6 +20,21 @@ def asset_override(env_name: str, relative_path: str) -> str | None:
         return str(Path(configured).expanduser().resolve())
     root = desktop_asset_dir()
     return str(root / relative_path) if root is not None else None
+
+
+def _has_r6_assets(root: Path) -> bool:
+    r6_bundle = Path(asset_override("R6_BUNDLE_PATH", "r6") or root / "r6")
+    has_coreml = (
+        any(
+            (
+                r6_bundle / f"coreml_{precision}" / "r6_mhubert_l8.mlpackage" / "Manifest.json"
+            ).is_file()
+            for precision in ("fp16", "fp32")
+        )
+        and (r6_bundle / "torchscript" / "r6_bypass_decoder.ts.pt").is_file()
+    )
+    has_runtime = has_coreml or (r6_bundle / "torchscript" / "r6_end_to_end.ts.pt").is_file()
+    return (r6_bundle / "configs" / "r6_streaming_contract.json").is_file() and has_runtime
 
 
 def _has_r5_assets(root: Path) -> bool:
@@ -62,9 +78,9 @@ def desktop_assets_missing() -> list[str]:
     if root is None:
         return []
     missing = []
-    if not (_has_r5_assets(root) or _has_r4_assets(root)):
+    if not (_has_r6_assets(root) or _has_r5_assets(root) or _has_r4_assets(root)):
         missing.append(
-            "R5 / R4 (articulatory analysis): install the R5 bundle under r5/ or R4 bundle under r4/."
+            "R6 / R5 / R4 (articulatory analysis): install the R6 bundle under r6/, R5 bundle under r5/, or R4 bundle under r4/."
         )
     binary = Path(asset_override("OMNIVOICE_TTS_PATH", "omnivoice/omnivoice-tts") or "")
     if not (binary.is_file() and os.access(binary, os.X_OK)) or not all(

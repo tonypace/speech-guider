@@ -62,6 +62,9 @@ class AnimationFrame(BaseModel):
     glottal_aperture: float
     labiodental_retraction: float = 0.0
     sibilance: float = 0.0
+    tongue_tip_pitch: float | None = None
+    tongue_blade_constriction_location: float | None = None
+    tongue_blade_constriction_degree: float | None = None
 
 
 class ReferenceAnimationResponse(BaseModel):

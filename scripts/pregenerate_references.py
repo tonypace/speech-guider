@@ -51,10 +51,16 @@ def main() -> None:
         )
         labio = pred.get("labiodental_retraction")
         sib = pred.get("sibilance")
+        tip_pitch = pred.get("tongue_tip_pitch")
+        blcl = pred.get("tongue_blade_constriction_location")
+        blcd = pred.get("tongue_blade_constriction_degree")
         frames = r4_trajectory_to_canonical_frames(
             pred["tvs"].numpy(),
             labio.numpy() if labio is not None else None,
             sibilance=sib.numpy() if sib is not None else None,
+            tongue_tip_pitch=tip_pitch.numpy() if tip_pitch is not None else None,
+            tongue_blade_constriction_location=blcl.numpy() if blcl is not None else None,
+            tongue_blade_constriction_degree=blcd.numpy() if blcd is not None else None,
         )
         # Round floats to 4 decimals to keep bundled JSON compact
         compact_frames = [{k: round(float(v), 4) for k, v in fr.items()} for fr in frames]
@@ -86,10 +92,16 @@ def main() -> None:
         )
         labio = pred.get("labiodental_retraction")
         sib = pred.get("sibilance")
+        tip_pitch = pred.get("tongue_tip_pitch")
+        blcl = pred.get("tongue_blade_constriction_location")
+        blcd = pred.get("tongue_blade_constriction_degree")
         frames = r4_trajectory_to_canonical_frames(
             pred["tvs"].numpy(),
             labio.numpy() if labio is not None else None,
             sibilance=sib.numpy() if sib is not None else None,
+            tongue_tip_pitch=tip_pitch.numpy() if tip_pitch is not None else None,
+            tongue_blade_constriction_location=blcl.numpy() if blcl is not None else None,
+            tongue_blade_constriction_degree=blcd.numpy() if blcd is not None else None,
         )
         compact_frames = [{k: round(float(v), 4) for k, v in fr.items()} for fr in frames]
         entries[key] = {

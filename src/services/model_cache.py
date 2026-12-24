@@ -1,4 +1,4 @@
-"""Shared model caching for SSL AAI predictors (R5 / R4) and forced alignment."""
+"""Shared model caching for SSL AAI predictors (R6 / R5 / R4) and forced alignment."""
 
 from __future__ import annotations
 
@@ -8,23 +8,47 @@ from pathlib import Path
 from threading import Lock
 from typing import TYPE_CHECKING, Any, Literal, cast
 
-from src.services.desktop_assets import DEFAULT_R4_BUNDLE, DEFAULT_R5_BUNDLE, asset_override
+from src.services.desktop_assets import (
+    DEFAULT_R4_BUNDLE,
+    DEFAULT_R5_BUNDLE,
+    DEFAULT_R6_BUNDLE,
+    asset_override,
+)
 
 if TYPE_CHECKING:
     from src.models.alignment import ForcedAligner
     from src.models.r5_predictor import R5AAIPredictor as R5AAIPredictorType
+    from src.models.r6_predictor import R6AAIPredictor as R6AAIPredictorType
     from src.models.ssl_aai_predictor import SSLAAIPredictor as SSLAAIPredictorType
 
 logger = logging.getLogger(__name__)
 
 SSLAAIPredictor: Any = None
 R5AAIPredictor: Any = None
+R6AAIPredictor: Any = None
 _ORIG_SSL_PREDICTOR_CLS: Any = None
 _cached_ssl_predictor: Any = None
-_cached_ssl_version: Literal["r5", "r4"] | None = None
+_cached_ssl_version: Literal["r6", "r5", "r4"] | None = None
 _cached_forced_aligner: Any = None
 _model_lock = Lock()
 _aligner_lock = Lock()
+
+
+def _resolve_r6_bundle_path() -> Path:
+    configured = asset_override("R6_BUNDLE_PATH", "r6")
+    return Path(configured or DEFAULT_R6_BUNDLE).expanduser().resolve()
+
+
+def _has_r6_bundle(bundle: Path) -> bool:
+    has_coreml = (
+        any(
+            (bundle / f"coreml_{precision}" / "r6_mhubert_l8.mlpackage" / "Manifest.json").is_file()
+            for precision in ("fp16", "fp32")
+        )
+        and (bundle / "torchscript" / "r6_bypass_decoder.ts.pt").is_file()
+    )
+    has_runtime = has_coreml or (bundle / "torchscript" / "r6_end_to_end.ts.pt").is_file()
+    return (bundle / "configs" / "r6_streaming_contract.json").is_file() and has_runtime
 
 
 def _resolve_r5_bundle_path() -> Path:
@@ -39,22 +63,34 @@ def _has_r5_bundle(bundle: Path) -> bool:
     )
 
 
-def resolve_ssl_model_version() -> Literal["r5", "r4"]:
-    """Choose R5 when configured/present, else fall back to R4."""
+def resolve_ssl_model_version() -> Literal["r6", "r5", "r4"]:
+    """Choose R6 when configured/present, else fall back to R5, then R4."""
     requested = os.getenv("SSL_AAI_MODEL_VERSION", "auto").strip().lower()
+    if requested == "r6":
+        return "r6"
     if requested == "r5":
         return "r5"
     if requested == "r4":
         return "r4"
     if requested != "auto":
-        raise ValueError(f"SSL_AAI_MODEL_VERSION must be 'auto', 'r5', or 'r4', got {requested!r}")
+        raise ValueError(
+            f"SSL_AAI_MODEL_VERSION must be 'auto', 'r6', 'r5', or 'r4', got {requested!r}"
+        )
     if SSLAAIPredictor is not _ORIG_SSL_PREDICTOR_CLS:
         return "r4"
-    if (os.getenv("SSL_AAI_BUNDLE_PATH") or os.getenv("SSL_AAI_CHECKPOINT_PATH")) and not os.getenv(
-        "R5_BUNDLE_PATH"
+    if (os.getenv("SSL_AAI_BUNDLE_PATH") or os.getenv("SSL_AAI_CHECKPOINT_PATH")) and not (
+        os.getenv("R6_BUNDLE_PATH") or os.getenv("R5_BUNDLE_PATH")
     ):
         return "r4"
-    return "r5" if _has_r5_bundle(_resolve_r5_bundle_path()) else "r4"
+    if os.getenv("R6_BUNDLE_PATH"):
+        return "r6" if _has_r6_bundle(_resolve_r6_bundle_path()) else "r4"
+    if os.getenv("R5_BUNDLE_PATH"):
+        return "r5" if _has_r5_bundle(_resolve_r5_bundle_path()) else "r4"
+    if _has_r6_bundle(_resolve_r6_bundle_path()):
+        return "r6"
+    if _has_r5_bundle(_resolve_r5_bundle_path()):
+        return "r5"
+    return "r4"
 
 
 def reset_model_cache() -> None:
@@ -71,16 +107,33 @@ def reset_model_cache() -> None:
         _cached_forced_aligner = None
 
 
-def get_ssl_predictor() -> SSLAAIPredictorType | R5AAIPredictorType:
-    """Get or create cached SSL AAI predictor instance (R5 preferred, R4 fallback)."""
+def get_ssl_predictor() -> SSLAAIPredictorType | R5AAIPredictorType | R6AAIPredictorType:
+    """Get or create cached SSL AAI predictor instance (R6 preferred, R5/R4 fallback)."""
     global _cached_ssl_predictor, _cached_ssl_version
     version = resolve_ssl_model_version()
     with _model_lock:
         if _cached_ssl_predictor is not None and _cached_ssl_version == version:
-            return cast("SSLAAIPredictorType | R5AAIPredictorType", _cached_ssl_predictor)
+            return cast(
+                "SSLAAIPredictorType | R5AAIPredictorType | R6AAIPredictorType",
+                _cached_ssl_predictor,
+            )
         if _cached_ssl_predictor is not None:
             _cached_ssl_predictor.cleanup()
             _cached_ssl_predictor = None
+        if version == "r6":
+            if R6AAIPredictor is None:
+                from src.models.r6_predictor import R6AAIPredictor as R6PredictorCls
+
+                r6_cls = R6PredictorCls
+            else:
+                r6_cls = R6AAIPredictor
+
+            r6_predictor = r6_cls(bundle_path=_resolve_r6_bundle_path())
+            r6_predictor.load()
+            _cached_ssl_predictor = r6_predictor
+            _cached_ssl_version = "r6"
+            logger.info("[model_cache] R6 predictor initialized and cached.")
+            return cast("R6AAIPredictorType", _cached_ssl_predictor)
         if version == "r5":
             if R5AAIPredictor is None:
                 from src.models.r5_predictor import R5AAIPredictor as R5PredictorCls
@@ -146,6 +199,38 @@ def get_ssl_cache_identity(
     from src.audio.reference_tts import file_identity
 
     version = resolve_ssl_model_version()
+    if version == "r6":
+        with _model_lock:
+            predictor = _cached_ssl_predictor if _cached_ssl_version == "r6" else None
+            r6_bundle = (
+                (predictor.bundle_path if predictor else _resolve_r6_bundle_path())
+                .expanduser()
+                .resolve()
+            )
+            backend = (
+                predictor.active_backend
+                if predictor
+                else os.getenv("R6_RUNTIME_BACKEND", "auto").strip().lower()
+            )
+
+        def _opt_r6_identity(path: Path) -> object:
+            return file_identity(path) if path.is_file() else "unavailable"
+
+        return {
+            "pipeline": "mhubert-l8-r6-v3-1-stateful",
+            "model_version": "r6",
+            "runtime_backend": backend,
+            "contract": _opt_r6_identity(r6_bundle / "configs" / "r6_streaming_contract.json"),
+            "sha256sums": _opt_r6_identity(r6_bundle / "SHA256SUMS"),
+            "decoder_ts": _opt_r6_identity(r6_bundle / "torchscript" / "r6_bypass_decoder.ts.pt"),
+            "e2e_ts": _opt_r6_identity(r6_bundle / "torchscript" / "r6_end_to_end.ts.pt"),
+            "coreml_mhubert_fp16": _opt_r6_identity(
+                r6_bundle / "coreml_fp16" / "r6_mhubert_l8.mlpackage" / "Manifest.json"
+            ),
+            "coreml_mhubert_fp32": _opt_r6_identity(
+                r6_bundle / "coreml_fp32" / "r6_mhubert_l8.mlpackage" / "Manifest.json"
+            ),
+        }
     if version == "r5":
         with _model_lock:
             predictor = _cached_ssl_predictor if _cached_ssl_version == "r5" else None

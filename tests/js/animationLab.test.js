@@ -409,4 +409,76 @@ describe('clamp (via renderer behavior)', () => {
         const coords = air.getAttribute('d').match(/-?\d+(?:\.\d+)?/g).map(Number);
         expect(Math.min(...coords)).toBeGreaterThanOrEqual(0);
     });
+
+    it('renders R6 13-channel blade and tip-pitch geometry when blade fields are provided', async () => {
+        document.body.innerHTML = '<div id="r6"></div>';
+        const mod = await import('../../static/js/svg_articulatory_renderer.js');
+        const r = new mod.SvgArticulatoryRenderer(document.getElementById('r6'), { prefix: 'r6' });
+        r.mount();
+
+        // Legacy 9-ch state has no blade segment (3 cubic segments in tongue path)
+        r.setState({
+            tongue_tip_constriction_location: 0.2,
+            tongue_tip_constriction_degree: 0.3,
+            tongue_body_constriction_location: 0.75,
+            tongue_body_constriction_degree: 0.4,
+        });
+        expect(r.geometrySnapshot().blade).toBeUndefined();
+        const legacyD = r.$('tongue').getAttribute('d');
+        expect((legacyD.match(/ C /g) || []).length).toBe(3);
+
+        // R6 aliases activate blade segment (4 cubic segments) and expose blade snapshot
+        r.setState({
+            APX_S: 0.15,
+            APX_CD: 0.25,
+            APX_PITCH: 0.8,
+            BLCL: 0.45,
+            BLCD: 0.2,
+            TBCL: 0.8,
+            TBCD: 0.5,
+            LAB_RET: 0.4,
+        });
+        const snap = r.geometrySnapshot();
+        expect(snap.blade).toBeDefined();
+        expect(Number.isFinite(snap.blade.gap)).toBe(true);
+        const r6D = r.$('tongue').getAttribute('d');
+        expect((r6D.match(/ C /g) || []).length).toBe(4);
+        expect(r.state.tongue_tip_pitch).toBeCloseTo(0.8, 3);
+        expect(r.state.labiodental_retraction).toBeCloseTo(0.4, 3);
+
+        // Switching back to a full 9-ch frame without blade keys clears blade & resets tip pitch
+        r.setState({
+            lip_aperture: 0.3,
+            tongue_tip_constriction_location: 0.2,
+            tongue_tip_constriction_degree: 0.3,
+            tongue_body_constriction_location: 0.75,
+            tongue_body_constriction_degree: 0.4,
+        });
+        expect(r.geometrySnapshot().blade).toBeUndefined();
+        expect(r.state.tongue_tip_pitch).toBeCloseTo(0.5, 4);
+        expect((r.$('tongue').getAttribute('d').match(/ C /g) || []).length).toBe(3);
+
+        // Null blade keys from Pydantic AnimationFrame also clear blade
+        r.setState({ BLCL: 0.45, BLCD: 0.2, APX_PITCH: 0.9 });
+        expect(r.geometrySnapshot().blade).toBeDefined();
+        r.setState({
+            lip_aperture: 0.3,
+            tongue_tip_constriction_location: 0.2,
+            tongue_body_constriction_location: 0.75,
+            tongue_blade_constriction_location: null,
+            tongue_blade_constriction_degree: null,
+            tongue_tip_pitch: null,
+        });
+        expect(r.geometrySnapshot().blade).toBeUndefined();
+        expect(r.state.tongue_tip_pitch).toBeCloseTo(0.5, 4);
+
+        // Close tip and body (< 0.06 apart) omits blade snapshot matching _render()
+        r.setState({
+            APX_S: 1.0,
+            BLCL: 0.5,
+            BLCD: 0.3,
+            TBCL: 0.0,
+        });
+        expect(r.geometrySnapshot().blade).toBeUndefined();
+    });
 });

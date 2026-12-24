@@ -36,6 +36,16 @@ This document is the permanent **ledger of implemented features and completed wo
 
 ## Completed refactors & stabilization milestones
 
+### 2026-12-16 — Speech Teacher rehearsal pilot implementation
+- Added full-speech PCM capture, separate teacher and generated cue maps, scrolling rehearsal with Help and rejoin, optional timing hints, contextual review, phrase retries, local take comparison, and separate echo audition. Post-run measurements use teacher-selected clips and preserve the original take.
+- Touched `app/api/speech_teacher.py`, `app/main.py`, `app/templates/`, `src/audio/reference_tts.py`, `static/js/speech_*.js`, `static/js/app.js`, `static/js/remote_controller.js`, frontend styles and asset manifest, and Speech Teacher tests and documentation.
+- Verified the full quality gate, a browser rehearsal with Help, save and reopen, an opt-in five-minute browser capture and seek, native WebKit synthetic capture and replay, and a short local OmniVoice and mHuBERT smoke. The full 33-phrase generation run exhausted the initial ten-minute budget. The new phrase-count budget and classroom coaching remain to be validated at full length.
+
+### 2026-12-16 — Speech Teacher planning and pilot materials
+- Prepared the [implementation plan](speech-teacher-plan.md), [run sheet](speech-teacher-pilot.md) and original [practice speech](speech-teacher-sample.txt). Rehearsal mode implementation and classroom validation remain on the working stack.
+- Touched `docs/speech-teacher-plan.md`, `docs/speech-teacher-pilot.md`, `docs/speech-teacher-sample.txt`, `docs/README.md`, `docs/future_plans.md` and `docs/completed_tasks.md`.
+- Verified local links, 324 words, 33 cues, all 12 direction references and three repeated lines. `npm run check` passed with 268 Vitest tests and 311 pytest tests passing, one skipped. The Core ML test required a rerun outside the sandbox.
+
 ### 2026-12-04 — In-tempo Bar 1 overlapping karaoke countdown (`1.0.10`)
 - **Touched files:** `static/js/prosody_lab.js`, `static/js/prosody_rhythm_views.js`, `tests/js/prosodyLab.test.js`, `docs/completed_tasks.md`, synchronized `1.0.10` version files (`app/version.py`, `package.json`, `package-lock.json`, `src-tauri/Cargo.toml`, `src-tauri/Cargo.lock`, `src-tauri/tauri.conf.json`).
 - **Summary:** Slowed the 3-dot karaoke countdown step to `580–780ms` (`dotStepMs = bar1TotalMs / 4.0`) and overlapped it into Bar 1 exemplar playback (`countdownStartMs = bar1TotalMs - 3 * dotStepMs`) so Bar 1 sweeps seamlessly straight into Bar 2 recording with zero rhythm gap.

@@ -17,6 +17,9 @@ const CONTACT_GLOW_DECAY_S = 0.55;
 const TIP_DOMAIN_START = 0.0;
 const TIP_DOMAIN_MID = 0.135;
 const TIP_DOMAIN_END = 0.34;
+const BLADE_DOMAIN_START = 0.12;
+const BLADE_DOMAIN_MID = 0.28;
+const BLADE_DOMAIN_END = 0.50;
 const BODY_DOMAIN_START = 0.22;
 const BODY_DOMAIN_MID = 0.48;
 const BODY_DOMAIN_END = 0.88;
@@ -27,6 +30,7 @@ const HARD_PALATE = [[122, 192], [155, 172], [205, 172], [240, 190]];
 const DEFAULT_SOFT_PALATE = [HARD_PALATE[3], [260, 190], [275, 205], [280, 230]];
 const DEFAULT_THROAT = [DEFAULT_SOFT_PALATE[3], [290, 270], [300, 320], [300, 350]];
 const TONGUE_TIP_REST_DISTANCE = 32;
+const TONGUE_BLADE_REST_DISTANCE = 34;
 const TONGUE_BODY_REST_DISTANCE = 36;
 const LIP_APERTURE_MAX = 40;
 const LIP_PROTRUSION_MAX = 14;
@@ -296,7 +300,64 @@ export class SvgArticulatoryRenderer {
     }
 
     setNormalizedState(nextState, options = {}) {
-        this.state = this._normalizeState({ ...this.state, ...nextState });
+        const hasValue = (v) => v !== undefined && v !== null;
+        const nextProvidesBlade = Boolean(
+            nextState && (
+                hasValue(nextState.tongue_blade_constriction_location) ||
+                hasValue(nextState.tongue_blade_constriction_degree) ||
+                hasValue(nextState.BLCL) ||
+                hasValue(nextState.BLCD)
+            ),
+        );
+        const nextClearsBlade = Boolean(
+            nextState && (
+                nextState.tongue_blade_constriction_location === null ||
+                nextState.tongue_blade_constriction_degree === null ||
+                (
+                    !nextProvidesBlade &&
+                    hasValue(nextState.tongue_tip_constriction_location) &&
+                    hasValue(nextState.tongue_body_constriction_location) &&
+                    hasValue(nextState.lip_aperture)
+                )
+            ),
+        );
+        const mapped = { ...nextState };
+        const aliases = [
+            ['LA', 'lip_aperture'],
+            ['LP', 'lip_protrusion'],
+            ['LAB_RET', 'labiodental_retraction'],
+            ['APX_S', 'tongue_tip_constriction_location'],
+            ['TTCL', 'tongue_tip_constriction_location'],
+            ['APX_CD', 'tongue_tip_constriction_degree'],
+            ['TTCD', 'tongue_tip_constriction_degree'],
+            ['APX_PITCH', 'tongue_tip_pitch'],
+            ['BLCL', 'tongue_blade_constriction_location'],
+            ['BLCD', 'tongue_blade_constriction_degree'],
+            ['TBCL', 'tongue_body_constriction_location'],
+            ['TBCD', 'tongue_body_constriction_degree'],
+            ['VEL', 'velic_aperture'],
+            ['GLO', 'glottal_aperture'],
+            ['LAT', 'lateral_tongue_drop'],
+        ];
+        for (const [shortKey, canonicalKey] of aliases) {
+            if (hasValue(mapped[shortKey]) && !hasValue(mapped[canonicalKey])) {
+                mapped[canonicalKey] = mapped[shortKey];
+            }
+            delete mapped[shortKey];
+        }
+        if (nextState?._hasBlade !== undefined) {
+            mapped._hasBlade = Boolean(nextState._hasBlade);
+        } else if (nextProvidesBlade) {
+            mapped._hasBlade = true;
+        } else if (nextClearsBlade) {
+            mapped._hasBlade = false;
+        } else {
+            mapped._hasBlade = Boolean(this.state && this.state._hasBlade);
+        }
+        if (!mapped._hasBlade && !hasValue(mapped.tongue_tip_pitch)) {
+            mapped.tongue_tip_pitch = 0.5;
+        }
+        this.state = this._normalizeState({ ...this.state, ...mapped });
         this._frameDirty = true;
         if (!this._mounted) {
             this.mount();
@@ -449,17 +510,21 @@ export class SvgArticulatoryRenderer {
         return {
             ...DEFAULT_STATE,
             ...state,
-            lip_aperture: normalizedScalar(state.lip_aperture, DEFAULT_STATE.lip_aperture),
-            lip_protrusion: normalizedScalar(state.lip_protrusion, DEFAULT_STATE.lip_protrusion),
-            labiodental_retraction: normalizedScalar(state.labiodental_retraction, DEFAULT_STATE.labiodental_retraction),
+            _hasBlade: Boolean(state._hasBlade),
+            lip_aperture: normalizedScalar(state.lip_aperture ?? state.LA, DEFAULT_STATE.lip_aperture),
+            lip_protrusion: normalizedScalar(state.lip_protrusion ?? state.LP, DEFAULT_STATE.lip_protrusion),
+            labiodental_retraction: normalizedScalar(state.labiodental_retraction ?? state.LAB_RET, DEFAULT_STATE.labiodental_retraction),
             sibilance: normalizedScalar(state.sibilance, DEFAULT_STATE.sibilance),
-            tongue_tip_constriction_location: normalizedScalar(state.tongue_tip_constriction_location, DEFAULT_STATE.tongue_tip_constriction_location),
-            tongue_tip_constriction_degree: normalizedScalar(state.tongue_tip_constriction_degree, DEFAULT_STATE.tongue_tip_constriction_degree),
-            lateral_tongue_drop: normalizedScalar(state.lateral_tongue_drop, DEFAULT_STATE.lateral_tongue_drop),
-            velic_aperture: normalizedScalar(state.velic_aperture, DEFAULT_STATE.velic_aperture),
-            tongue_body_constriction_location: normalizedScalar(state.tongue_body_constriction_location, DEFAULT_STATE.tongue_body_constriction_location),
-            tongue_body_constriction_degree: normalizedScalar(state.tongue_body_constriction_degree, DEFAULT_STATE.tongue_body_constriction_degree),
-            glottal_aperture: normalizedScalar(state.glottal_aperture, DEFAULT_STATE.glottal_aperture),
+            tongue_tip_constriction_location: normalizedScalar(state.tongue_tip_constriction_location ?? state.APX_S ?? state.TTCL, DEFAULT_STATE.tongue_tip_constriction_location),
+            tongue_tip_constriction_degree: normalizedScalar(state.tongue_tip_constriction_degree ?? state.APX_CD ?? state.TTCD, DEFAULT_STATE.tongue_tip_constriction_degree),
+            tongue_tip_pitch: normalizedScalar(state.tongue_tip_pitch ?? state.APX_PITCH, 0.5),
+            tongue_blade_constriction_location: normalizedScalar(state.tongue_blade_constriction_location ?? state.BLCL, 0.5),
+            tongue_blade_constriction_degree: normalizedScalar(state.tongue_blade_constriction_degree ?? state.BLCD, 0.5),
+            lateral_tongue_drop: normalizedScalar(state.lateral_tongue_drop ?? state.LAT, DEFAULT_STATE.lateral_tongue_drop),
+            velic_aperture: normalizedScalar(state.velic_aperture ?? state.VEL, DEFAULT_STATE.velic_aperture),
+            tongue_body_constriction_location: normalizedScalar(state.tongue_body_constriction_location ?? state.TBCL, DEFAULT_STATE.tongue_body_constriction_location),
+            tongue_body_constriction_degree: normalizedScalar(state.tongue_body_constriction_degree ?? state.TBCD, DEFAULT_STATE.tongue_body_constriction_degree),
+            glottal_aperture: normalizedScalar(state.glottal_aperture ?? state.GLO, DEFAULT_STATE.glottal_aperture),
         };
     }
 
@@ -514,6 +579,10 @@ export class SvgArticulatoryRenderer {
         if (domain === 'tip') {
             if (value <= 0.5) return lerp(TIP_DOMAIN_START, TIP_DOMAIN_MID, value * 2);
             return lerp(TIP_DOMAIN_MID, TIP_DOMAIN_END, (value - 0.5) * 2);
+        }
+        if (domain === 'blade') {
+            if (value <= 0.5) return lerp(BLADE_DOMAIN_START, BLADE_DOMAIN_MID, value * 2);
+            return lerp(BLADE_DOMAIN_MID, BLADE_DOMAIN_END, (value - 0.5) * 2);
         }
         if (value <= 0.5) return lerp(BODY_DOMAIN_START, BODY_DOMAIN_MID, value * 2);
         return lerp(BODY_DOMAIN_MID, BODY_DOMAIN_END, (value - 0.5) * 2);
@@ -603,7 +672,9 @@ export class SvgArticulatoryRenderer {
     _getTonguePoint(location, degree, domain, roofTrack) {
         const roofPosition = this._mapLocation(location, domain);
         const anchor = this._sampleRoofTrack(roofTrack, roofPosition);
-        const restDistance = domain === 'tip' ? TONGUE_TIP_REST_DISTANCE : TONGUE_BODY_REST_DISTANCE;
+        const restDistance = domain === 'tip'
+            ? TONGUE_TIP_REST_DISTANCE
+            : (domain === 'blade' ? TONGUE_BLADE_REST_DISTANCE : TONGUE_BODY_REST_DISTANCE);
         const normalizedDegree = normalizedScalar(degree, 1);
         const distanceFromRoof = normalizedDegree * restDistance;
 
@@ -749,7 +820,7 @@ export class SvgArticulatoryRenderer {
             roofTrack,
         );
         const lateral = this.state.lateral_tongue_drop * 40;
-        return {
+        const snap = {
             tip: {
                 gap: tip.distanceFromRoof,
                 roofPosition: tip.roofPosition,
@@ -767,6 +838,26 @@ export class SvgArticulatoryRenderer {
                 airwayClosure: this._isEffectiveTongueClosure(eff.tbcd, lateral),
             },
         };
+        if (this.state._hasBlade && (body.roofPosition - tip.roofPosition >= 0.06)) {
+            const blcd = normalizedScalar(this.state.tongue_blade_constriction_degree, 0.5);
+            const bladeRoof = clamp(
+                this._mapLocation(this.state.tongue_blade_constriction_location ?? 0.5, 'blade'),
+                tip.roofPosition + 0.025,
+                Math.max(tip.roofPosition + 0.025, body.roofPosition - 0.025),
+            );
+            const bladeAnchor = this._sampleRoofTrack(roofTrack, bladeRoof);
+            const bladeDist = blcd * TONGUE_BLADE_REST_DISTANCE;
+            snap.blade = {
+                gap: bladeDist,
+                roofPosition: bladeRoof,
+                surface: this._surfaceForRoofPosition(bladeRoof),
+                surfaceContact: bladeDist <= 0.5,
+                strokeOverlap: bladeDist <= 4.5,
+                anchorX: bladeAnchor.anchorX,
+                anchorY: bladeAnchor.anchorY,
+            };
+        }
+        return snap;
     }
 
     _getOralVoicingClipX({ lipAperture, lipProtrusion, lateralDrop, ttcd, tbcd, tip, body }) {
@@ -1041,11 +1132,19 @@ export class SvgArticulatoryRenderer {
         const tipHandleLen = Math.min(30, Math.max(10, 0.38 * tipBodyDist));
         const bodyHandleLen = Math.min(34, Math.max(12, 0.42 * tipBodyDist));
 
+        const apxPitch = clamp(this.state.tongue_tip_pitch ?? 0.5, 0, 1);
+        const pitchDelta = apxPitch - 0.5;
+        const pitchAngle = pitchDelta * 0.90;
+
         const v1x = body.targetX - frX;
         const v1y = body.targetY - frY;
         const len1 = Math.max(1, Math.hypot(v1x, v1y));
-        const dx1 = (v1x / len1) * tipHandleLen;
-        const dy1 = (v1y / len1) * tipHandleLen;
+        const baseDx1 = (v1x / len1) * tipHandleLen;
+        const baseDy1 = (v1y / len1) * tipHandleLen;
+        const cosP = Math.cos(-pitchAngle);
+        const sinP = Math.sin(-pitchAngle);
+        const dx1 = baseDx1 * cosP - baseDy1 * sinP;
+        const dy1 = baseDx1 * sinP + baseDy1 * cosP;
 
         const v2x = brX - tip.targetX;
         const v2y = brY - tip.targetY;
@@ -1100,7 +1199,7 @@ export class SvgArticulatoryRenderer {
             bodyOut = patch.after;
         }
 
-        const frHandle0 = { x: frX - 4, y: frY - 26 };
+        const frHandle0 = { x: frX - 4 + pitchDelta * 18, y: frY - 26 - pitchDelta * 10 };
         const brHandle0 = { x: brX, y: brY - 40 };
         let tipPt = { x: tip.targetX, y: tip.targetY };
         const tipSd = this._signedRoofDistance(tipPt, roofTrack);
@@ -1114,11 +1213,106 @@ export class SvgArticulatoryRenderer {
         }
         const frEndpoint = { x: frX, y: frY };
         const brEndpoint = { x: brX, y: brY };
+        const useBlade = Boolean(this.state._hasBlade) && (body.roofPosition - tip.roofPosition >= 0.06);
         let frHandle;
-        [frHandle, tipIn] = this._constrainSegmentInsideRoof(frEndpoint, frHandle0, tipIn, tipPt, roofTrack, true, true);
-        [tipOut, bodyIn] = this._constrainSegmentInsideRoof(tipPt, tipOut, bodyIn, bodyPt, roofTrack, true, true);
         let brHandle;
-        [bodyOut, brHandle] = this._constrainSegmentInsideRoof(bodyPt, bodyOut, brHandle0, brEndpoint, roofTrack, true, true);
+        let tongueD;
+        let oralTongueReverseD;
+        if (useBlade) {
+            const blcd = clamp(this.state.tongue_blade_constriction_degree ?? 0.5, 0, 1);
+            const bladeRoof = clamp(
+                this._mapLocation(clamp(this.state.tongue_blade_constriction_location ?? 0.5, 0, 1), 'blade'),
+                tip.roofPosition + 0.025,
+                body.roofPosition - 0.025,
+            );
+            const bladeAnchor = this._sampleRoofTrack(roofTrack, bladeRoof);
+            const bladeDist = blcd * TONGUE_BLADE_REST_DISTANCE;
+            let bladePt = {
+                x: bladeAnchor.anchorX + bladeAnchor.inwardNormalX * bladeDist,
+                y: bladeAnchor.anchorY + bladeAnchor.inwardNormalY * bladeDist,
+            };
+            const bladeSd = this._signedRoofDistance(bladePt, roofTrack);
+            if (bladeSd.sd < 0) {
+                bladePt = { x: bladePt.x + bladeSd.nx * (-bladeSd.sd + 1e-4), y: bladePt.y + bladeSd.ny * (-bladeSd.sd + 1e-4) };
+            }
+            const dTipBlade = Math.hypot(bladePt.x - tipPt.x, bladePt.y - tipPt.y);
+            const dBladeBody = Math.hypot(bodyPt.x - bladePt.x, bodyPt.y - bladePt.y);
+            if (dTipBlade >= 12 && dBladeBody >= 12) {
+                const tipOutLen = Math.min(tipHandleLen, 0.33 * dTipBlade);
+                const tipOutScale = tipOutLen / Math.max(1e-6, tipHandleLen);
+                if (!this._hasTongueSurfaceContact(ttcd)) {
+                    tipOut = this._projectInside(
+                        { x: tip.anchorX, y: tip.anchorY },
+                        { x: tip.inwardNormalX, y: tip.inwardNormalY },
+                        { x: tip.targetX + dx1 * tipOutScale, y: tip.targetY + dy1 * tipOutScale },
+                        2,
+                    );
+                }
+                const bodyInLen = Math.min(bodyHandleLen, 0.33 * dBladeBody);
+                const bodyInScale = bodyInLen / Math.max(1e-6, bodyHandleLen);
+                if (!this._hasTongueSurfaceContact(tbcd)) {
+                    bodyIn = this._projectInside(
+                        { x: body.anchorX, y: body.anchorY },
+                        { x: body.inwardNormalX, y: body.inwardNormalY },
+                        { x: body.targetX - dx2 * bodyInScale, y: body.targetY - dy2 * bodyInScale },
+                        2,
+                    );
+                }
+                const bladeInLen = Math.min(22, 0.33 * dTipBlade);
+                const bladeOutLen = Math.min(22, 0.33 * dBladeBody);
+                const tbVx = bodyPt.x - tipPt.x;
+                const tbVy = bodyPt.y - tipPt.y;
+                const tbLen = Math.max(1e-6, Math.hypot(tbVx, tbVy));
+                const tbChordX = tbVx / tbLen;
+                const tbChordY = tbVy / tbLen;
+                let bladeTanX = -bladeAnchor.inwardNormalY;
+                let bladeTanY = bladeAnchor.inwardNormalX;
+                if ((bladeTanX * tbChordX) + (bladeTanY * tbChordY) < 0) {
+                    bladeTanX *= -1;
+                    bladeTanY *= -1;
+                }
+                const bBlendX = 0.65 * bladeTanX + 0.35 * tbChordX;
+                const bBlendY = 0.65 * bladeTanY + 0.35 * tbChordY;
+                const bBlendLen = Math.max(1e-6, Math.hypot(bBlendX, bBlendY));
+                const bUnitX = bBlendX / bBlendLen;
+                const bUnitY = bBlendY / bBlendLen;
+                let bladeIn = this._projectInside(
+                    { x: bladeAnchor.anchorX, y: bladeAnchor.anchorY },
+                    { x: bladeAnchor.inwardNormalX, y: bladeAnchor.inwardNormalY },
+                    { x: bladePt.x - bUnitX * bladeInLen, y: bladePt.y - bUnitY * bladeInLen },
+                    2,
+                );
+                let bladeOut = this._projectInside(
+                    { x: bladeAnchor.anchorX, y: bladeAnchor.anchorY },
+                    { x: bladeAnchor.inwardNormalX, y: bladeAnchor.inwardNormalY },
+                    { x: bladePt.x + bUnitX * bladeOutLen, y: bladePt.y + bUnitY * bladeOutLen },
+                    2,
+                );
+                if (this._hasTongueSurfaceContact(blcd)) {
+                    const patch = this._contactPatchHandles({ roofPosition: bladeRoof }, roofTrack, 0.012);
+                    bladeIn = patch.before;
+                    bladeOut = patch.after;
+                }
+                [frHandle, tipIn] = this._constrainSegmentInsideRoof(frEndpoint, frHandle0, tipIn, tipPt, roofTrack, true, true);
+                [tipOut, bladeIn] = this._constrainSegmentInsideRoof(tipPt, tipOut, bladeIn, bladePt, roofTrack, true, true);
+                [bladeOut, bodyIn] = this._constrainSegmentInsideRoof(bladePt, bladeOut, bodyIn, bodyPt, roofTrack, true, true);
+                [bodyOut, brHandle] = this._constrainSegmentInsideRoof(bodyPt, bodyOut, brHandle0, brEndpoint, roofTrack, true, true);
+                tongueD = `M ${frX} ${frY} C ${frHandle.x} ${frHandle.y}, ${tipIn.x} ${tipIn.y}, ${tipPt.x} ${tipPt.y} C ${tipOut.x} ${tipOut.y}, ${bladeIn.x} ${bladeIn.y}, ${bladePt.x} ${bladePt.y} C ${bladeOut.x} ${bladeOut.y}, ${bodyIn.x} ${bodyIn.y}, ${bodyPt.x} ${bodyPt.y} C ${bodyOut.x} ${bodyOut.y}, ${brHandle.x} ${brHandle.y}, ${brX} ${brY} Z`;
+                oralTongueReverseD = `C ${brHandle.x} ${brHandle.y}, ${bodyOut.x} ${bodyOut.y}, ${bodyPt.x} ${bodyPt.y} C ${bodyIn.x} ${bodyIn.y}, ${bladeOut.x} ${bladeOut.y}, ${bladePt.x} ${bladePt.y} C ${bladeIn.x} ${bladeIn.y}, ${tipOut.x} ${tipOut.y}, ${tipPt.x} ${tipPt.y} C ${tipIn.x} ${tipIn.y}, ${frHandle.x} ${frHandle.y}, ${frX} ${frY}`;
+            } else {
+                [frHandle, tipIn] = this._constrainSegmentInsideRoof(frEndpoint, frHandle0, tipIn, tipPt, roofTrack, true, true);
+                [tipOut, bodyIn] = this._constrainSegmentInsideRoof(tipPt, tipOut, bodyIn, bodyPt, roofTrack, true, true);
+                [bodyOut, brHandle] = this._constrainSegmentInsideRoof(bodyPt, bodyOut, brHandle0, brEndpoint, roofTrack, true, true);
+                tongueD = `M ${frX} ${frY} C ${frHandle.x} ${frHandle.y}, ${tipIn.x} ${tipIn.y}, ${tipPt.x} ${tipPt.y} C ${tipOut.x} ${tipOut.y}, ${bodyIn.x} ${bodyIn.y}, ${bodyPt.x} ${bodyPt.y} C ${bodyOut.x} ${bodyOut.y}, ${brHandle.x} ${brHandle.y}, ${brX} ${brY} Z`;
+                oralTongueReverseD = `C ${brHandle.x} ${brHandle.y}, ${bodyOut.x} ${bodyOut.y}, ${bodyPt.x} ${bodyPt.y} C ${bodyIn.x} ${bodyIn.y}, ${tipOut.x} ${tipOut.y}, ${tipPt.x} ${tipPt.y} C ${tipIn.x} ${tipIn.y}, ${frHandle.x} ${frHandle.y}, ${frX} ${frY}`;
+            }
+        } else {
+            [frHandle, tipIn] = this._constrainSegmentInsideRoof(frEndpoint, frHandle0, tipIn, tipPt, roofTrack, true, true);
+            [tipOut, bodyIn] = this._constrainSegmentInsideRoof(tipPt, tipOut, bodyIn, bodyPt, roofTrack, true, true);
+            [bodyOut, brHandle] = this._constrainSegmentInsideRoof(bodyPt, bodyOut, brHandle0, brEndpoint, roofTrack, true, true);
+            tongueD = `M ${frX} ${frY} C ${frHandle.x} ${frHandle.y}, ${tipIn.x} ${tipIn.y}, ${tipPt.x} ${tipPt.y} C ${tipOut.x} ${tipOut.y}, ${bodyIn.x} ${bodyIn.y}, ${bodyPt.x} ${bodyPt.y} C ${bodyOut.x} ${bodyOut.y}, ${brHandle.x} ${brHandle.y}, ${brX} ${brY} Z`;
+            oralTongueReverseD = `C ${brHandle.x} ${brHandle.y}, ${bodyOut.x} ${bodyOut.y}, ${bodyPt.x} ${bodyPt.y} C ${bodyIn.x} ${bodyIn.y}, ${tipOut.x} ${tipOut.y}, ${tipPt.x} ${tipPt.y} C ${tipIn.x} ${tipIn.y}, ${frHandle.x} ${frHandle.y}, ${frX} ${frY}`;
+        }
 
         const tipContactArc = this.$('tip-contact-arc');
         const bodyContactArc = this.$('body-contact-arc');
@@ -1154,10 +1348,7 @@ export class SvgArticulatoryRenderer {
         const tongueOpacity = 1.0 - (lat / 40) * 0.8;
         if (tongue) {
             tongue.setAttribute('opacity', String(tongueOpacity));
-            tongue.setAttribute(
-                'd',
-                `M ${frX} ${frY} C ${frHandle.x} ${frHandle.y}, ${tipIn.x} ${tipIn.y}, ${tipPt.x} ${tipPt.y} C ${tipOut.x} ${tipOut.y}, ${bodyIn.x} ${bodyIn.y}, ${bodyPt.x} ${bodyPt.y} C ${bodyOut.x} ${bodyOut.y}, ${brHandle.x} ${brHandle.y}, ${brX} ${brY} Z`,
-            );
+            tongue.setAttribute('d', tongueD);
         }
 
         const wind = this.$('wind-icon');
@@ -1167,7 +1358,7 @@ export class SvgArticulatoryRenderer {
             wind.setAttribute('transform', `translate(${(tip.targetX + body.targetX) / 2}, ${(tip.targetY + body.targetY) / 2 - 15}) scale(-0.75, 0.75)`);
         }
 
-        return { frX, frY, brX, brY, frHandle, tipIn, tipPt, tipOut, bodyIn, bodyPt, bodyOut, brHandle };
+        return { frX, frY, brX, brY, frHandle, tipIn, tipPt, tipOut, bodyIn, bodyPt, bodyOut, brHandle, oralTongueReverseD };
     }
 
     _renderTractFillsAndVoicing({
@@ -1208,7 +1399,7 @@ export class SvgArticulatoryRenderer {
             lowerLipC2Y,
             upperFaceLip,
         } = face;
-        const { frX, frY, brX, brY, frHandle, tipIn, tipPt, tipOut, bodyIn, bodyPt, bodyOut, brHandle } = tongue;
+        const { brX, brY, oralTongueReverseD } = tongue;
 
         const floorCtrlPt = transformJawPoint(67, 296, jawTy, jawDeg);
         const jawCornerPt = transformJawPoint(60, 290, jawTy, jawDeg);
@@ -1224,7 +1415,7 @@ export class SvgArticulatoryRenderer {
         const lowerLipG9 = transformJawPoint(120, 380, jawTy, jawDeg);
 
         const nasalD = `M 15 190 C 120 70, 250 70, 280 230 C 290 270, 300 320, 300 350 C ${throatCurveControl2X} ${throatCurveControl2Y}, ${throatCurveControl1X} ${throatCurveControl1Y}, ${velumEndX} ${velumEndY} C ${softPalateControl2X} ${softPalateControl2Y}, ${softPalateControl1X} ${softPalateControl1Y}, 240 190 C 220 140, 100 130, 40 215 Z`;
-        const oralD = `${visiblePalatePath} ${throatClosure} L 300 380 L 240 380 L ${brX} ${brY} C ${brHandle.x} ${brHandle.y}, ${bodyOut.x} ${bodyOut.y}, ${bodyPt.x} ${bodyPt.y} C ${bodyIn.x} ${bodyIn.y}, ${tipOut.x} ${tipOut.y}, ${tipPt.x} ${tipPt.y} C ${tipIn.x} ${tipIn.y}, ${frHandle.x} ${frHandle.y}, ${frX} ${frY} Q ${floorCtrlPt.x} ${floorCtrlPt.y} ${jawCornerPt.x} ${jawCornerPt.y} L ${lowerToothTipPt.x} ${lowerToothTipPt.y} L ${lowerLipG0.x} ${lowerLipG0.y} L ${upperLipCornerX} 260 L 50 264 Z`;
+        const oralD = `${visiblePalatePath} ${throatClosure} L 300 380 L 240 380 L ${brX} ${brY} ${oralTongueReverseD} Q ${floorCtrlPt.x} ${floorCtrlPt.y} ${jawCornerPt.x} ${jawCornerPt.y} L ${lowerToothTipPt.x} ${lowerToothTipPt.y} L ${lowerLipG0.x} ${lowerLipG0.y} L ${upperLipCornerX} 260 L 50 264 Z`;
         this.$('nasal-tract-fill')?.setAttribute('d', nasalD);
         this.$('oral-tract-fill')?.setAttribute('d', oralD);
         const nasalVoicing = this.$('nasal-voicing');
