@@ -247,15 +247,46 @@ function computeActiveSpeechDuration(record, fallbackDur = 2.0) {
     return Math.max(0.4, Number(record?.summary?.duration_seconds) || fallbackDur);
 }
 
+function _fillDpRow(dp, prev, row, rows, cols, costFn) {
+    let bestPrev = Infinity;
+    let bestPrevIdx = -1;
+    for (let col = row; col <= cols - (rows - row); col += 1) {
+        if (dp[row - 1][col - 1] < bestPrev) {
+            bestPrev = dp[row - 1][col - 1];
+            bestPrevIdx = col - 1;
+        }
+        dp[row][col] = bestPrev + costFn(row, col);
+        prev[row][col] = bestPrevIdx;
+    }
+}
+
+function _solveMonotonicDP(rows, cols, costFn) {
+    const dp = Array.from({ length: rows }, () => new Array(cols).fill(Infinity));
+    const prev = Array.from({ length: rows }, () => new Array(cols).fill(-1));
+    for (let col = 0; col <= cols - rows; col += 1) dp[0][col] = costFn(0, col);
+    for (let row = 1; row < rows; row += 1) _fillDpRow(dp, prev, row, rows, cols, costFn);
+    let bestLast = Infinity;
+    let curCol = rows - 1;
+    for (let col = rows - 1; col < cols; col += 1) {
+        if (dp[rows - 1][col] < bestLast) {
+            bestLast = dp[rows - 1][col];
+            curCol = col;
+        }
+    }
+    const chosen = new Array(rows);
+    for (let row = rows - 1; row >= 0; row -= 1) {
+        chosen[row] = curCol;
+        curCol = prev[row][curCol];
+    }
+    return chosen;
+}
+
 export function alignSyllablesMonotonicDP(natSyls, stuSyls) {
     const n = natSyls.length;
     const m = stuSyls.length;
     const mapping = new Array(n).fill(null);
     if (n === 0 || m === 0) return mapping;
-    if (n === m) {
-        for (let i = 0; i < n; i += 1) mapping[i] = stuSyls[i];
-        return mapping;
-    }
+    if (n === m) return stuSyls.slice(0, n);
 
     const natStart = natSyls[0].beat;
     const natSpan = Math.max(0.01, natSyls[n - 1].beat - natStart);
@@ -270,64 +301,13 @@ export function alignSyllablesMonotonicDP(natSyls, stuSyls) {
 
     if (m < n) {
         // Match all M student syllables strictly monotonically onto M of N reference slots.
-        const dp = Array.from({ length: m }, () => new Array(n).fill(Infinity));
-        const prev = Array.from({ length: m }, () => new Array(n).fill(-1));
-        for (let i = 0; i <= n - m; i += 1) dp[0][i] = cost(i, 0);
-        for (let j = 1; j < m; j += 1) {
-            let bestPrev = Infinity;
-            let bestPrevIdx = -1;
-            for (let i = j; i <= n - (m - j); i += 1) {
-                if (dp[j - 1][i - 1] < bestPrev) {
-                    bestPrev = dp[j - 1][i - 1];
-                    bestPrevIdx = i - 1;
-                }
-                dp[j][i] = bestPrev + cost(i, j);
-                prev[j][i] = bestPrevIdx;
-            }
-        }
-        let bestLast = Infinity;
-        let curI = m - 1;
-        for (let i = m - 1; i < n; i += 1) {
-            if (dp[m - 1][i] < bestLast) {
-                bestLast = dp[m - 1][i];
-                curI = i;
-            }
-        }
-        for (let j = m - 1; j >= 0; j -= 1) {
-            mapping[curI] = stuSyls[j];
-            curI = prev[j][curI];
-        }
+        const chosenSlots = _solveMonotonicDP(m, n, (row, col) => cost(col, row));
+        for (let j = 0; j < m; j += 1) mapping[chosenSlots[j]] = stuSyls[j];
         return mapping;
     }
-
     // m > n: Match all N reference slots strictly monotonically onto N of M student syllables.
-    const dp = Array.from({ length: n }, () => new Array(m).fill(Infinity));
-    const prev = Array.from({ length: n }, () => new Array(m).fill(-1));
-    for (let j = 0; j <= m - n; j += 1) dp[0][j] = cost(0, j);
-    for (let i = 1; i < n; i += 1) {
-        let bestPrev = Infinity;
-        let bestPrevIdx = -1;
-        for (let j = i; j <= m - (n - i); j += 1) {
-            if (dp[i - 1][j - 1] < bestPrev) {
-                bestPrev = dp[i - 1][j - 1];
-                bestPrevIdx = j - 1;
-            }
-            dp[i][j] = bestPrev + cost(i, j);
-            prev[i][j] = bestPrevIdx;
-        }
-    }
-    let bestLast = Infinity;
-    let curJ = n - 1;
-    for (let j = n - 1; j < m; j += 1) {
-        if (dp[n - 1][j] < bestLast) {
-            bestLast = dp[n - 1][j];
-            curJ = j;
-        }
-    }
-    for (let i = n - 1; i >= 0; i -= 1) {
-        mapping[i] = stuSyls[curJ];
-        curJ = prev[i][curJ];
-    }
+    const chosenStudents = _solveMonotonicDP(n, m, cost);
+    for (let i = 0; i < n; i += 1) mapping[i] = stuSyls[chosenStudents[i]];
     return mapping;
 }
 

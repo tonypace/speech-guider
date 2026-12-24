@@ -15,45 +15,41 @@ import numpy as np
 import torch
 
 from app.services.parity_trace import artifact_manifest, build_packet_index
+from src.models.r6_loader import load_r6_backend_artifacts, validate_r6_contract
 from src.models.r6_postprocess import (
-    INCISOR_LOCATION as INCISOR_LOCATION,
-)
-from src.models.r6_postprocess import (
-    R6_CHANNELS_13 as R6_CHANNELS_13,
-)
-from src.models.r6_postprocess import (
-    R6_TO_9_INDICES as R6_TO_9_INDICES,
-)
-from src.models.r6_postprocess import (
-    R6_TO_11_INDICES as R6_TO_11_INDICES,
-)
-from src.models.r6_postprocess import (
-    R6_TO_CANONICAL_9_INDICES as R6_TO_CANONICAL_9_INDICES,
-)
-from src.models.r6_postprocess import (
-    VALID_SEAM_BLENDS as VALID_SEAM_BLENDS,
-)
-from src.models.r6_postprocess import (
-    apply_place_head_to_13ch as apply_place_head_to_13ch,
-)
-from src.models.r6_postprocess import (
-    apply_place_heads as apply_place_heads,
-)
-from src.models.r6_postprocess import (
-    project_r6_13ch_to_9ch as project_r6_13ch_to_9ch,
-)
-from src.models.r6_postprocess import (
-    project_r6_13ch_to_11ch as project_r6_13ch_to_11ch,
-)
-from src.models.r6_postprocess import (
-    stitch_ov2 as stitch_ov2,
-)
-from src.models.r6_postprocess import (
-    stitch_rolling_packets as stitch_rolling_packets,
+    INCISOR_LOCATION,
+    R6_CHANNELS_13,
+    R6_TO_9_INDICES,
+    R6_TO_11_INDICES,
+    R6_TO_CANONICAL_9_INDICES,
+    VALID_SEAM_BLENDS,
+    apply_place_head_to_13ch,
+    apply_place_heads,
+    project_r6_13ch_to_9ch,
+    project_r6_13ch_to_11ch,
+    stitch_ov2,
+    stitch_rolling_packets,
 )
 from src.models.realization_badges import RealizationBadges
-from src.models.ssl_common import clear_torch_device_cache, parse_sha256sums, sha256_file
-from src.services.desktop_assets import DEFAULT_R6_BUNDLE as DEFAULT_R6_BUNDLE
+from src.models.ssl_common import clear_torch_device_cache
+from src.services.desktop_assets import DEFAULT_R6_BUNDLE
+
+__all__ = [
+    "DEFAULT_R6_BUNDLE",
+    "INCISOR_LOCATION",
+    "R6AAIPredictor",
+    "R6_CHANNELS_13",
+    "R6_TO_9_INDICES",
+    "R6_TO_11_INDICES",
+    "R6_TO_CANONICAL_9_INDICES",
+    "VALID_SEAM_BLENDS",
+    "apply_place_head_to_13ch",
+    "apply_place_heads",
+    "project_r6_13ch_to_9ch",
+    "project_r6_13ch_to_11ch",
+    "stitch_ov2",
+    "stitch_rolling_packets",
+]
 
 logger = logging.getLogger(__name__)
 
@@ -136,185 +132,10 @@ class R6AAIPredictor:
         self._loaded = False
         self._lock = RLock()
 
-    def _validate_contract(self) -> dict[str, Any]:
-        contract_path = self.bundle_path / "configs" / "r6_streaming_contract.json"
-        if not contract_path.is_file():
-            raise FileNotFoundError(f"R6 streaming contract not found: {contract_path}")
-        contract = json.loads(contract_path.read_text(encoding="utf-8"))
-        if not isinstance(contract, dict):
-            raise ValueError("Unsupported R6 streaming contract")
-        export_slice = contract.get("export_slice")
-        seam_default = str(contract.get("seam_blend", "ov2"))
-        rms_floor = contract.get("rms_floor_dbfs", -55.0)
-        if (
-            contract.get("format_version") != "r6_streaming_contract_v1"
-            or contract.get("sample_rate_hz") != self.SAMPLE_RATE
-            or contract.get("frame_rate_hz") != self.FRAME_RATE
-            or contract.get("hop_samples") != self.HOP_SAMPLES
-            or contract.get("window_samples") != self.WINDOW_SAMPLES
-            or contract.get("lookahead_samples") != self.LOOKAHEAD_SAMPLES
-            or contract.get("feature_frames") != self.FEATURE_FRAMES
-            or contract.get("committed_slice") != [49, 54]
-            or (export_slice is not None and export_slice != [49, 56])
-            or contract.get("do_normalize_waveform") is not False
-            or seam_default not in VALID_SEAM_BLENDS
-            or tuple(contract.get("channels_13", ())) != R6_CHANNELS_13
-            or contract.get("bypass_dim") != self.BYPASS_DIM
-            or isinstance(rms_floor, bool)
-            or not isinstance(rms_floor, int | float)
-            or not np.isfinite(float(rms_floor))
-        ):
-            raise ValueError("Unsupported R6 streaming contract")
-        return contract
-
-    def _verify_bundle_checksums(self, rel_paths: tuple[str, ...]) -> None:
-        if not self.verify_checksums:
-            return
-        sums_path = self.bundle_path / "SHA256SUMS"
-        if not sums_path.is_file():
-            raise FileNotFoundError(f"R6 SHA256SUMS not found: {sums_path}")
-        hashes = parse_sha256sums(sums_path)
-        for rel in rel_paths:
-            target = self.bundle_path / rel
-            if rel not in hashes:
-                raise ValueError(f"R6 artifact missing from SHA256SUMS: {rel}")
-            if not target.is_file():
-                raise FileNotFoundError(f"R6 artifact missing: {target}")
-            if sha256_file(target) != hashes[rel]:
-                raise ValueError(f"R6 checksum mismatch for {rel}")
-
-    def _find_coreml_package(
-        self, contract: dict[str, Any] | None = None
-    ) -> tuple[Path, str] | None:
-        if self._requested_coreml_precision is not None:
-            order: tuple[str, ...] = (
-                ("fp16", "fp32") if self._requested_coreml_precision == "fp16" else ("fp32", "fp16")
-            )
-        else:
-            pref = str((contract or {}).get("coreml_precision", "")).strip().lower()
-            order = ("fp16", "fp32") if pref != "fp32" else ("fp32", "fp16")
-        for precision in order:
-            pkg = self.bundle_path / f"coreml_{precision}" / "r6_mhubert_l8.mlpackage"
-            if (pkg / "Manifest.json").is_file():
-                return pkg, precision
-        return None
-
-    def _coreml_available(self, contract: dict[str, Any] | None = None) -> bool:
-        dec = self.bundle_path / "torchscript" / "r6_bypass_decoder.ts.pt"
-        if self._find_coreml_package(contract) is None or not dec.is_file():
-            return False
-        try:
-            import coremltools  # type: ignore[import-untyped]  # noqa: F401
-        except ImportError:
-            return False
-        return True
-
-    def _onnx_available(self) -> bool:
-        onnx_path = self.bundle_path / "onnx" / "r6_end_to_end.onnx"
-        if not onnx_path.is_file():
-            return False
-        try:
-            import onnxruntime  # type: ignore[import-not-found]  # noqa: F401
-        except ImportError:
-            return False
-        return True
-
-    def _resolve_coreml_compute_units(self, ct_module: Any) -> Any:
-        mapping = {
-            "ALL": ct_module.ComputeUnit.ALL,
-            "CPU_AND_GPU": ct_module.ComputeUnit.CPU_AND_GPU,
-            "CPU_AND_NE": ct_module.ComputeUnit.CPU_AND_NE,
-            "CPU_ONLY": ct_module.ComputeUnit.CPU_ONLY,
-        }
-        if self.compute_units_name not in mapping:
-            raise ValueError(f"Unsupported R6_COREML_COMPUTE_UNITS: {self.compute_units_name!r}")
-        return mapping[self.compute_units_name]
-
-    def _load_backend_artifacts(
-        self,
-        contract: dict[str, Any],
-        to_verify: list[str],
-    ) -> dict[str, Any]:
-        use_coreml = self.requested_backend == "coreml_split" or (
-            self.requested_backend == "auto" and self._coreml_available(contract)
-        )
-        use_onnx = self.requested_backend == "onnx" or (
-            self.requested_backend == "auto"
-            and not use_coreml
-            and not (self.bundle_path / "torchscript" / "r6_end_to_end.ts.pt").is_file()
-            and self._onnx_available()
-        )
-        state: dict[str, Any] = {
-            "coreml_encoder": None,
-            "ts_decoder": None,
-            "ts_e2e": None,
-            "onnx_session": None,
-            "encoder_path": None,
-            "decoder_path": None,
-            "encoder_precision": "fp32",
-            "coreml_version": None,
-            "fallback_reason": None,
-        }
-        if use_coreml:
-            import coremltools as ct  # type: ignore[import-untyped]
-
-            pkg_info = self._find_coreml_package(contract)
-            if pkg_info is None:
-                raise FileNotFoundError(f"R6 Core ML package not found under {self.bundle_path}")
-            pkg, encoder_precision = pkg_info
-            dec_path = self.bundle_path / "torchscript" / "r6_bypass_decoder.ts.pt"
-            to_verify.append("torchscript/r6_bypass_decoder.ts.pt")
-            self._verify_bundle_checksums(tuple(to_verify))
-            cu = self._resolve_coreml_compute_units(ct)
-            state.update(
-                coreml_encoder=ct.models.MLModel(str(pkg), compute_units=cu),
-                ts_decoder=torch.jit.load(str(dec_path), map_location="cpu").eval(),
-                encoder_path=pkg,
-                decoder_path=dec_path,
-                encoder_precision=encoder_precision,
-                coreml_version=str(getattr(ct, "__version__", "")) or None,
-                active_backend="coreml_split",
-                device_label=f"coreml:{self.compute_units_name}",
-            )
-            return state
-        if use_onnx:
-            import onnxruntime as ort  # type: ignore[import-not-found]
-
-            onnx_rel = "onnx/r6_end_to_end.onnx"
-            onnx_path = self.bundle_path / onnx_rel
-            to_verify.append(onnx_rel)
-            self._verify_bundle_checksums(tuple(to_verify))
-            state.update(
-                onnx_session=ort.InferenceSession(str(onnx_path)),
-                decoder_path=onnx_path,
-                fallback_reason=(
-                    "coreml_and_torchscript_unavailable_used_onnx"
-                    if self.requested_backend == "auto"
-                    else None
-                ),
-                active_backend="onnx",
-                device_label="onnx",
-            )
-            return state
-        e2e_rel = "torchscript/r6_end_to_end.ts.pt"
-        to_verify.append(e2e_rel)
-        self._verify_bundle_checksums(tuple(to_verify))
-        e2e_path = self.bundle_path / e2e_rel
-        state.update(
-            ts_e2e=torch.jit.load(str(e2e_path), map_location="cpu").eval(),
-            decoder_path=e2e_path,
-            fallback_reason=(
-                "coreml_unavailable_used_torchscript" if self.requested_backend == "auto" else None
-            ),
-            active_backend="torchscript",
-            device_label="cpu",
-        )
-        return state
-
     def load(self) -> None:
         """Load R6 artifacts locally after contract and SHA-256 verification."""
         with self._lock:
-            contract = self._validate_contract()
+            contract = validate_r6_contract(self.bundle_path)
             place_cfg = contract.get("place_head") or {}
             manifest_path = self.bundle_path / "export_manifest.json"
             manifest = (
@@ -329,7 +150,15 @@ class R6AAIPredictor:
             if badge_path.is_file():
                 to_verify.append(badge_rel)
 
-            loaded = self._load_backend_artifacts(contract, to_verify)
+            loaded = load_r6_backend_artifacts(
+                self.bundle_path,
+                contract,
+                to_verify,
+                requested_backend=self.requested_backend,
+                requested_precision=self._requested_coreml_precision,
+                compute_units_name=self.compute_units_name,
+                verify_checksums=self.verify_checksums,
+            )
             badges = RealizationBadges.from_file(badge_path) if badge_path.is_file() else None
 
             self._contract = contract

@@ -92,140 +92,148 @@ export class FlowLoopController {
         host.flowAnimationId = requestAnimationFrame(step);
     }
 
-    _stepRecordedTake(elapsedMs, includeBeats, timing, state) {
+    _finalizeAutoRecordedBar2(cachedHistory) {
         const host = this.host;
-        const {
-            phrase,
-            bpm,
-            tts,
-            bar1SpeechMs,
-            dotStepMs,
-            countdownStartMs,
-            bar2StartMs,
-            bar2DurMs,
-            firstText,
-            cachedHistory,
-            hasCapturedTake,
-        } = timing;
-
-        if (elapsedMs >= bar2StartMs + bar2DurMs) {
-            if (host.flowAutoRecording && host.mediaRecorder && host.mediaRecorder.state !== 'inactive') {
-                this.stopLoop({ keepRecording: true });
-                host._stopRecordingIndicators();
-                host.isRecording = false;
-                host.flowAutoRecording = false;
-                host.flowCountdownDots = 0;
-                host.flowAnalyzing = true;
-                host.flowPhase = 'analyzing';
-                host.flowResponseBar = true;
-                host.flowBeat = 0.0;
-                host.pendingAnalysisSource = 'auto';
-                host.pendingStayInLiveFlow = true;
-                host.renderFlowMatrixStage(cachedHistory);
-                host.updateLiveFlowControls(cachedHistory);
-                host.setStatus('Analyzing Bar 2 recording...');
-                host.mediaRecorder.stop();
-            } else {
-                this.stopLoop();
-                host.setStatus('2-bar cycle complete.');
-            }
+        const canStop = host.flowAutoRecording && host.mediaRecorder && host.mediaRecorder.state !== 'inactive';
+        if (!canStop) {
+            this.stopLoop();
+            host.setStatus('2-bar cycle complete.');
             return false;
         }
+        this.stopLoop({ keepRecording: true });
+        host._stopRecordingIndicators();
+        host.isRecording = false;
+        host.flowAutoRecording = false;
+        host.flowCountdownDots = 0;
+        host.flowAnalyzing = true;
+        host.flowPhase = 'analyzing';
+        host.flowResponseBar = true;
+        host.flowBeat = 0.0;
+        host.pendingAnalysisSource = 'auto';
+        host.pendingStayInLiveFlow = true;
+        host.renderFlowMatrixStage(cachedHistory);
+        host.updateLiveFlowControls(cachedHistory);
+        host.setStatus('Analyzing Bar 2 recording...');
+        host.mediaRecorder.stop();
+        return false;
+    }
 
-        let stageKey;
-        if (elapsedMs < bar2StartMs) {
+    _scheduleBar2Beats(bpm) {
+        const host = this.host;
+        for (let b = 0; b < 4; b += 1) {
+            const ctx = host.audioPlayer.ensureAudioContext();
+            if (ctx) host.audioPlayer.scheduleBeatClick(b, ctx.currentTime + 0.02 + b * (60 / bpm));
+        }
+    }
+
+    _enterBar1Stage(state, timing, includeBeats) {
+        const host = this.host;
+        if (!state.bar1Started) {
+            state.bar1Started = true;
+            if (host.audioMode === 'real_tts' && timing.tts?.audioBase64) {
+                host.audioPlayer.playBase64Audio(timing.tts.audioBase64, timing.tts.mimeType);
+            } else {
+                host.audioPlayer.playSyllableSequence(timing.phrase.syllables, timing.bpm, includeBeats);
+            }
+        }
+        if (host.flowCountdownDots === 0) {
+            host.flowPhase = 'bar1_listen';
+            host.setStatus('Bar 1: Listen to model...');
+            return;
+        }
+        host.flowPhase = 'count_in';
+        if (includeBeats) {
+            const ctx = host.audioPlayer.ensureAudioContext();
+            if (ctx) host.audioPlayer.scheduleBeatClick(Math.max(0, host.flowCountdownDots - 1), ctx.currentTime + 0.01);
+        }
+        host.setStatus(`Get ready to say "${timing.firstText}" (${Math.max(1, 4 - host.flowCountdownDots)})...`);
+    }
+
+    _enterBar2Stage(timing, includeBeats) {
+        const host = this.host;
+        host.audioPlayer.stop();
+        const ready = host.mediaRecorder && host.mediaRecorder.state === 'inactive' && (!host.stream || hasLiveAudioTrack(host.stream));
+        if (!ready) {
+            host.flowPhase = 'preview_bar2';
+            if (includeBeats) this._scheduleBar2Beats(timing.bpm);
+            return true;
+        }
+        host.flowAutoRecording = true;
+        host.flowPhase = 'bar2_record';
+        host.audioChunks = [];
+        host.cancelOnStop = false;
+        host.pendingAnalysisSource = 'auto';
+        host.pendingStayInLiveFlow = true;
+        try {
+            host.mediaRecorder.start(100);
+            host.isRecording = true;
+            host._startRecordingIndicators('Auto-Recording…');
+            host.setStatus('Bar 2: Speak now — auto-recording...');
+            return true;
+        } catch (error) {
+            console.error('Live Flow failed to start recording:', error);
+            host.isRecording = false;
+            host.flowAutoRecording = false;
+            host._stopRecordingIndicators({ resetTimer: true });
+            host.flowBannerMessage = 'Microphone failed to start — please try again.';
+            host.flowBannerIsError = true;
+            host.setStatus('Microphone failed to start.', true);
+            this.stopLoop();
+            return false;
+        }
+    }
+
+    _updateLiveFlowVisual(timing) {
+        const host = this.host;
+        const updated = updateFlowMatrixFrame(host.flowStageEl, {
+            phraseId: host.phraseId,
+            beat: host.flowBeat,
+            isResponseBar: host.flowResponseBar,
+            performer: host.performer,
+            isAutoRecording: host.flowAutoRecording,
+            isAnalyzing: host.flowAnalyzing,
+            hasCapturedTake: timing.hasCapturedTake,
+            countdownDots: host.flowCountdownDots,
+        });
+        if (!updated) host.renderFlowMatrixStage(timing.cachedHistory);
+    }
+
+    _updateStageClock(elapsedMs, timing) {
+        const host = this.host;
+        if (elapsedMs < timing.bar2StartMs) {
             host.flowResponseBar = false;
             host.flowAutoRecording = false;
-            host.flowBeat = Math.min(3.99, (elapsedMs / bar1SpeechMs) * 4.0);
-            const dots = elapsedMs >= countdownStartMs
-                ? Math.min(3, Math.floor((elapsedMs - countdownStartMs) / dotStepMs) + 1)
+            host.flowBeat = Math.min(3.99, (elapsedMs / timing.bar1SpeechMs) * 4.0);
+            const dots = elapsedMs >= timing.countdownStartMs
+                ? Math.min(3, Math.floor((elapsedMs - timing.countdownStartMs) / timing.dotStepMs) + 1)
                 : 0;
             host.flowCountdownDots = dots;
-            stageKey = dots > 0 ? `bar1_cd_${dots}` : 'bar1';
-        } else {
-            stageKey = 'bar2';
-            host.flowResponseBar = true;
-            host.flowCountdownDots = 0;
-            host.flowBeat = ((elapsedMs - bar2StartMs) / bar2DurMs) * 4.0;
+            return dots > 0 ? `bar1_cd_${dots}` : 'bar1';
         }
+        host.flowResponseBar = true;
+        host.flowCountdownDots = 0;
+        host.flowBeat = ((elapsedMs - timing.bar2StartMs) / timing.bar2DurMs) * 4.0;
+        return 'bar2';
+    }
 
-        if (stageKey !== host.lastStageKey) {
-            host.lastStageKey = stageKey;
-            if (stageKey !== 'bar2') {
-                if (!state.bar1Started) {
-                    state.bar1Started = true;
-                    if (host.audioMode === 'real_tts' && tts?.audioBase64) {
-                        host.audioPlayer.playBase64Audio(tts.audioBase64, tts.mimeType);
-                    } else {
-                        host.audioPlayer.playSyllableSequence(phrase.syllables, bpm, includeBeats);
-                    }
-                }
-                if (host.flowCountdownDots === 0) {
-                    host.flowPhase = 'bar1_listen';
-                    host.setStatus('Bar 1: Listen to model...');
-                } else {
-                    host.flowPhase = 'count_in';
-                    if (includeBeats) {
-                        const dotIdx = Math.max(0, host.flowCountdownDots - 1);
-                        const ctx = host.audioPlayer.ensureAudioContext();
-                        if (ctx) {
-                            host.audioPlayer.scheduleBeatClick(dotIdx, ctx.currentTime + 0.01);
-                        }
-                    }
-                    host.setStatus(`Get ready to say "${firstText}" (${Math.max(1, 4 - host.flowCountdownDots)})...`);
-                }
-            } else {
-                host.audioPlayer.stop();
-                if (host.mediaRecorder && host.mediaRecorder.state === 'inactive' && (!host.stream || hasLiveAudioTrack(host.stream))) {
-                    host.flowAutoRecording = true;
-                    host.flowPhase = 'bar2_record';
-                    host.audioChunks = [];
-                    host.cancelOnStop = false;
-                    host.pendingAnalysisSource = 'auto';
-                    host.pendingStayInLiveFlow = true;
-                    try {
-                        host.mediaRecorder.start(100);
-                        host.isRecording = true;
-                        host._startRecordingIndicators('Auto-Recording…');
-                        host.setStatus('Bar 2: Speak now — auto-recording...');
-                    } catch (error) {
-                        console.error('Live Flow failed to start recording:', error);
-                        host.isRecording = false;
-                        host.flowAutoRecording = false;
-                        host._stopRecordingIndicators({ resetTimer: true });
-                        host.flowBannerMessage = 'Microphone failed to start — please try again.';
-                        host.flowBannerIsError = true;
-                        host.setStatus('Microphone failed to start.', true);
-                        this.stopLoop();
-                        return false;
-                    }
-                } else {
-                    host.flowPhase = 'preview_bar2';
-                    if (includeBeats) {
-                        for (let b = 0; b < 4; b += 1) {
-                            const ctx = host.audioPlayer.ensureAudioContext();
-                            if (ctx) {
-                                host.audioPlayer.scheduleBeatClick(b, ctx.currentTime + 0.02 + b * (60 / bpm));
-                            }
-                        }
-                    }
-                }
-            }
-            host.renderFlowMatrixStage(cachedHistory);
-            host.updateLiveFlowControls(cachedHistory);
-        } else {
-            const updated = updateFlowMatrixFrame(host.flowStageEl, {
-                phraseId: host.phraseId,
-                beat: host.flowBeat,
-                isResponseBar: host.flowResponseBar,
-                performer: host.performer,
-                isAutoRecording: host.flowAutoRecording,
-                isAnalyzing: host.flowAnalyzing,
-                hasCapturedTake,
-                countdownDots: host.flowCountdownDots,
-            });
-            if (!updated) host.renderFlowMatrixStage(cachedHistory);
+    _stepRecordedTake(elapsedMs, includeBeats, timing, state) {
+        const host = this.host;
+        if (elapsedMs >= timing.bar2StartMs + timing.bar2DurMs) {
+            return this._finalizeAutoRecordedBar2(timing.cachedHistory);
         }
+        const stageKey = this._updateStageClock(elapsedMs, timing);
+        if (stageKey === host.lastStageKey) {
+            this._updateLiveFlowVisual(timing);
+            return true;
+        }
+        host.lastStageKey = stageKey;
+        if (stageKey !== 'bar2') {
+            this._enterBar1Stage(state, timing, includeBeats);
+        } else if (!this._enterBar2Stage(timing, includeBeats)) {
+            return false;
+        }
+        host.renderFlowMatrixStage(timing.cachedHistory);
+        host.updateLiveFlowControls(timing.cachedHistory);
         return true;
     }
 
