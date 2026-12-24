@@ -6,9 +6,12 @@ with CPU TorchScript `r6_bypass_decoder.ts.pt`, verifies numerical parity
 against all bundled fixtures (both raw committed 13ch and ov2-stitched
 place-gated 13ch), and benchmarks `ALL` vs `CPU_AND_GPU`.
 
-Defaults to `fp32` (matching `convert_r5_coreml.py`): FP16 and mixed-FP16
-introduce quantization drift on `r6_mhubert_l8` (e.g., `max_diff > 0.10` on
-speech and `oral_mae = 0.059` on `silence_control` in pure FP16).
+Defaults to `fp32` for desktop macOS safety (matching `convert_r5_coreml.py`).
+With `--precision fp16`, uses selective mixed-FP16 as the R6-Lite quantization
+stepping stone toward INT8: the waveform CNN (`conv`), positional conv, and
+normalization/variance/reduction ops stay in FP32 while Transformer
+`linear`/`matmul` ops run in FP16, passing Pitfall 4-1's `silence_control`
+`oral_mae < 0.01` gate.
 """
 
 from __future__ import annotations
@@ -61,9 +64,10 @@ def _apply_place_heads(
 def _build_compute_precision(precision: str) -> Any:
     if precision == "fp32":
         return ct.precision.FLOAT32
-    # Keep normalization and low-energy variance/reduction ops in FP32 to prevent
-    # silence-segment quantization drift while accelerating conv/linear/matmul in FP16.
+    # Keep waveform/positional convs, normalization, and low-energy variance/reduction ops
+    # in FP32 to prevent silence-segment drift while running Transformer linear/matmul in FP16.
     fp32_ops = {
+        "conv",
         "layer_norm",
         "instance_norm",
         "reduce_mean",
@@ -164,8 +168,8 @@ def convert_and_benchmark(
                     )
                 )
             )
-            mae_limit = 5e-3 if precision == "fp16" else 1e-4
-            max_limit = 5e-2 if precision == "fp16" else 1e-2
+            mae_limit = 0.01 if precision == "fp16" else 1e-4
+            max_limit = 0.05 if precision == "fp16" else 1e-2
             if oral_mae >= mae_limit or stitched_max >= max_limit:
                 raise RuntimeError(
                     f"Parity gate failed on {fix['name']}: oral_mae={oral_mae:.6f} (limit {mae_limit}), max_diff={stitched_max:.6f} (limit {max_limit})"

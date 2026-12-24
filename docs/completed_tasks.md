@@ -36,6 +36,12 @@ This document is the permanent **ledger of implemented features and completed wo
 
 ## Completed refactors & stabilization milestones
 
+### 2026-12-24 — Speech Teacher PR #1 rollout and R6-Lite cross-platform tooling (PR #1 + PR #2)
+- Landed PR #1 (`codex/speech-teacher` + `ab39e4e8`) as the initial desktop 13-channel R6 rollout (Core ML FP32 default, `silence_control` `oral_mae = 2.4e-6`, `p50 = 19.79 ms / p95 = 21.28 ms`) after fixing Speech Teacher delete/clamp/`capture.stop()`/alias/review-note/G2P/Span issues and R6 13-ch representative state, unblended `bypass_43d`, short-audio framing, `fp32` converter default, and `_hasBlade` reset/snapshot guards.
+- Rebased PR #2 (`feat/r6-integration`) onto `main` for R6-Lite cross-platform tooling: `stitch_rolling_packets` (59/7/5 frames, `ov2`/`none`), `R6_SEAM_BLEND`, `R6_COREML_PRECISION`, ONNX backend (`onnx/r6_end_to_end.onnx`), `place_head.baked_in`, optional Stage 5 badges (`weights/realization_badges_r6_v1.json`), optional installer staging, and selective mixed-FP16 conversion (`conv` + norm/reduce in FP32, Transformer `linear`/`matmul` in FP16) enforcing Pitfall 4-1's `oral_mae < 0.01` silence gate.
+- Touched `src/models/r6_predictor.py`, `app/services/ssl_inference.py`, `src/services/desktop_assets.py`, `src/services/model_cache.py`, `scripts/build_desktop_installer.py`, `scripts/convert_r6_coreml.py`, `docs/r6-model-integration.md`, `docs/desktop-release.md`, `docs/r5-model-integration.md`, `docs/completed_tasks.md`, `tests/js/r6Renderer13ch.test.js`, and `tests/test_r6_predictor.py`.
+- Verified mixed-FP16 on all 6 `R6_CoreML_Export_v1` fixtures (`silence_control` `stitched_oral_mae = 3.03e-4`, `worst_stitched_max_diff = 3.37e-3`, `ALL` `p50 = 15.71 ms / p95 = 18.31 ms`, `CPU_AND_GPU` `p50 = 12.07 ms / p95 = 12.98 ms`) and `R6AAIPredictor` Core ML mixed-FP16 inference, plus `npm run check`.
+
 ### 2026-12-16 — Speech Teacher rehearsal pilot implementation
 - Added full-speech PCM capture, separate teacher and generated cue maps, scrolling rehearsal with Help and rejoin, optional timing hints, contextual review, phrase retries, local take comparison, and separate echo audition. Post-run measurements use teacher-selected clips and preserve the original take.
 - Touched `app/api/speech_teacher.py`, `app/main.py`, `app/templates/`, `src/audio/reference_tts.py`, `static/js/speech_*.js`, `static/js/app.js`, `static/js/remote_controller.js`, frontend styles and asset manifest, and Speech Teacher tests and documentation.
