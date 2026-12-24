@@ -1,8 +1,29 @@
+import fs from 'node:fs';
+import path from 'node:path';
 import { pcmAudio, SpeechCapture } from '../../static/js/speech_capture.js';
 import { SpeechLibraryController } from '../../static/js/speech_library.js';
 import { SpeechReviewController } from '../../static/js/speech_review.js';
 import { SpeechTeacher } from '../../static/js/speech_teacher.js';
 import { cueAt, guideTime, PauseHints, suggestPauseCues, takeWindow, validCues } from '../../static/js/speech_timeline.js';
+
+const SPEECH_TEACHER_HTML = fs.readFileSync(
+    path.resolve(process.cwd(), 'app/templates/speech_teacher.html'),
+    'utf8',
+);
+
+function mountSpeechTeacher() {
+    document.body.innerHTML = SPEECH_TEACHER_HTML;
+    const panel = document.getElementById('tab-panel-speech-teacher');
+    const teacher = new SpeechTeacher(panel);
+    teacher.fields.player.pause = vi.fn();
+    teacher.fields.player.load = vi.fn();
+    teacher.fields.player.play = vi.fn().mockResolvedValue();
+    teacher.fields['assist-player'].pause = vi.fn();
+    teacher.fields['assist-player'].load = vi.fn();
+    teacher.fields['assist-player'].play = vi.fn().mockResolvedValue();
+    teacher.fields.prompter.scrollTo = vi.fn();
+    return teacher;
+}
 
 function createDeferred() {
     let resolve;
@@ -276,7 +297,7 @@ describe('Speech Teacher review, library, and controller fixes', () => {
             time: 2.4,
             stop: vi.fn().mockResolvedValue(audio),
         };
-        const teacher = Object.create(SpeechTeacher.prototype);
+        const teacher = mountSpeechTeacher();
         teacher.capture = fakeCapture;
         teacher.capturePurpose = 'run';
         teacher.finishing = false;
@@ -292,13 +313,6 @@ describe('Speech Teacher review, library, and controller fixes', () => {
             assistedStart: null,
             mode: 'speaking',
         };
-        teacher.fields = makeFakeHost().fields;
-        teacher.fields['teacher-record'] = { textContent: '' };
-        teacher.fields.retry = { textContent: '' };
-        teacher.clearAssist = vi.fn();
-        teacher.updateControls = vi.fn();
-        teacher.review = { openReview: vi.fn() };
-        teacher.status = vi.fn();
 
         await teacher.finish();
         expect(teacher.take.assisted).toEqual([{ start: 0.5, end: 2 }]);
@@ -308,11 +322,14 @@ describe('Speech Teacher review, library, and controller fixes', () => {
 
     test('preview clears falling-ending class on non-active phrases', async () => {
         const audio = pcmAudio(new Float32Array(16000 * 5));
-        const p0 = document.createElement('p');
-        const p1 = document.createElement('p');
-        const prompter = document.createElement('div');
-        prompter.append(p0, p1);
-        const teacher = Object.create(SpeechTeacher.prototype);
+        const teacher = mountSpeechTeacher();
+        teacher.phrases = ['First phrase', 'Second phrase'];
+        teacher.endings = new Set([0]);
+        teacher.guides.set('Teacher', {
+            audio,
+            cues: [{ start: 0, end: 2 }, { start: 2.1, end: 4 }],
+            undo: [],
+        });
         let rafCallback = null;
         const origRaf = globalThis.requestAnimationFrame;
         globalThis.requestAnimationFrame = cb => {
@@ -320,42 +337,23 @@ describe('Speech Teacher review, library, and controller fixes', () => {
             return 1;
         };
         try {
-            const player = {
-                paused: false,
-                currentTime: 1.9,
-                onplaying: null,
-            };
-            teacher.fields = {
-                ...makeFakeHost().fields,
-                prompter,
-                help: { hidden: false },
-                keep: { hidden: false },
-                rejoin: { hidden: false },
-                mark: { hidden: false },
-                finish: { textContent: '' },
-                hint: { textContent: '' },
-                player,
-            };
-            teacher.view = 'run';
-            teacher.capture = null;
-            teacher.snapshot = () => ({
-                source: 'Teacher',
-                phrases: ['First phrase', 'Second phrase'],
-                cues: [{ start: 0, end: 2 }, { start: 2.1, end: 4 }],
-                endings: [0],
-                model: audio,
+            const player = teacher.fields.player;
+            let currentTime = 1.9;
+            Object.defineProperty(player, 'paused', { configurable: true, get: () => false });
+            Object.defineProperty(player, 'currentTime', {
+                configurable: true,
+                get: () => currentTime,
+                set: (v) => { currentTime = v; },
             });
-            teacher.show = vi.fn(() => { teacher.view = 'run'; });
-            teacher.setupPrompter = vi.fn();
-            teacher.drawCue = vi.fn();
-            teacher.play = vi.fn().mockResolvedValue();
+            vi.spyOn(teacher, 'play').mockResolvedValue();
 
             await teacher.preview();
+            const [p0, p1] = Array.from(teacher.fields.prompter.children);
             player.onplaying();
             expect(p0.classList.contains('falling-ending')).toBe(true);
             expect(p1.classList.contains('falling-ending')).toBe(false);
 
-            player.currentTime = 2.2;
+            currentTime = 2.2;
             rafCallback();
             expect(p0.classList.contains('falling-ending')).toBe(false);
             expect(p1.classList.contains('falling-ending')).toBe(false);
@@ -383,28 +381,19 @@ describe('Speech Teacher review, library, and controller fixes', () => {
             }
         };
         try {
-            const teacher = Object.create(SpeechTeacher.prototype);
+            const teacher = mountSpeechTeacher();
             const teacherAudio = pcmAudio(new Float32Array(16000 * 3));
-            teacher.view = 'prepare';
-            teacher.revision = 1;
-            teacher.sourceRevision = 0;
             teacher.phrases = ['First phrase', 'Second phrase'];
             teacher.pauses = [0.5, 0];
-            teacher.guides = new Map([
-                ['Teacher', { audio: teacherAudio, cues: [{ start: 0, end: 1 }, { start: 1.5, end: 2.5 }], undo: [] }],
-            ]);
-            teacher.fields = makeFakeHost({
-                fields: {
-                    source: { value: 'Teacher' },
-                    wpm: { valueAsNumber: 105 },
-                    voice: { value: 'female' },
-                    status: { textContent: '' },
-                },
-            }).fields;
-            teacher.updateControls = vi.fn();
-            teacher.setGuide = vi.fn();
-            teacher.selectCue = vi.fn();
-            teacher.status = msg => { teacher.fields.status.textContent = msg; };
+            teacher.guides.set('Teacher', {
+                audio: teacherAudio,
+                cues: [{ start: 0, end: 1 }, { start: 1.5, end: 2.5 }],
+                undo: [],
+            });
+            teacher.fields.source.value = 'Teacher';
+            teacher.fields.wpm.valueAsNumber = 105;
+            teacher.fields.voice.value = 'female';
+            const setGuideSpy = vi.spyOn(teacher, 'setGuide');
 
             const genPromise = teacher.generate();
             // User switches source while waiting
@@ -417,7 +406,7 @@ describe('Speech Teacher review, library, and controller fixes', () => {
             await genPromise;
 
             expect(teacher.guides.has('Generated')).toBe(true);
-            expect(teacher.setGuide).not.toHaveBeenCalled();
+            expect(setGuideSpy).not.toHaveBeenCalled();
             expect(teacher.fields.source.value).toBe('Teacher');
             expect(teacher.fields.status.textContent).toBe('Generated guide ready.');
         } finally {
@@ -461,7 +450,7 @@ describe('Speech Teacher review, library, and controller fixes', () => {
     });
 
     test('buildReplacedGeneratedPhrase clamps cue end tolerance to sample length', () => {
-        const teacher = Object.create(SpeechTeacher.prototype);
+        const teacher = mountSpeechTeacher();
         const guideAudio = pcmAudio(new Float32Array(16000 * 2), 16000);
         const replAudio = pcmAudio(new Float32Array(16000), 16000);
         const res = teacher.buildReplacedGeneratedPhrase(
@@ -475,16 +464,14 @@ describe('Speech Teacher review, library, and controller fixes', () => {
     });
 
     test('finish releases capture state when capture.stop rejects', async () => {
-        const teacher = Object.create(SpeechTeacher.prototype);
+        const teacher = mountSpeechTeacher();
         teacher.capture = { time: 1.0, stop: vi.fn().mockRejectedValue(new Error('stop boom')) };
         teacher.capturePurpose = 'run';
         teacher.finishing = false;
         teacher.run = { mode: 'speaking' };
-        teacher.fields = makeFakeHost().fields;
-        teacher.fields['teacher-record'] = { textContent: 'Stop teacher recording' };
-        teacher.fields.retry = { textContent: 'Finish practice clip' };
-        teacher.clearAssist = vi.fn();
-        teacher.updateControls = vi.fn();
+        teacher.fields['teacher-record'].textContent = 'Stop teacher recording';
+        teacher.fields.retry.textContent = 'Finish practice clip';
+        const updateSpy = vi.spyOn(teacher, 'updateControls');
 
         await expect(teacher.finish()).rejects.toThrow('stop boom');
         expect(teacher.capture).toBeNull();
@@ -492,7 +479,7 @@ describe('Speech Teacher review, library, and controller fixes', () => {
         expect(teacher.finishing).toBe(false);
         expect(teacher.fields['teacher-record'].textContent).toBe('Record teacher');
         expect(teacher.fields.retry.textContent).toBe('Try this phrase');
-        expect(teacher.updateControls).toHaveBeenCalledTimes(1);
+        expect(updateSpy).toHaveBeenCalledTimes(1);
     });
 
     test('selectReview computes review-note from saved confirmed clip', () => {

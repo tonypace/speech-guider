@@ -1,5 +1,9 @@
 // @ts-check
+const fs = require('fs');
 const { defineConfig, devices } = require('@playwright/test');
+
+const pythonBin = process.env.SPEECH_GUIDER_PYTHON
+    || (fs.existsSync('speech-guider/bin/python') ? 'speech-guider/bin/python' : 'python3');
 
 /**
  * @see https://playwright.dev/docs/test-configuration
@@ -41,7 +45,7 @@ module.exports = defineConfig({
     ],
 
     webServer: {
-        command: 'speech-guider/bin/python -m uvicorn app.main:app --host 127.0.0.1 --port 7860',
+        command: `${pythonBin} -m uvicorn app.main:app --host 127.0.0.1 --port 7860`,
         url: 'http://localhost:7860',
         reuseExistingServer: !process.env.CI,
         timeout: 120 * 1000,
