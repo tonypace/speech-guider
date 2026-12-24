@@ -1,10 +1,18 @@
 """Tests for articulatory mapping module."""
 
+import sys
+import types
+
+import pytest
+import torch
+
+import src.models.articulatory as articulatory_module
 from src.models.aai_adapter import (
     AAIConversionMetadata,
     AAINormalizationProfile,
     AAITractVariables,
     aai_to_canonical_state,
+    aai_to_canonical_states_batch,
     decode_aai_row,
     denormalize_aai_row,
     parse_aai_animation_payload,
@@ -20,7 +28,12 @@ from src.models.articulatory import (
     normalize_svg_state,
     svg_state_to_dict,
 )
-from src.models.articulatory_calibration import CANONICAL_ARTICULATORY_FIELDS
+from src.models.articulatory_calibration import (
+    CANONICAL_ARTICULATORY_FIELDS,
+    CalibrationRule,
+    apply_calibration_rule,
+    apply_global_articulatory_calibration,
+)
 
 
 def test_articulatory_mapper_initialization() -> None:
@@ -535,3 +548,86 @@ def test_default_articulatory_state() -> None:
     assert state.tongue_body_constriction_location == 0.70
     assert state.tongue_body_constriction_degree == 1.0
     assert state.glottal_aperture == 0.0
+
+
+def test_articulatory_mapper_without_pyclts(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Fallback mapping must work when pyclts cannot resolve a symbol."""
+
+    class _MockTranscriptionSystem:
+        def __init__(self, name: str) -> None:
+            self.name = name
+
+        def __getitem__(self, symbol: str) -> object:
+            raise KeyError(symbol)
+
+    pyclts_mock = types.ModuleType("pyclts")
+    pyclts_mock.TranscriptionSystem = _MockTranscriptionSystem  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "pyclts", pyclts_mock)
+    monkeypatch.setattr(articulatory_module, "pyclts", pyclts_mock)
+
+    state = default_articulatory_state()
+    mapper = ArticulatoryMapper()
+    assert len(mapper._tooltip_definitions) > 0
+    assert mapper.parse_phoneme("/unknown_symbol/").technical_name == "Unknown: unknown_symbol"
+    assert mapper.get_animation_params("/unknown_symbol/")["lip_aperture"] == state.lip_aperture
+    assert "tongue_tip_constriction_location" in mapper.get_animation_params("/z/")
+
+
+def test_aai_to_canonical_states_batch_emits_normalized_values() -> None:
+    trajectory = torch.tensor(
+        [
+            [0.5, 0.8, 0.1, 0.0, 0.8, 0.6, 0.1, 0.2, 0.3],
+            [0.2, 0.9, 0.3, 0.2, 0.7, 0.4, 0.0, 0.0, 0.1],
+        ],
+        dtype=torch.float32,
+    )
+    metadata = AAIConversionMetadata(normalization="robust_01")
+    frames = aai_to_canonical_states_batch(trajectory.numpy(), metadata)
+
+    assert len(frames) == 2
+    for frame in frames:
+        assert set(frame.keys()) == set(CANONICAL_ARTICULATORY_FIELDS)
+        assert all(0.0 <= value <= 1.0 for value in frame.values())
+
+
+def test_identity_rule_preserves_value() -> None:
+    assert apply_calibration_rule(0.37, CalibrationRule(mode="identity")) == 0.37
+
+
+def test_gamma_rule_is_monotonic() -> None:
+    rule = CalibrationRule(mode="gamma", gamma=1.5)
+    outputs = [apply_calibration_rule(v, rule) for v in (0.0, 0.1, 0.3, 0.6, 1.0)]
+    assert outputs == sorted(outputs)
+    assert outputs[0] == 0.0
+    assert outputs[-1] == 1.0
+
+
+def test_piecewise_linear_rule_is_monotonic() -> None:
+    rule = CalibrationRule(
+        mode="piecewise_linear",
+        points=((0.0, 0.0), (0.25, 0.10), (0.6, 0.5), (1.0, 1.0)),
+    )
+    outputs = [apply_calibration_rule(v, rule) for v in (0.0, 0.1, 0.25, 0.5, 0.8, 1.0)]
+    assert outputs == sorted(outputs)
+    assert outputs[2] == 0.10
+
+
+def test_global_calibration_can_tighten_ttcd() -> None:
+    state = {
+        "lip_aperture": 0.3,
+        "lip_protrusion": 0.4,
+        "tongue_tip_constriction_location": 0.6,
+        "tongue_tip_constriction_degree": 0.3,
+        "lateral_tongue_drop": 0.2,
+        "velic_aperture": 0.1,
+        "tongue_body_constriction_location": 0.7,
+        "tongue_body_constriction_degree": 0.8,
+        "glottal_aperture": 0.25,
+    }
+    calibrated = apply_global_articulatory_calibration(
+        state,
+        rules={"tongue_tip_constriction_degree": CalibrationRule(mode="gamma", gamma=1.5)},
+    )
+    assert calibrated["tongue_tip_constriction_degree"] < state["tongue_tip_constriction_degree"]
+    assert calibrated["lip_aperture"] == state["lip_aperture"]
+    assert 0.0 <= calibrated["tongue_tip_constriction_degree"] <= 1.0

@@ -1,7 +1,5 @@
 """Pydantic schemas for FastAPI endpoints."""
 
-from typing import Any
-
 from pydantic import BaseModel, ConfigDict, Field
 
 
@@ -143,19 +141,3 @@ class ProsodyLabReferenceResponse(BaseModel):
     phrase: ProsodyLabPhrase
     analysis: ProsodyLabAnalysisResponse
     synthesis_source: str = "synthetic_fallback"
-
-
-class SelectErrorRequest(BaseModel):
-    """Request body for selecting an error."""
-
-    error_index: int
-    errors: list[dict[str, Any]]
-
-
-class SelectErrorResponse(BaseModel):
-    """Response for error selection."""
-
-    incorrect_desc: str
-    correct_desc: str
-    animation_params: dict[str, Any]
-    highlight_params: dict[str, Any]

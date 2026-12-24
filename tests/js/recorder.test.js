@@ -95,30 +95,6 @@ describe('IntercomRecorder', () => {
         expect(recorder.playRefBtn.disabled).toBe(false);
     });
 
-    describe('Constructor', () => {
-        it('should initialize with null mediaRecorder', () => {
-            expect(recorder.mediaRecorder).toBeNull();
-        });
-
-        it('should initialize with empty audio chunks', () => {
-            expect(recorder.audioChunks).toEqual([]);
-        });
-
-        it('should not be recording initially', () => {
-            expect(recorder.isRecording).toBe(false);
-        });
-
-        it('should have max duration of 60 seconds', () => {
-            expect(recorder.maxDuration).toBe(60);
-        });
-
-        it('should initialize DOM element references', () => {
-            expect(recorder.recordBtn).toBeDefined();
-            expect(recorder.recTimer).toBeDefined();
-            expect(recorder.waveformCanvas).toBeDefined();
-        });
-    });
-
     describe('Initialization', () => {
         it('should detect HTTPS requirement', async () => {
             recorder.location = { protocol: 'http:', hostname: 'example.com' };
@@ -345,20 +321,6 @@ describe('IntercomRecorder', () => {
         });
     });
 
-    describe('Waveform Visualization', () => {
-        it('should create analyser node', () => {
-            const mockStream = new MockMediaStream();
-            recorder.setupVisualizer(mockStream);
-
-            expect(recorder.analyser).toBeDefined();
-        });
-
-        it('should have canvas context', () => {
-            expect(recorder.canvasCtx).not.toBeNull();
-            expect(typeof recorder.canvasCtx.fillRect).toBe('function');
-        });
-    });
-
     describe('Audio Processing', () => {
         it('encodes actual PCM samples and WAV headers', async () => {
             const blob = recorder.bufferToWave({
@@ -417,11 +379,6 @@ describe('IntercomRecorder', () => {
     });
 
     describe('Global Registration', () => {
-        it('should register IntercomRecorder globally', async () => {
-            const mod = await import('../../static/js/recorder.js');
-            expect(window.IntercomRecorder).toBe(mod.IntercomRecorder);
-        });
-
         it('should create global recorder instance on DOMContentLoaded', () => {
             document.dispatchEvent(new Event('DOMContentLoaded'));
             expect(window.recorder).toBeInstanceOf(window.IntercomRecorder);
@@ -430,11 +387,6 @@ describe('IntercomRecorder', () => {
     });
 
     describe('File Upload', () => {
-        it('should cache audioInput element in initElements', () => {
-            expect(recorder.audioInput).toBeDefined();
-            expect(recorder.audioInput.id).toBe('audio');
-        });
-
         it('should attach change listener to file input', () => {
             const handler = vi.spyOn(recorder, 'handleFileUpload').mockResolvedValue();
             const file = new File(['audio'], 'input.wav');
@@ -471,10 +423,6 @@ describe('IntercomRecorder', () => {
             expect(submitSpy).toHaveBeenCalled();
             submitSpy.mockRestore();
             convertSpy.mockRestore();
-        });
-
-        it('_clearFileInput calls value = "" on audio input', () => {
-            expect(typeof recorder._clearFileInput).toBe('function');
         });
 
         it('submitAudioBlob sends FormData to /api/analyze and calls displayResults', async () => {

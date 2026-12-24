@@ -4,8 +4,10 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from pathlib import Path
+from unittest.mock import MagicMock, patch
 
 import numpy as np
+import pytest
 from fastapi.testclient import TestClient
 from numpy.typing import NDArray
 from scipy.signal import butter, sosfiltfilt
@@ -13,6 +15,7 @@ from scipy.signal import butter, sosfiltfilt
 from app.main import app
 from src.audio.prosody_lab import (
     _compute_vowel_pitch_range_st,
+    _load_audio_samples,
     analyze_prosody_recording,
     build_prosody_phrase_from_text_and_analysis,
     detect_syllables_and_pcenters,
@@ -393,3 +396,40 @@ def test_stress_contrast_ignores_single_clipped_outlier(
     assert result["summary"]["syllable_count"] == 10
     assert result["summary"]["stress_contrast"] is not None
     assert result["summary"]["stress_contrast"] < 0.25
+
+
+class TestSoundfileFallback:
+    """Tests for soundfile optional dependency fallback paths."""
+
+    def test_soundfile_none_uses_scipy_fallback(
+        self, dummy_wav_factory: Callable[..., Path]
+    ) -> None:
+        sample_rate = 16000
+        wav_path = dummy_wav_factory(duration=0.1, sample_rate=sample_rate, frequency=440.0)
+        with patch("src.audio.prosody_lab.sf", None):
+            y, sr = _load_audio_samples(str(wav_path), sample_rate)
+        assert len(y) > 0
+        assert sr == sample_rate
+
+    def test_soundfile_load_failure_falls_back(
+        self, dummy_wav_factory: Callable[..., Path]
+    ) -> None:
+        sample_rate = 16000
+        wav_path = dummy_wav_factory(duration=0.1, sample_rate=sample_rate, frequency=440.0)
+        mock_sf = MagicMock()
+        mock_sf.read.side_effect = ValueError("Corrupted file")
+        with patch("src.audio.prosody_lab.sf", mock_sf):
+            y, sr = _load_audio_samples(str(wav_path), sample_rate)
+        assert len(y) > 0
+        assert sr == sample_rate
+
+
+class TestEmptyAudioHandling:
+    """Tests for empty audio error handling in prosody analysis."""
+
+    def test_empty_audio_raises_valueerror(self, dummy_wav_factory: Callable[..., Path]) -> None:
+        audio_path = dummy_wav_factory(
+            "empty.wav", sample_rate=16000, waveform=np.array([], dtype=np.int16)
+        )
+        with pytest.raises(ValueError, match="Audio file is empty"):
+            analyze_prosody_recording(str(audio_path))

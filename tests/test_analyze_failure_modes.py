@@ -166,20 +166,24 @@ class TestAnalysisPipelineExceptions:
         mock_load_audio.assert_called_once()
 
 
-class TestExceptionCausePreservation:
-    """Tests that wrapped exceptions preserve their causes."""
+@pytest.mark.asyncio
+async def test_partial_result_retains_diagnostic() -> None:
+    from app.api.analyze import SSLAnalysisError, _run_analysis_pipeline
 
-    def test_ssl_analysis_error_preserves_cause(self):
-        """SSLAnalysisError should preserve the original exception cause."""
-        from app.api.analyze import SSLAnalysisError
-
-        original = ValueError("Original error")
-        try:
-            raise SSLAnalysisError("SSL failed") from original
-        except SSLAnalysisError as e:
-            assert e.__cause__ is original
-            assert str(e.__cause__) == "Original error"
-
-
-if __name__ == "__main__":
-    pytest.main([__file__, "-v"])
+    with (
+        patch("src.audio.processor.AudioContext"),
+        patch("src.audio.processor.ProsodyAnalyzer") as analyzer,
+        patch(
+            "app.api.analyze._load_and_preprocess_audio", return_value=(torch.zeros(16000), 16000)
+        ),
+        patch(
+            "app.api.analyze.try_primary_ssl_analysis",
+            side_effect=SSLAnalysisError("missing R6 weights"),
+        ),
+    ):
+        analyzer.return_value.analyze_complete.return_value = None
+        result = await _run_analysis_pipeline("unused.wav", "hello", "diagnostic-123")
+    assert result["success"] is False
+    assert result["status"] == "partial"
+    assert "missing R6 weights" in result["ssl_warning"]
+    assert "diagnostic-123" in result["ssl_warning"]

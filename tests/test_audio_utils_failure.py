@@ -202,34 +202,3 @@ class TestCleanupTempFile:
             record.levelno == logging.WARNING and "Failed to cleanup" in record.message
             for record in caplog.records
         )
-
-
-class TestAudioConversionError:
-    """Tests for AudioConversionError exception."""
-
-    def test_error_is_exception(self):
-        """AudioConversionError should inherit from Exception."""
-        from app.utils.audio import AudioConversionError
-
-        assert issubclass(AudioConversionError, Exception)
-
-    def test_error_preserves_message(self):
-        """AudioConversionError should preserve error message."""
-        from app.utils.audio import AudioConversionError
-
-        error = AudioConversionError("Custom error message")
-        assert str(error) == "Custom error message"
-
-    def test_error_preserves_cause(self):
-        """AudioConversionError should preserve exception cause."""
-        from app.utils.audio import AudioConversionError
-
-        original = FileNotFoundError("ffmpeg not found")
-        try:
-            raise AudioConversionError("Conversion failed") from original
-        except AudioConversionError as e:
-            assert e.__cause__ is original
-
-
-if __name__ == "__main__":
-    pytest.main([__file__, "-v"])

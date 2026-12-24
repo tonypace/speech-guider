@@ -14,7 +14,6 @@ from app.api import (
     analyze,
     comparison,
     desktop_history,
-    errors,
     feedback_export,
     prosody_lab,
     settings,
@@ -68,7 +67,6 @@ app.include_router(desktop_history.router)
 app.include_router(feedback_export.router)
 app.include_router(prosody_lab.router)
 app.include_router(settings.router)
-app.include_router(errors.router)
 app.include_router(sse.router)
 app.include_router(speech_teacher.router)
 

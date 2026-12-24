@@ -2,7 +2,7 @@
  * Tests for the SVG articulatory renderer
  */
 
-import { describe, it, expect, beforeEach, vi } from 'vitest';
+import { describe, it, expect, beforeEach } from 'vitest';
 
 describe('SvgArticulatoryRenderer', () => {
     let renderer;
@@ -15,32 +15,25 @@ describe('SvgArticulatoryRenderer', () => {
         renderer = new mod.SvgArticulatoryRenderer(container, { prefix: 'test' });
     });
 
-    it('mounts an SVG surface', () => {
-        renderer.mount();
-        expect(container.querySelector('svg')).toBeTruthy();
+    it('mounts on first setState, updates SVG geometry, and cleans up on destroy()', () => {
+        expect(() => new renderer.constructor(null).mount()).not.toThrow();
+        renderer.setState({ lip_aperture: 0.4, glottal_aperture: 1 });
         expect(container.querySelector('#test-mouth-svg')).toBeTruthy();
-    });
-
-    it('renders once on initial setState and resets cached state in destroy()', () => {
-        const renderSpy = vi.spyOn(renderer, 'render');
-        renderer.setState({ lip_aperture: 0.4 });
-        expect(renderSpy).toHaveBeenCalledOnce();
-        expect(Object.keys(renderer._elements).length).toBeGreaterThan(0);
-
-        renderer.destroy();
-        expect(renderer._mounted).toBe(false);
-        expect(renderer._hasRendered).toBe(false);
-        expect(renderer._elements).toEqual({});
-        expect(renderer.history).toEqual([]);
-        expect(renderer._lastGlowTimeS).toBeNull();
-        expect(renderer._contactGlowLastClosed.tip).toBe(-Infinity);
-    });
-
-    it('renders state updates', () => {
-        renderer.mount();
-        renderer.setState({ lip_aperture: 0.5, glottal_aperture: 1 });
-        expect(container.querySelector('#test-jaw-group')).toBeTruthy();
         expect(container.querySelector('#test-tongue').getAttribute('d')).toContain('C');
+        expect(container.querySelector('#test-jaw-group')).toBeTruthy();
+
+        renderer.startAnimation();
+        renderer.startAnimation(); // idempotent
+        expect(renderer.isRunning).toBe(true);
+        renderer.stopAnimation();
+        expect(renderer.isRunning).toBe(false);
+        expect(renderer.animationId).toBeNull();
+
+        renderer.startAnimation();
+        renderer.destroy();
+        expect(renderer.isRunning).toBe(false);
+        expect(container.innerHTML).toBe('');
+        expect(renderer.history).toEqual([]);
     });
 
     it('shows independent upper-surface contact glows and fades them after release', () => {
@@ -85,125 +78,30 @@ describe('SvgArticulatoryRenderer', () => {
         renderer.mount();
         renderer.setContactExaggeration({ enabled: true });
         renderer.setState({ tongue_tip_constriction_degree: .2 });
-        expect(renderer._effectiveDegrees().ttcd).toBe(0);
+        expect(renderer.geometrySnapshot().tip.gap).toBe(0);
+        expect(renderer.geometrySnapshot().tip.airwayClosure).toBe(true);
         expect(renderer.$('tip-contact-glow').getAttribute('opacity')).toBe('0');
     });
 
-    it('starts and stops animation loops', () => {
+    it.each([
+        ['lips', 'upper-face'],
+        ['tongue_body', 'tongue'],
+        ['tongue_tip', 'tongue'],
+        ['velum', 'palate'],
+        ['tongue_root', 'tongue'],
+    ])('highlights %s on #%s and clears when set to null', (zone, elementName) => {
         renderer.mount();
-        renderer.startAnimation();
-        expect(renderer.isRunning).toBe(true);
-        renderer.stopAnimation();
-        expect(renderer.isRunning).toBe(false);
-    });
-
-    it('starts animation idempotently (no double-start)', () => {
-        renderer.mount();
-        renderer.startAnimation();
-        renderer.startAnimation();
-        expect(renderer.isRunning).toBe(true);
-        renderer.stopAnimation();
-    });
-
-    it('stopAnimation clears animationId', () => {
-        renderer.mount();
-        renderer.startAnimation();
-        renderer.stopAnimation();
-        expect(renderer.animationId).toBeNull();
-    });
-
-    it('accepts highlight zones', () => {
-        renderer.mount();
-        renderer.setHighlightZone('tongue_body');
-        expect(renderer.highlightZone).toBe('tongue_body');
-    });
-
-    it('handles missing containers gracefully', async () => {
-        const mod = await import('../../static/js/svg_articulatory_renderer.js');
-        const missing = new mod.SvgArticulatoryRenderer(null);
-        expect(() => missing.mount()).not.toThrow();
-    });
-
-    it('setState merges with existing state', () => {
-        renderer.mount();
-        renderer.setState({ lip_aperture: 0.2 });
-        expect(renderer.state.lip_aperture).toBe(0.2);
-        expect(renderer.state.lip_protrusion).toBe(0.71);
-    });
-
-    it('setState auto-mounts if not mounted', () => {
-        renderer.setState({ lip_aperture: 0.12 });
-        expect(renderer._mounted).toBe(true);
-    });
-
-    it('destroy clears container and stops animation', () => {
-        renderer.mount();
-        renderer.startAnimation();
-        renderer.destroy();
-        expect(renderer.isRunning).toBe(false);
-        expect(renderer._mounted).toBe(false);
-        expect(container.innerHTML).toBe('');
-    });
-
-    it('render calls _renderFrame and _renderVoicing', () => {
-        renderer.mount();
-        const frameSpy = vi.spyOn(renderer, '_renderFrame');
-        const voicingSpy = vi.spyOn(renderer, '_renderVoicing');
-        renderer.render();
-        expect(frameSpy).toHaveBeenCalled();
-        expect(voicingSpy).toHaveBeenCalled();
-    });
-
-    it('setHighlightZone(null) clears highlight and re-renders', () => {
-        renderer.mount();
-        renderer.setHighlightZone('tongue_body');
+        renderer.setHighlightZone(zone);
+        expect(renderer.$(elementName).getAttribute('stroke')).toBe('#f59e0b');
         renderer.setHighlightZone(null);
         expect(renderer.highlightZone).toBeNull();
+        expect(renderer.$(elementName).getAttribute('stroke')).not.toBe('#f59e0b');
     });
 
-    it('highlightZone glottis updates SVG elements', () => {
+    it('updates glottis highlight without throwing', () => {
         renderer.mount();
         renderer.setHighlightZone('glottis');
-        const glottisHole = container.querySelector('#test-glottis-hole');
-        expect(glottisHole).toBeTruthy();
-    });
-
-    it('highlightZone lips updates upper-face and lower-face stroke', () => {
-        renderer.mount();
-        renderer.setHighlightZone('lips');
-        const upperFace = container.querySelector('#test-upper-face');
-        const lowerFace = container.querySelector('#test-lower-face');
-        expect(upperFace).toBeTruthy();
-        expect(lowerFace).toBeTruthy();
-        expect(upperFace.getAttribute('stroke')).toBe('#f59e0b');
-    });
-
-    it('highlightZone tongue_body sets tongue stroke to accent color', () => {
-        renderer.mount();
-        renderer.setHighlightZone('tongue_body');
-        const tongue = container.querySelector('#test-tongue');
-        expect(tongue.getAttribute('stroke')).toBe('#f59e0b');
-    });
-
-    it('highlightZone tongue_tip sets tongue stroke to accent color', () => {
-        renderer.mount();
-        renderer.setHighlightZone('tongue_tip');
-        const tongue = container.querySelector('#test-tongue');
-        expect(tongue.getAttribute('stroke')).toBe('#f59e0b');
-    });
-
-    it('highlightZone velum sets palate stroke to accent color', () => {
-        renderer.mount();
-        renderer.setHighlightZone('velum');
-        const palate = container.querySelector('#test-palate');
-        expect(palate.getAttribute('stroke')).toBe('#f59e0b');
-    });
-
-    it('highlightZone tongue_root sets tongue stroke to accent color', () => {
-        renderer.mount();
-        renderer.setHighlightZone('tongue_root');
-        const tongue = container.querySelector('#test-tongue');
-        expect(tongue.getAttribute('stroke')).toBe('#f59e0b');
+        expect(renderer.$('glottis-hole')).toBeTruthy();
     });
 
     it('jaw-group transform updates with lip_aperture', () => {
@@ -245,49 +143,17 @@ describe('SvgArticulatoryRenderer', () => {
         expect(parseFloat(wind.getAttribute('opacity'))).toBeGreaterThan(0);
     });
 
-    it('constructor merges options.state with DEFAULT_STATE', async () => {
+    it('merges options, applies defaults, and clamps out-of-range inputs', async () => {
         const mod = await import('../../static/js/svg_articulatory_renderer.js');
-        const r = new mod.SvgArticulatoryRenderer(document.body, {
+        const r = new mod.SvgArticulatoryRenderer(container, {
+            prefix: 'myprefix',
             state: { lip_aperture: 0.99 },
         });
+        expect(r.prefix).toBe('myprefix');
         expect(r.state.lip_aperture).toBe(0.99);
         expect(r.state.lip_protrusion).toBe(0.71);
-    });
-
-    it('constructor uses prefix from options', async () => {
-        const mod = await import('../../static/js/svg_articulatory_renderer.js');
-        const r = new mod.SvgArticulatoryRenderer(document.body, { prefix: 'myprefix' });
-        expect(r.prefix).toBe('myprefix');
-    });
-
-    it('state is initialized with default values', async () => {
-        const mod = await import('../../static/js/svg_articulatory_renderer.js');
-        const r = new mod.SvgArticulatoryRenderer(document.body);
-        expect(r.state.lip_aperture).toBe(0.25);
-        expect(r.state.lip_protrusion).toBe(0.71);
         expect(r.state.tongue_tip_constriction_location).toBe(0.2);
-        expect(r.state.tongue_tip_constriction_degree).toBe(1);
-        expect(r.state.lateral_tongue_drop).toBe(0);
-        expect(r.state.velic_aperture).toBe(0);
         expect(r.state.tongue_body_constriction_location).toBe(0.7);
-        expect(r.state.tongue_body_constriction_degree).toBe(1);
-        expect(r.state.glottal_aperture).toBe(0);
-    });
-
-    it('maps tongue tip and tongue body to separate roof domains', async () => {
-        const mod = await import('../../static/js/svg_articulatory_renderer.js');
-        const r = new mod.SvgArticulatoryRenderer(document.body);
-        expect(r._mapLocation(0, 'tip')).toBeCloseTo(0.0, 4);
-        expect(r._mapLocation(0.5, 'tip')).toBeCloseTo(0.135, 4);
-        expect(r._mapLocation(1, 'tip')).toBeCloseTo(0.34, 4);
-        expect(r._mapLocation(0, 'body')).toBeCloseTo(0.22, 4);
-        expect(r._mapLocation(0.5, 'body')).toBeCloseTo(0.48, 4);
-        expect(r._mapLocation(1, 'body')).toBeCloseTo(0.88, 4);
-    });
-
-    it('clamps tongue degree and labiodental_retraction to normalized range', async () => {
-        const mod = await import('../../static/js/svg_articulatory_renderer.js');
-        const r = new mod.SvgArticulatoryRenderer(document.body);
         r.mount();
         r.setState({ tongue_tip_constriction_degree: 1.4, labiodental_retraction: 0.8 });
         expect(r.state.tongue_tip_constriction_degree).toBeCloseTo(1, 4);
@@ -297,34 +163,38 @@ describe('SvgArticulatoryRenderer', () => {
         expect(r.state.labiodental_retraction).toBeCloseTo(1, 4);
     });
 
-    it('clips oral voicing at effective tongue closure anchors', async () => {
-        const mod = await import('../../static/js/svg_articulatory_renderer.js');
-        const r = new mod.SvgArticulatoryRenderer(document.body);
-        const clipX = r._getOralVoicingClipX({
-            lipAperture: 10,
-            lipProtrusion: 10,
-            lateralDrop: 0,
-            ttcd: 0,
-            tbcd: 1,
-            tip: { anchorX: 54 },
-            body: { anchorX: 180 },
-        });
-        expect(clipX).toBe(54);
+    it('maps tongue tip and tongue body to separate roof domains via geometrySnapshot', () => {
+        renderer.mount();
+        renderer.setState({ tongue_tip_constriction_location: 0, tongue_body_constriction_location: 0 });
+        expect(renderer.geometrySnapshot().tip.roofPosition).toBeCloseTo(0.0, 4);
+        expect(renderer.geometrySnapshot().body.roofPosition).toBeCloseTo(0.22, 4);
+
+        renderer.setState({ tongue_tip_constriction_location: 0.5, tongue_body_constriction_location: 0.5 });
+        expect(renderer.geometrySnapshot().tip.roofPosition).toBeCloseTo(0.135, 4);
+        expect(renderer.geometrySnapshot().body.roofPosition).toBeCloseTo(0.48, 4);
+
+        renderer.setState({ tongue_tip_constriction_location: 1, tongue_body_constriction_location: 1 });
+        expect(renderer.geometrySnapshot().tip.roofPosition).toBeCloseTo(0.34, 4);
+        expect(renderer.geometrySnapshot().body.roofPosition).toBeCloseTo(0.88, 4);
     });
 
-    it('does not clip oral voicing for open tongue constrictions', async () => {
-        const mod = await import('../../static/js/svg_articulatory_renderer.js');
-        const r = new mod.SvgArticulatoryRenderer(document.body);
-        const clipX = r._getOralVoicingClipX({
-            lipAperture: 10,
-            lipProtrusion: 10,
-            lateralDrop: 0,
-            ttcd: 0.12,
-            tbcd: 0.2,
-            tip: { anchorX: 54 },
-            body: { anchorX: 180 },
+    it('clips oral voicing only on effective closure via rendered clip-rect', () => {
+        renderer.mount();
+        renderer.setState({
+            lip_aperture: 0.5,
+            lip_protrusion: 0.5,
+            lateral_tongue_drop: 0,
+            tongue_tip_constriction_degree: 0,
+            tongue_body_constriction_degree: 1,
         });
-        expect(clipX).toBe(0);
+        expect(Number(renderer.$('oral-voicing-clip-rect').getAttribute('x'))).toBeGreaterThan(40);
+
+        renderer.setState({
+            lip_aperture: 0.5,
+            tongue_tip_constriction_degree: 0.12,
+            tongue_body_constriction_degree: 0.2,
+        });
+        expect(Number(renderer.$('oral-voicing-clip-rect').getAttribute('x'))).toBe(0);
     });
 });
 

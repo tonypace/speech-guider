@@ -9,7 +9,7 @@
 
 const { test, expect } = require('@playwright/test');
 const { openHome, expectSvgHealthy } = require('../helpers/app');
-const { mockAnalyze, mockSelectError, cannedAnalyzeResponse } = require('../helpers/mockApi');
+const { mockAnalyze, cannedAnalyzeResponse } = require('../helpers/mockApi');
 
 function syntheticWav(duration, frequency = 220) {
     const rate = 16000;
@@ -25,7 +25,6 @@ function syntheticWav(duration, frequency = 220) {
 
 /**
  * Trigger the displayResults pipeline directly using the test helper.
- * Uses the pre-mocked API responses via mockSelectError.
  */
 async function triggerAnalysis(page, targetText, mockResult) {
     await mockAnalyze(page, mockResult || {});
@@ -40,7 +39,6 @@ test.describe('Analysis — Mocked API Flow', () => {
     test.beforeEach(async ({ page }) => {
         await openHome(page);
         await mockAnalyze(page);
-        await mockSelectError(page);
     });
 
     test('mocked analyze shows progress and populates feedback', async ({ page }) => {
@@ -60,11 +58,6 @@ test.describe('Analysis — Mocked API Flow', () => {
         await expect(page.locator('#articulatory-section')).toHaveCount(0);
         await expect(page.locator('#feedback-container')).not.toBeEmpty();
         expect(await page.evaluate(() => window.currentErrors?.length || 0)).toBeGreaterThan(0);
-    });
-
-    test('clicking Speech Diff review keeps dual mouths active without legacy section', async ({ page }) => {
-        await triggerAnalysis(page, 'The weather is very hot today.', cannedAnalyzeResponse);
-        await expect(page.locator('#articulatory-section')).toHaveCount(0);
     });
 
     test('mocked error index resets cleanly on zero-error response', async ({ page }) => {
@@ -122,8 +115,6 @@ test.describe('Analysis — Mocked API Flow', () => {
                 createGain() { const gain = super.createGain(); window.reviewGains.push(gain); return gain; }
             };
         });
-        let legacyErrorCalls = 0;
-        await page.route('**/api/select-error', route => { legacyErrorCalls++; return route.fallback(); });
         let references = 0;
         let releaseReference;
         const referenceGate = new Promise(resolve => { releaseReference = resolve; });
@@ -219,24 +210,10 @@ test.describe('Analysis — Mocked API Flow', () => {
         await expect(page.locator('#analysis-review output')).not.toContainText('0.000 s');
         await page.evaluate(() => window.selectError(0));
         await expect(page.locator('[data-review-context]')).toHaveText('walk to work now');
-        expect(legacyErrorCalls).toBe(0);
         for (const width of [1024, 768, 390]) {
             await page.setViewportSize({ width, height: 900 });
             expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
         }
-    });
-
-    test('mocked analyze handles zero-error response gracefully', async ({ page }) => {
-        const zeroErrorResponse = { ...cannedAnalyzeResponse, errors: [], feedback: '<p>Perfect pronunciation!</p>' };
-        await triggerAnalysis(page, 'Hello world.', zeroErrorResponse);
-
-        await page.waitForFunction(() => {
-            const el = document.getElementById('feedback-container');
-            return el && el.children.length > 0;
-        }, { timeout: 10000 });
-
-        await expect(page.locator('#feedback-container')).not.toBeEmpty();
-        expect(await page.evaluate(() => window.currentErrors?.length || 0)).toBe(0);
     });
 
     test('mocked analyze handles backend failure gracefully', async ({ page }) => {

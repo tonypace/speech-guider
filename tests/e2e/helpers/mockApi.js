@@ -1,6 +1,6 @@
 /**
  * Shared API mocking helpers for E2E tests.
- * Provides canned responses for /api/analyze and /api/select-error
+ * Provides canned responses for /api/analyze and /api/prosody-lab/analyze
  * so UI behavior can be tested deterministically without a live backend.
  */
 
@@ -108,36 +108,6 @@ const cannedAnalyzeResponse = {
     },
 };
 
-const cannedSelectErrorResponse = {
-    incorrect_desc: '<strong>What you\'re doing:</strong> Saying /b/ instead of /p/',
-    correct_desc: '<strong>What you should do:</strong> Position tongue for /p/',
-    animation_params: {
-        left: {
-            lip_aperture: 0.0,
-            lip_protrusion: 0.43,
-            tongue_tip_constriction_location: 0.45,
-            tongue_tip_constriction_degree: 0.9,
-            lateral_tongue_drop: 0,
-            velic_aperture: 0.0,
-            tongue_body_constriction_location: 0.55,
-            tongue_body_constriction_degree: 0.55,
-            glottal_aperture: 0.1,
-        },
-        right: {
-            lip_aperture: 0.0,
-            lip_protrusion: 0.43,
-            tongue_tip_constriction_location: 0.45,
-            tongue_tip_constriction_degree: 0.9,
-            lateral_tongue_drop: 0,
-            velic_aperture: 0.0,
-            tongue_body_constriction_location: 0.55,
-            tongue_body_constriction_degree: 0.55,
-            glottal_aperture: 0.6,
-        },
-    },
-    highlight_params: { zone: 'glottis' },
-};
-
 /**
  * Mock the /api/analyze endpoint with a canned response.
  * Uses a URL pattern that matches query params (cache-busting timestamp).
@@ -147,18 +117,6 @@ const cannedSelectErrorResponse = {
 async function mockAnalyze(page, overrides = {}) {
     const body = { ...cannedAnalyzeResponse, ...overrides };
     await page.route(/\/api\/analyze/, async (route) => {
-        await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(body) });
-    });
-}
-
-/**
- * Mock the /api/select-error endpoint with a canned response.
- * @param {import('@playwright/test').Page} page
- * @param {Partial<cannedSelectErrorResponse>} [overrides]
- */
-async function mockSelectError(page, overrides = {}) {
-    const body = { ...cannedSelectErrorResponse, ...overrides };
-    await page.route(/\/api\/select-error/, async (route) => {
         await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(body) });
     });
 }
@@ -199,8 +157,6 @@ async function mockProsodyLabAnalyze(page, overrides = {}) {
 
 module.exports = {
     cannedAnalyzeResponse,
-    cannedSelectErrorResponse,
     mockAnalyze,
-    mockSelectError,
     mockProsodyLabAnalyze,
 };

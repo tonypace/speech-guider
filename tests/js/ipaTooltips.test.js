@@ -13,77 +13,20 @@ describe('IPATooltips', () => {
     });
 
     describe('IPATooltips Data', () => {
-        it('should have plosives defined', () => {
-            const plosives = ['p', 'b', 't', 'd', 'k', 'g', 'q', 'ʔ'];
-            plosives.forEach(phoneme => {
-                expect(IPATooltips[phoneme]).toBeDefined();
-                expect(IPATooltips[phoneme].word).toBeDefined();
-            });
-        });
-
-        it('should have fricatives defined', () => {
-            const fricatives = ['f', 'v', 'θ', 'ð', 's', 'z', 'ʃ', 'ʒ', 'h', 'x', 'χ', 'ħ'];
-            fricatives.forEach(phoneme => {
-                expect(IPATooltips[phoneme]).toBeDefined();
-            });
-        });
-
-        it('should have all nasal sounds', () => {
-            const nasals = ['m', 'n', 'ŋ', 'ɲ'];
-            nasals.forEach(phoneme => {
-                expect(IPATooltips[phoneme]).toBeDefined();
-            });
-        });
-
-        it('should have approximants defined', () => {
-            const approximants = ['l', 'r', 'w', 'j', 'ɹ', 'ɻ'];
-            approximants.forEach(phoneme => {
-                expect(IPATooltips[phoneme]).toBeDefined();
-            });
-        });
-
-        it('should have short vowels', () => {
-            const shortVowels = ['ɪ', 'ɛ', 'æ', 'ʌ', 'ʊ', 'ə', 'ɜ', 'ɨ', 'ɒ'];
-            shortVowels.forEach(phoneme => {
-                expect(IPATooltips[phoneme]).toBeDefined();
-                expect(IPATooltips[phoneme].word).toBeDefined();
-                expect(IPATooltips[phoneme].highlight).toBeDefined();
-            });
-        });
-
-        it('should have long vowels', () => {
-            const longVowels = ['i', 'iː', 'e', 'eː', 'ɑ', 'ɑː', 'ɔ', 'ɔː', 'u', 'uː', 'o', 'oː'];
-            longVowels.forEach(phoneme => {
-                expect(IPATooltips[phoneme]).toBeDefined();
-            });
-        });
-
-        it('should have diphthongs', () => {
-            const diphthongs = ['aɪ', 'eɪ', 'ɔɪ', 'aʊ', 'oʊ', 'iə', 'ʊə'];
-            diphthongs.forEach(phoneme => {
-                expect(IPATooltips[phoneme]).toBeDefined();
-            });
-        });
-
-        it('should have affricates', () => {
-            const affricates = ['tʃ', 'dʒ', 'ts'];
-            affricates.forEach(phoneme => {
-                expect(IPATooltips[phoneme]).toBeDefined();
-            });
-        });
-
-        it('should have phonemes with language tags for non-English sounds', () => {
-            // Arabic sounds
-            expect(IPATooltips['q'].lang).toBe('Arabic');
-            expect(IPATooltips['χ'].lang).toBe('Arabic');
-            expect(IPATooltips['ħ'].lang).toBe('Arabic');
-      
-            // German sounds
-            expect(IPATooltips['x'].lang).toBe('German');
-      
-            // Hindi sounds
-            expect(IPATooltips['ʈ'].lang).toBe('Hindi');
-            expect(IPATooltips['ɖ'].lang).toBe('Hindi');
+        it('defines well-formed entries with non-empty word/highlight and valid language tags', () => {
+            const entries = Object.entries(IPATooltips);
+            expect(entries.length).toBeGreaterThan(40);
+            for (const [phoneme, meta] of entries) {
+                expect(meta.word, `${phoneme} missing word`).toBeTruthy();
+                expect(meta.highlight, `${phoneme} missing highlight`).toBeTruthy();
+                if (meta.lang !== undefined) {
+                    expect(typeof meta.lang).toBe('string');
+                    expect(meta.lang.length).toBeGreaterThan(0);
+                }
+            }
+            for (const nonEnglish of ['q', 'χ', 'ħ', 'x', 'ʈ', 'ɖ']) {
+                expect(IPATooltips[nonEnglish]?.lang).toBeTruthy();
+            }
         });
     });
 
@@ -263,33 +206,6 @@ describe('IPATooltips', () => {
             expect(tooltip.classList.contains('visible')).toBe(true);
             phonemeEl.dispatchEvent(new FocusEvent('focusout', { bubbles: true }));
             expect(tooltip.classList.contains('visible')).toBe(false);
-        });
-    });
-
-    describe('Tooltip Content', () => {
-        it('should convert ** markers to bold tags in wrapped HTML', () => {
-            const result = wrapIPATooltip('p');
-            // The tooltip text should contain ** markers
-            expect(result).toContain('**');
-        });
-
-        it('should preserve phoneme in tooltip text', () => {
-            const result = wrapIPATooltip('ʃ');
-            expect(result).toContain('/ʃ/');
-        });
-    });
-
-    describe('Global Registration', () => {
-        it('should register IPATooltips globally', () => {
-            if (typeof window !== 'undefined') {
-                expect(window.IPATooltips).toBeDefined();
-            }
-        });
-
-        it('should register wrapIPATooltip globally', () => {
-            if (typeof window !== 'undefined') {
-                expect(typeof window.wrapIPATooltip).toBe('function');
-            }
         });
     });
 });

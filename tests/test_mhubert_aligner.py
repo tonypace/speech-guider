@@ -9,7 +9,7 @@ import pytest
 import soundfile as sf
 import torch
 
-from src.models.alignment import ForcedAligner, viterbi_ctc_align
+from src.models.alignment import ForcedAligner, _classify_phoneme, viterbi_ctc_align
 from src.models.diagnostic_passages import DIAGNOSTIC_PASSAGES
 from src.models.g2p import CTC_V1_PHONES, OfflineEnglishG2P
 from src.models.ipa_ctc_head import CTCHeadModel
@@ -269,3 +269,13 @@ def test_mhubert_encoder_avoids_mps_and_falls_back_on_65536_error(
     assert hidden.shape == (4, 768)
     assert explicit_enc.device == "cpu"
     assert explicit_enc._model.moved_to == ["cpu"]
+
+
+def test_phoneme_classification() -> None:
+    """Verify vowels and consonant voicing classification for alignment."""
+    assert _classify_phoneme("i") == (True, True)
+    assert _classify_phoneme("eɪ") == (True, True)
+    assert _classify_phoneme("b") == (False, True)
+    assert _classify_phoneme("p") == (False, False)
+    assert _classify_phoneme("s") == (False, False)
+    assert _classify_phoneme("ɬ") == (False, False)  # voiceless lateral fricative
