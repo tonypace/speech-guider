@@ -78,9 +78,97 @@ async function setRangeValue(locator, value) {
     }, String(value));
 }
 
+/** Attach a pageerror collector to fail E2E tests on uncaught runtime exceptions. */
+function attachRuntimeErrorGuards(page) {
+    const errors = [];
+    page.on('pageerror', (err) => errors.push(`pageerror: ${err.message}`));
+    return errors;
+}
+
+async function _sampleSvgFrame(page, prefix, [vx, vy, vw, vh], frac) {
+    const snap = await page.evaluate((p) => {
+        const get = (id, attr) => document.getElementById(`${p}-${id}`)?.getAttribute(attr) || '';
+        return {
+            tongueD: get('tongue', 'd'),
+            jawTransform: get('jaw-group', 'transform'),
+            upperFaceD: get('upper-face', 'd'),
+            lowerFaceD: get('lower-face', 'd'),
+            glottisPts: get('glottis-hole', 'points'),
+        };
+    }, prefix);
+
+    for (const [name, value] of Object.entries(snap)) {
+        expect(value, `${prefix}-${name} empty at frac=${frac}`).not.toBe('');
+        expect(value, `${prefix}-${name} non-finite at frac=${frac}`).not.toMatch(/NaN|Infinity/);
+    }
+    const coords = (snap.tongueD.match(/-?\d+(?:\.\d+)?/g) || []).map(Number);
+    expect(coords.length).toBeGreaterThan(4);
+    for (let i = 0; i + 1 < coords.length; i += 2) {
+        expect(coords[i]).toBeGreaterThanOrEqual(vx - 100);
+        expect(coords[i]).toBeLessThanOrEqual(vx + vw + 100);
+        expect(coords[i + 1]).toBeGreaterThanOrEqual(vy - 100);
+        expect(coords[i + 1]).toBeLessThanOrEqual(vy + vh + 100);
+    }
+    return snap;
+}
+
+/**
+ * Verify that a mounted articulatory SVG measurably moves across the utterance
+ * duration with finite, in-bounds geometry. Avoids pinning brittle intermediate
+ * channel values while catching frozen predictions, NaN coordinates, or wrong timing.
+ */
+async function expectSvgWobblesAcrossDuration(
+    page,
+    {
+        prefix,
+        scrubSelector,
+        expectedDurationSec,
+        actualDurationSec,
+        durationToleranceSec = 0.65,
+        minUniqueTonguePoses = 3,
+    },
+) {
+    await expectSvgHealthy(page, prefix);
+    const svg = page.locator(`#${prefix}-mouth-svg`);
+    await expect(svg).toBeVisible();
+    const box = await svg.boundingBox();
+    expect(box).not.toBeNull();
+    expect(box.width).toBeGreaterThanOrEqual(200);
+    expect(box.height).toBeGreaterThanOrEqual(200);
+
+    if (Number.isFinite(expectedDurationSec) && Number.isFinite(actualDurationSec)) {
+        expect(Math.abs(actualDurationSec - expectedDurationSec)).toBeLessThanOrEqual(durationToleranceSec);
+    }
+
+    const viewBox = ((await svg.getAttribute('viewBox')) || '0 90 310 310').trim().split(/\s+/).map(Number);
+    const scrub = page.locator(scrubSelector);
+    await expect(scrub).toBeAttached();
+    const minVal = Number((await scrub.getAttribute('min')) ?? 0);
+    const maxVal = Number((await scrub.getAttribute('max')) ?? 100);
+    const stepAttr = Number((await scrub.getAttribute('step')) ?? 0);
+    expect(maxVal).toBeGreaterThan(minVal);
+
+    const tonguePaths = [];
+    const jawTransforms = [];
+    const lowerFaces = [];
+    for (const frac of [0.08, 0.24, 0.41, 0.58, 0.75, 0.92]) {
+        const raw = minVal + (maxVal - minVal) * frac;
+        await setRangeValue(scrub, stepAttr >= 1 ? Math.round(raw) : raw);
+        const snap = await _sampleSvgFrame(page, prefix, viewBox, frac);
+        tonguePaths.push(snap.tongueD);
+        jawTransforms.push(snap.jawTransform);
+        lowerFaces.push(snap.lowerFaceD);
+    }
+
+    expect(new Set(tonguePaths).size).toBeGreaterThanOrEqual(minUniqueTonguePoses);
+    expect(new Set(jawTransforms).size >= 2 || new Set(lowerFaces).size >= 2).toBe(true);
+}
+
 const { expect } = require('@playwright/test');
 
 module.exports = {
+    attachRuntimeErrorGuards,
+    expectSvgWobblesAcrossDuration,
     setRangeValue,
     openHome,
     switchToTab,

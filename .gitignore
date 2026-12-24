@@ -76,6 +76,7 @@ models/
 *.mp3
 *.flac
 !tests/fixtures/*.wav
+!tests/e2e/fixtures/*.wav
 
 # Documentation
 ARTICULATORY_IMPLEMENTATION_SUMMARY.md
