@@ -1,8 +1,10 @@
 /**
  * Shared helpers for E2E tests.
  * Provides reusable primitives for opening pages, switching tabs,
- * asserting SVG renderer health, and waiting for analysis.
+ * asserting SVG renderer health and motion envelopes, and waiting for analysis.
  */
+
+const { expect } = require('@playwright/test');
 
 /**
  * Navigate to the app home page and wait for it to be ready.
@@ -17,7 +19,7 @@ async function openHome(page) {
 /**
  * Switch to a tab by name.
  * @param {import('@playwright/test').Page} page
- * @param {'analysis' | 'prosody' | 'comparison' | 'settings'} tabName
+ * @param {'analysis' | 'prosody' | 'comparison' | 'settings' | 'speech-teacher'} tabName
  */
 async function switchToTab(page, tabName) {
     await page.locator(`#tab-btn-${tabName}`).click();
@@ -28,7 +30,7 @@ async function switchToTab(page, tabName) {
  * Assert that a mounted SVG renderer has non-trivial geometry on key nodes.
  * This catches completely blank/broken rendering.
  * @param {import('@playwright/test').Page} page
- * @param {string} prefix  SVG element prefix used at mount time, e.g. 'anim', 'left', 'right'
+ * @param {string} prefix  SVG element prefix used at mount time
  */
 async function expectSvgHealthy(page, prefix) {
     const tongue = page.locator(`#${prefix}-tongue`);
@@ -60,11 +62,9 @@ async function expectSvgHealthy(page, prefix) {
  * @param {number} timeoutMs
  */
 async function waitForAnalysisDone(page, timeoutMs = 30000) {
-    // Wait for progress to become hidden (or disappear) as the primary signal
     try {
         await page.locator('#progress-container').waitFor({ state: 'hidden', timeout: timeoutMs });
     } catch {
-    // Fallback: wait for the feedback container to contain something
         await page.locator('#feedback-container > *').first().waitFor({ state: 'attached', timeout: 5000 });
     }
 }
@@ -85,7 +85,36 @@ function attachRuntimeErrorGuards(page) {
     return errors;
 }
 
-async function _sampleSvgFrame(page, prefix, [vx, vy, vw, vh], frac) {
+function _parseJawDy(transform) {
+    const match = /translate\(\s*[-0-9.]+\s*,\s*([-0-9.]+)\s*\)/.exec(transform || '');
+    return match ? Number(match[1]) : 0;
+}
+
+function _analyzeTongueCoords(tongueD, [vx, vy, vw, vh]) {
+    const coords = (tongueD.match(/-?\d+(?:\.\d+)?/g) || []).map(Number);
+    expect(coords.length).toBeGreaterThan(4);
+    let sumX = 0;
+    let sumY = 0;
+    let count = 0;
+    let minY = Infinity;
+    for (let i = 0; i + 1 < coords.length; i += 2) {
+        const x = coords[i];
+        const y = coords[i + 1];
+        expect(x).toBeGreaterThanOrEqual(vx - 100);
+        expect(x).toBeLessThanOrEqual(vx + vw + 100);
+        expect(y).toBeGreaterThanOrEqual(vy - 100);
+        expect(y).toBeLessThanOrEqual(vy + vh + 100);
+        sumX += x;
+        sumY += y;
+        if (y < minY) minY = y;
+        count += 1;
+    }
+    // Hard-palate roof sits around y >= 130 in the 310x310 viewBox; catches inverted anatomy.
+    expect(minY).toBeGreaterThanOrEqual(110);
+    return { cx: sumX / count, cy: sumY / count, minY };
+}
+
+async function _sampleSvgFrame(page, prefix, viewBox, frac) {
     const snap = await page.evaluate((p) => {
         const get = (id, attr) => document.getElementById(`${p}-${id}`)?.getAttribute(attr) || '';
         return {
@@ -94,40 +123,48 @@ async function _sampleSvgFrame(page, prefix, [vx, vy, vw, vh], frac) {
             upperFaceD: get('upper-face', 'd'),
             lowerFaceD: get('lower-face', 'd'),
             glottisPts: get('glottis-hole', 'points'),
+            airflowOpacity: Number(get('constriction-airflow', 'opacity') || 0),
         };
     }, prefix);
 
-    for (const [name, value] of Object.entries(snap)) {
-        expect(value, `${prefix}-${name} empty at frac=${frac}`).not.toBe('');
-        expect(value, `${prefix}-${name} non-finite at frac=${frac}`).not.toMatch(/NaN|Infinity/);
+    for (const key of ['tongueD', 'jawTransform', 'upperFaceD', 'lowerFaceD', 'glottisPts']) {
+        expect(snap[key], `${prefix}-${key} empty at frac=${frac}`).not.toBe('');
+        expect(snap[key], `${prefix}-${key} non-finite at frac=${frac}`).not.toMatch(/NaN|Infinity/);
     }
-    const coords = (snap.tongueD.match(/-?\d+(?:\.\d+)?/g) || []).map(Number);
-    expect(coords.length).toBeGreaterThan(4);
-    for (let i = 0; i + 1 < coords.length; i += 2) {
-        expect(coords[i]).toBeGreaterThanOrEqual(vx - 100);
-        expect(coords[i]).toBeLessThanOrEqual(vx + vw + 100);
-        expect(coords[i + 1]).toBeGreaterThanOrEqual(vy - 100);
-        expect(coords[i + 1]).toBeLessThanOrEqual(vy + vh + 100);
+    const { cx, cy, minY } = _analyzeTongueCoords(snap.tongueD, viewBox);
+    return { ...snap, cx, cy, minY, jawDy: _parseJawDy(snap.jawTransform) };
+}
+
+function _summarizeMotionSamples(samples) {
+    const xs = samples.map((s) => s.cx);
+    const ys = samples.map((s) => s.cy);
+    const dys = samples.map((s) => s.jawDy);
+    const tongueSpanPx = Math.hypot(Math.max(...xs) - Math.min(...xs), Math.max(...ys) - Math.min(...ys));
+    const jawSpanPx = Math.max(...dys) - Math.min(...dys);
+    const jumps = [];
+    for (let i = 1; i < samples.length; i += 1) {
+        jumps.push(Math.hypot(samples[i].cx - samples[i - 1].cx, samples[i].cy - samples[i - 1].cy));
     }
-    return snap;
+    const sortedJumps = [...jumps].sort((a, b) => a - b);
+    const meanVelocityPx = jumps.length ? jumps.reduce((a, b) => a + b, 0) / jumps.length : 0;
+    const p95JumpPx = sortedJumps.length ? sortedJumps[Math.min(sortedJumps.length - 1, Math.floor(sortedJumps.length * 0.95))] : 0;
+    return {
+        uniqueTonguePoses: new Set(samples.map((s) => s.tongueD)).size,
+        uniqueJawTransforms: new Set(samples.map((s) => s.jawTransform)).size,
+        uniqueLowerFaces: new Set(samples.map((s) => s.lowerFaceD)).size,
+        tongueSpanPx,
+        jawSpanPx,
+        meanVelocityPx,
+        p95JumpPx,
+        maxAirflowOpacity: Math.max(...samples.map((s) => s.airflowOpacity)),
+        samples,
+    };
 }
 
 /**
- * Verify that a mounted articulatory SVG measurably moves across the utterance
- * duration with finite, in-bounds geometry. Avoids pinning brittle intermediate
- * channel values while catching frozen predictions, NaN coordinates, or wrong timing.
+ * Sample an articulatory SVG across its scrub slider and return motion/geometry metrics.
  */
-async function expectSvgWobblesAcrossDuration(
-    page,
-    {
-        prefix,
-        scrubSelector,
-        expectedDurationSec,
-        actualDurationSec,
-        durationToleranceSec = 0.65,
-        minUniqueTonguePoses = 3,
-    },
-) {
+async function measureSvgMotionEnvelope(page, { prefix, scrubSelector, sampleCount = 12 }) {
     await expectSvgHealthy(page, prefix);
     const svg = page.locator(`#${prefix}-mouth-svg`);
     await expect(svg).toBeVisible();
@@ -135,10 +172,6 @@ async function expectSvgWobblesAcrossDuration(
     expect(box).not.toBeNull();
     expect(box.width).toBeGreaterThanOrEqual(200);
     expect(box.height).toBeGreaterThanOrEqual(200);
-
-    if (Number.isFinite(expectedDurationSec) && Number.isFinite(actualDurationSec)) {
-        expect(Math.abs(actualDurationSec - expectedDurationSec)).toBeLessThanOrEqual(durationToleranceSec);
-    }
 
     const viewBox = ((await svg.getAttribute('viewBox')) || '0 90 310 310').trim().split(/\s+/).map(Number);
     const scrub = page.locator(scrubSelector);
@@ -148,26 +181,53 @@ async function expectSvgWobblesAcrossDuration(
     const stepAttr = Number((await scrub.getAttribute('step')) ?? 0);
     expect(maxVal).toBeGreaterThan(minVal);
 
-    const tonguePaths = [];
-    const jawTransforms = [];
-    const lowerFaces = [];
-    for (const frac of [0.08, 0.24, 0.41, 0.58, 0.75, 0.92]) {
+    const samples = [];
+    for (let i = 0; i < sampleCount; i += 1) {
+        const frac = 0.04 + (0.92 * i) / Math.max(1, sampleCount - 1);
         const raw = minVal + (maxVal - minVal) * frac;
         await setRangeValue(scrub, stepAttr >= 1 ? Math.round(raw) : raw);
-        const snap = await _sampleSvgFrame(page, prefix, viewBox, frac);
-        tonguePaths.push(snap.tongueD);
-        jawTransforms.push(snap.jawTransform);
-        lowerFaces.push(snap.lowerFaceD);
+        samples.push(await _sampleSvgFrame(page, prefix, viewBox, frac));
     }
-
-    expect(new Set(tonguePaths).size).toBeGreaterThanOrEqual(minUniqueTonguePoses);
-    expect(new Set(jawTransforms).size >= 2 || new Set(lowerFaces).size >= 2).toBe(true);
+    return _summarizeMotionSamples(samples);
 }
 
-const { expect } = require('@playwright/test');
+/**
+ * Verify that a mounted articulatory SVG measurably moves across the utterance
+ * duration with finite, in-bounds, smooth geometry. Avoids pinning brittle
+ * per-frame values while catching frozen predictions, inverted anatomy, or scale bugs.
+ */
+async function expectSvgWobblesAcrossDuration(
+    page,
+    {
+        prefix,
+        scrubSelector,
+        expectedDurationSec,
+        actualDurationSec,
+        durationToleranceSec = 0.65,
+        sampleCount = 12,
+        minUniqueTonguePoses = 3,
+        minTongueSpanPx = 10,
+        minJawSpanPx = 2,
+        maxJumpPx = 55,
+    },
+) {
+    if (Number.isFinite(expectedDurationSec) && Number.isFinite(actualDurationSec)) {
+        expect(Math.abs(actualDurationSec - expectedDurationSec)).toBeLessThanOrEqual(durationToleranceSec);
+    }
+    const metrics = await measureSvgMotionEnvelope(page, { prefix, scrubSelector, sampleCount });
+    expect(metrics.uniqueTonguePoses).toBeGreaterThanOrEqual(minUniqueTonguePoses);
+    expect(metrics.uniqueJawTransforms >= 2 || metrics.uniqueLowerFaces >= 2).toBe(true);
+    expect(metrics.tongueSpanPx).toBeGreaterThanOrEqual(minTongueSpanPx);
+    expect(metrics.tongueSpanPx).toBeLessThan(180);
+    expect(metrics.jawSpanPx).toBeGreaterThanOrEqual(minJawSpanPx);
+    expect(metrics.jawSpanPx).toBeLessThan(45);
+    expect(metrics.p95JumpPx).toBeLessThan(maxJumpPx);
+    return metrics;
+}
 
 module.exports = {
     attachRuntimeErrorGuards,
+    measureSvgMotionEnvelope,
     expectSvgWobblesAcrossDuration,
     setRangeValue,
     openHome,
