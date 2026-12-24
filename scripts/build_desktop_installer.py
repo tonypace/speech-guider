@@ -92,6 +92,13 @@ def _stage_r6(source: Path, target: Path) -> None:
         "torchscript/r6_end_to_end.ts.pt",
     ):
         _copy(source / rel, target / rel, hashes.get(rel))
+    for opt_rel in (
+        "onnx/r6_end_to_end.onnx",
+        "weights/realization_badges_r6_v1.json",
+    ):
+        opt_src = source / opt_rel
+        if opt_src.is_file():
+            _copy(opt_src, target / opt_rel, hashes.get(opt_rel))
     for precision in ("fp16", "fp32"):
         coreml_pkg = source / f"coreml_{precision}" / "r6_mhubert_l8.mlpackage"
         if coreml_pkg.is_dir():

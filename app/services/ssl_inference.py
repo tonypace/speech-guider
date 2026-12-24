@@ -33,6 +33,7 @@ def _populate_extras(
     extras_out: dict[str, Any],
 ) -> None:
     from src.models.r5_predictor import R5AAIPredictor
+    from src.models.r6_predictor import R6AAIPredictor
 
     for src_key, dst_key in (
         ("tvs_raw", "tvs_raw"),
@@ -54,7 +55,7 @@ def _populate_extras(
     if parity_capture is not None:
         extras_out["parity_capture"] = parity_capture
 
-    if isinstance(predictor, R5AAIPredictor) and predictor.badges is not None:
+    if isinstance(predictor, (R5AAIPredictor, R6AAIPredictor)) and predictor.badges is not None:
         extras_out["r5_badges"] = predictor.badges
 
 

@@ -25,8 +25,8 @@ Python backend, then produces the model-bundled, signed app at
 copy at `/Applications/Speech Guider.app`. It creates no `.pkg` installer.
 The build requires the local R4 bundle at `external/R4 final with hinting models/`
 and the OmniVoice executable, libraries, and models under `omnivoice-tts/`.
-It also includes R5 from `external/R5_CoreML_Export_v1/` and mHuBERT alignment from
-`external/mhubert-147/` when those source bundles are present. R5 takes precedence
+It also includes R6 from `external/R6_CoreML_Export_v1/`, R5 from `external/R5_CoreML_Export_v1/`, and mHuBERT alignment from
+`external/mhubert-147/` when those source bundles are present. Precedence is `R6 > R5 > R4`
 when available; R4 remains the fallback. Missing required assets fail the build.
 
 The frozen files are staged under `build/desktop-backend/`. Neither directory is

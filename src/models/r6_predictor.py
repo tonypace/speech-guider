@@ -15,6 +15,7 @@ import numpy as np
 import torch
 
 from app.services.parity_trace import artifact_manifest, build_packet_index
+from src.models.r5_badges import R5Stage5Badges
 from src.models.ssl_common import clear_torch_device_cache
 from src.services.desktop_assets import DEFAULT_R6_BUNDLE as DEFAULT_R6_BUNDLE
 
@@ -39,6 +40,10 @@ R6_CHANNELS_13: tuple[str, ...] = (
 # and R5-compatible 11ch (+ BLCL, BLCD) layouts.
 R6_TO_9_INDICES: tuple[int, ...] = (0, 1, 3, 4, 8, 9, 10, 11, 12)
 R6_TO_11_INDICES: tuple[int, ...] = (0, 1, 3, 4, 8, 9, 10, 11, 12, 6, 7)
+R6_TO_CANONICAL_9_INDICES: tuple[int, ...] = R6_TO_9_INDICES
+R6_TO_R5_11_INDICES: tuple[int, ...] = R6_TO_11_INDICES
+INCISOR_LOCATION: float = 0.06
+VALID_SEAM_BLENDS: tuple[str, ...] = ("ov2", "none")
 
 
 def _sha256_file(path: Path) -> str:
@@ -46,18 +51,57 @@ def _sha256_file(path: Path) -> str:
         return hashlib.file_digest(file, "sha256").hexdigest()
 
 
+def stitch_rolling_packets(
+    window_preds: np.ndarray,
+    committed_slice: slice,
+    *,
+    seam_blend: str = "ov2",
+) -> np.ndarray:
+    """Stitch [N, F, C] rolling window predictions into a [N * E, C] trajectory.
+
+    With ``seam_blend="ov2"``, each hop's 2 lookahead frames immediately following
+    ``committed_slice`` (e.g. ``[54, 55]`` for ``slice(49, 54)``, or ``[5, 6]`` for
+    pre-sliced 7-frame windows ``slice(0, 5)``) are crossfaded with the next hop's
+    first two committed frames using weights ``(2/3, 1/3)`` and ``(1/3, 2/3)``,
+    adding 0 ms of latency.
+    """
+    if seam_blend not in VALID_SEAM_BLENDS:
+        raise ValueError(
+            f"Unsupported seam_blend={seam_blend!r}; expected one of {VALID_SEAM_BLENDS}"
+        )
+    arr = np.asarray(window_preds, dtype=np.float32)
+    if arr.ndim != 3:
+        raise ValueError(f"window_preds must have shape [N, F, C], got {arr.shape}")
+    if arr.shape[0] == 0:
+        return np.empty((0, arr.shape[2]), dtype=np.float32)
+
+    start, stop, step = committed_slice.indices(arr.shape[1])
+    if step != 1 or stop <= start:
+        raise ValueError(
+            f"committed_slice must be a contiguous non-empty slice, got {committed_slice}"
+        )
+
+    if seam_blend == "none":
+        return arr[:, start:stop, :].reshape(-1, arr.shape[2]).copy()
+
+    if stop - start < 2:
+        raise ValueError("seam_blend='ov2' requires at least 2 committed frames per packet")
+    if stop + 2 > arr.shape[1]:
+        raise ValueError(
+            f"seam_blend='ov2' requires 2 lookahead frames after committed_slice.stop ({stop}), "
+            f"but window only has {arr.shape[1]} frames"
+        )
+
+    out = arr[:, start:stop, :].copy()
+    if arr.shape[0] > 1:
+        out[1:, 0, :] = (2.0 / 3.0) * arr[:-1, stop, :] + (1.0 / 3.0) * arr[1:, start, :]
+        out[1:, 1, :] = (1.0 / 3.0) * arr[:-1, stop + 1, :] + (2.0 / 3.0) * arr[1:, start + 1, :]
+    return out.reshape(-1, arr.shape[2])
+
+
 def stitch_ov2(hop_outputs: np.ndarray) -> np.ndarray:
-    """Apply causal 2-frame overlap-add seam blending (`ov2`) across 100 ms hops."""
-    if len(hop_outputs) == 0:
-        return np.zeros((0, hop_outputs.shape[-1]), dtype=np.float32)
-    segments: list[np.ndarray] = []
-    for k in range(len(hop_outputs)):
-        hop = hop_outputs[k, :5].astype(np.float32, copy=True)
-        if k > 0:
-            hop[0] = (2.0 / 3.0) * hop_outputs[k - 1, 5] + (1.0 / 3.0) * hop[0]
-            hop[1] = (1.0 / 3.0) * hop_outputs[k - 1, 6] + (2.0 / 3.0) * hop[1]
-        segments.append(hop)
-    return np.concatenate(segments, axis=0)
+    """Apply causal 2-frame overlap-add seam blending (`ov2`) across 7-frame hops."""
+    return stitch_rolling_packets(hop_outputs, slice(0, 5), seam_blend="ov2")
 
 
 def apply_place_heads(
@@ -77,10 +121,27 @@ def apply_place_heads(
     a_lab = np.clip(
         (p_lab - labiodental_threshold) / max(1e-6, 1.0 - labiodental_threshold), 0.0, 1.0
     )
-    out[:, 3] = np.where(out[:, 3] > 0.06, out[:, 3] * (1.0 - a_dent) + 0.06 * a_dent, out[:, 3])
+    out[:, 3] = np.where(
+        out[:, 3] > INCISOR_LOCATION,
+        out[:, 3] * (1.0 - a_dent) + INCISOR_LOCATION * a_dent,
+        out[:, 3],
+    )
     out[:, 4] = np.where(out[:, 4] > 0.14, out[:, 4] * (1.0 - a_dent) + 0.14 * a_dent, out[:, 4])
     out[:, 2] = np.maximum(np.maximum(out[:, 2], 0.0), 0.85 * a_lab)
     return out
+
+
+apply_place_head_to_13ch = apply_place_heads
+
+
+def project_r6_13ch_to_9ch(tvs_13ch: torch.Tensor) -> torch.Tensor:
+    """Project 13-ch physical_arc_v3 tensor to canonical 9-ch display order."""
+    return tvs_13ch[:, list(R6_TO_CANONICAL_9_INDICES)]
+
+
+def project_r6_13ch_to_r5_11ch(tvs_13ch: torch.Tensor) -> torch.Tensor:
+    """Project 13-ch physical_arc_v3 tensor to R5-compatible 11-ch order."""
+    return tvs_13ch[:, list(R6_TO_R5_11_INDICES)]
 
 
 class R6AAIPredictor:
@@ -110,16 +171,18 @@ class R6AAIPredictor:
         self,
         bundle_path: str | Path | None = None,
         *,
-        runtime_backend: Literal["auto", "coreml_split", "torchscript"] | None = None,
+        runtime_backend: Literal["auto", "coreml_split", "torchscript", "onnx"] | None = None,
         compute_units: str | None = None,
+        seam_blend: Literal["ov2", "none"] | None = None,
         verify_checksums: bool = True,
     ) -> None:
         self.bundle_path = Path(bundle_path or DEFAULT_R6_BUNDLE).expanduser().resolve()
         env_backend = os.getenv("R6_RUNTIME_BACKEND", "auto").strip().lower()
         selected_backend = (runtime_backend or env_backend or "auto").lower()
-        if selected_backend not in {"auto", "coreml_split", "torchscript"}:
+        if selected_backend not in {"auto", "coreml_split", "torchscript", "onnx"}:
             raise ValueError(
-                f"R6 runtime_backend must be 'auto', 'coreml_split', or 'torchscript', got {selected_backend!r}"
+                "R6 runtime_backend must be 'auto', 'coreml_split', 'torchscript', or 'onnx', "
+                f"got {selected_backend!r}"
             )
         self.requested_backend = selected_backend
         raw_cu = (
@@ -128,6 +191,16 @@ class R6AAIPredictor:
             else os.getenv("R6_COREML_COMPUTE_UNITS", "ALL")
         )
         self.compute_units_name = raw_cu.strip().upper()
+        env_seam = os.getenv("R6_SEAM_BLEND", "").strip().lower()
+        selected_seam = (seam_blend or env_seam or "").lower()
+        if selected_seam and selected_seam not in VALID_SEAM_BLENDS:
+            raise ValueError(f"R6 seam_blend must be 'ov2' or 'none', got {selected_seam!r}")
+        self._requested_seam_blend: str | None = selected_seam or None
+        self.seam_blend: str = self._requested_seam_blend or "ov2"
+        env_prec = os.getenv("R6_COREML_PRECISION", "").strip().lower()
+        if env_prec and env_prec not in {"fp16", "fp32"}:
+            raise ValueError(f"R6_COREML_PRECISION must be 'fp16' or 'fp32', got {env_prec!r}")
+        self._requested_coreml_precision: str | None = env_prec or None
         self.verify_checksums = verify_checksums
         self.device = "cpu"
         self.active_backend: str = "unloaded"
@@ -137,10 +210,12 @@ class R6AAIPredictor:
         self._encoder_precision: str = "fp32"
         self._ts_decoder: Any = None
         self._ts_e2e: Any = None
+        self._onnx_session: Any = None
         self._encoder_path: Path | None = None
         self._decoder_path: Path | None = None
         self._fallback_reason: str | None = None
         self._coreml_version: str | None = None
+        self._badges: R5Stage5Badges | None = None
         self._cached_runtime_build_info: dict[str, Any] | None = None
         self._dental_threshold: float = 0.85
         self._labiodental_threshold: float = 0.75
@@ -152,9 +227,13 @@ class R6AAIPredictor:
         if not contract_path.is_file():
             raise FileNotFoundError(f"R6 streaming contract not found: {contract_path}")
         contract = json.loads(contract_path.read_text(encoding="utf-8"))
+        if not isinstance(contract, dict):
+            raise ValueError("Unsupported R6 streaming contract")
+        export_slice = contract.get("export_slice")
+        seam_default = str(contract.get("seam_blend", "ov2"))
+        rms_floor = contract.get("rms_floor_dbfs", -55.0)
         if (
-            not isinstance(contract, dict)
-            or contract.get("format_version") != "r6_streaming_contract_v1"
+            contract.get("format_version") != "r6_streaming_contract_v1"
             or contract.get("sample_rate_hz") != self.SAMPLE_RATE
             or contract.get("frame_rate_hz") != self.FRAME_RATE
             or contract.get("hop_samples") != self.HOP_SAMPLES
@@ -162,11 +241,14 @@ class R6AAIPredictor:
             or contract.get("lookahead_samples") != self.LOOKAHEAD_SAMPLES
             or contract.get("feature_frames") != self.FEATURE_FRAMES
             or contract.get("committed_slice") != [49, 54]
-            or contract.get("export_slice") != [49, 56]
+            or (export_slice is not None and export_slice != [49, 56])
             or contract.get("do_normalize_waveform") is not False
-            or contract.get("seam_blend") != "ov2"
+            or seam_default not in VALID_SEAM_BLENDS
             or tuple(contract.get("channels_13", ())) != R6_CHANNELS_13
             or contract.get("bypass_dim") != self.BYPASS_DIM
+            or isinstance(rms_floor, bool)
+            or not isinstance(rms_floor, (int, float))
+            or not np.isfinite(float(rms_floor))
         ):
             raise ValueError("Unsupported R6 streaming contract")
         return contract
@@ -192,19 +274,38 @@ class R6AAIPredictor:
             if _sha256_file(target) != hashes[rel]:
                 raise ValueError(f"R6 checksum mismatch for {rel}")
 
-    def _find_coreml_package(self) -> tuple[Path, str] | None:
-        for precision in ("fp16", "fp32"):
+    def _find_coreml_package(
+        self, contract: dict[str, Any] | None = None
+    ) -> tuple[Path, str] | None:
+        if self._requested_coreml_precision is not None:
+            order: tuple[str, ...] = (
+                ("fp16", "fp32") if self._requested_coreml_precision == "fp16" else ("fp32", "fp16")
+            )
+        else:
+            pref = str((contract or {}).get("coreml_precision", "")).strip().lower()
+            order = ("fp16", "fp32") if pref != "fp32" else ("fp32", "fp16")
+        for precision in order:
             pkg = self.bundle_path / f"coreml_{precision}" / "r6_mhubert_l8.mlpackage"
             if (pkg / "Manifest.json").is_file():
                 return pkg, precision
         return None
 
-    def _coreml_available(self) -> bool:
+    def _coreml_available(self, contract: dict[str, Any] | None = None) -> bool:
         dec = self.bundle_path / "torchscript" / "r6_bypass_decoder.ts.pt"
-        if self._find_coreml_package() is None or not dec.is_file():
+        if self._find_coreml_package(contract) is None or not dec.is_file():
             return False
         try:
             import coremltools  # type: ignore[import-untyped]  # noqa: F401
+        except ImportError:
+            return False
+        return True
+
+    def _onnx_available(self) -> bool:
+        onnx_path = self.bundle_path / "onnx" / "r6_end_to_end.onnx"
+        if not onnx_path.is_file():
+            return False
+        try:
+            import onnxruntime  # type: ignore[import-not-found]  # noqa: F401
         except ImportError:
             return False
         return True
@@ -234,14 +335,25 @@ class R6AAIPredictor:
                 else {}
             )
 
+            self.seam_blend = self._requested_seam_blend or str(contract.get("seam_blend", "ov2"))
             use_coreml = self.requested_backend == "coreml_split" or (
-                self.requested_backend == "auto" and self._coreml_available()
+                self.requested_backend == "auto" and self._coreml_available(contract)
+            )
+            use_onnx = self.requested_backend == "onnx" or (
+                self.requested_backend == "auto"
+                and not use_coreml
+                and not (self.bundle_path / "torchscript" / "r6_end_to_end.ts.pt").is_file()
+                and self._onnx_available()
             )
             to_verify = ["configs/r6_streaming_contract.json"]
+            badge_rel = "weights/realization_badges_r6_v1.json"
+            if (self.bundle_path / badge_rel).is_file():
+                to_verify.append(badge_rel)
 
             coreml_encoder = None
             ts_decoder = None
             ts_e2e = None
+            onnx_session = None
             encoder_path: Path | None = None
             decoder_path: Path | None = None
             encoder_precision = "fp32"
@@ -252,7 +364,7 @@ class R6AAIPredictor:
             if use_coreml:
                 import coremltools as ct  # type: ignore[import-untyped]
 
-                pkg_info = self._find_coreml_package()
+                pkg_info = self._find_coreml_package(contract)
                 dec_path = self.bundle_path / "torchscript" / "r6_bypass_decoder.ts.pt"
                 if pkg_info is None:
                     raise FileNotFoundError(
@@ -269,6 +381,19 @@ class R6AAIPredictor:
                 coreml_version = str(getattr(ct, "__version__", "")) or None
                 active_backend = "coreml_split"
                 device_label = f"coreml:{self.compute_units_name}"
+            elif use_onnx:
+                import onnxruntime as ort  # type: ignore[import-not-found]
+
+                onnx_rel = "onnx/r6_end_to_end.onnx"
+                onnx_path = self.bundle_path / onnx_rel
+                to_verify.append(onnx_rel)
+                self._verify_bundle_checksums(tuple(to_verify))
+                onnx_session = ort.InferenceSession(str(onnx_path))
+                decoder_path = onnx_path
+                if self.requested_backend == "auto":
+                    fallback_reason = "coreml_and_torchscript_unavailable_used_onnx"
+                active_backend = "onnx"
+                device_label = "onnx"
             else:
                 e2e_rel = "torchscript/r6_end_to_end.ts.pt"
                 to_verify.append(e2e_rel)
@@ -281,6 +406,12 @@ class R6AAIPredictor:
                 active_backend = "torchscript"
                 device_label = "cpu"
 
+            badges = (
+                R5Stage5Badges.from_file(self.bundle_path / badge_rel)
+                if (self.bundle_path / badge_rel).is_file()
+                else None
+            )
+
             self._contract = contract
             self._manifest = manifest
             self._dental_threshold = dental_thr
@@ -289,15 +420,21 @@ class R6AAIPredictor:
             self._encoder_precision = encoder_precision
             self._ts_decoder = ts_decoder
             self._ts_e2e = ts_e2e
+            self._onnx_session = onnx_session
             self._encoder_path = encoder_path
             self._decoder_path = decoder_path
             self._coreml_version = coreml_version
             self._fallback_reason = fallback_reason
+            self._badges = badges
             self.active_backend = active_backend
             self.device = device_label
             self._loaded = True
             self._cached_runtime_build_info = self._compute_runtime_build_info()
             logger.info("R6 loaded (%s) from %s", device_label, self.bundle_path)
+
+    @property
+    def badges(self) -> R5Stage5Badges | None:
+        return self._badges
 
     def _compute_runtime_build_info(self) -> dict[str, Any]:
         sys_name = platform.system()
@@ -328,13 +465,15 @@ class R6AAIPredictor:
             return info
 
         return {
-            "kind": "torchscript_cpu",
+            "kind": f"{self.active_backend}_cpu"
+            if self.active_backend != "unloaded"
+            else "unloaded",
             "machine": machine,
             "os": os_ver,
             "compute_units": "CPU_ONLY",
             "encoder_precision": "fp32",
             "encoder": artifact_manifest(self._encoder_path),
-            "decoder_kind": "torchscript_e2e_cpu",
+            "decoder_kind": f"{self.active_backend}_e2e_cpu",
             "decoder": artifact_manifest(self._decoder_path),
             "fallback": self._fallback_reason,
         }
@@ -368,12 +507,38 @@ class R6AAIPredictor:
             return np.zeros((0, self.WINDOW_SAMPLES), dtype=np.float32), 0
         return np.stack(windows, axis=0), frame_count
 
-    def _run_windows(self, windows: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    @staticmethod
+    def _unpack_outputs(raw_out: Any) -> tuple[np.ndarray, np.ndarray, np.ndarray | None]:
+        if not isinstance(raw_out, (tuple, list)) or len(raw_out) not in (2, 3):
+            raise ValueError("R6 model must return (pred_13ch, bypass_43d[, place_probs_2ch])")
+        o13 = np.asarray(
+            raw_out[0].detach().to("cpu", dtype=torch.float32).numpy()
+            if isinstance(raw_out[0], torch.Tensor)
+            else raw_out[0],
+            dtype=np.float32,
+        )
+        obyp = np.asarray(
+            raw_out[1].detach().to("cpu", dtype=torch.float32).numpy()
+            if isinstance(raw_out[1], torch.Tensor)
+            else raw_out[1],
+            dtype=np.float32,
+        )
+        oprob: np.ndarray | None = None
+        if len(raw_out) == 3 and raw_out[2] is not None:
+            oprob = np.asarray(
+                raw_out[2].detach().to("cpu", dtype=torch.float32).numpy()
+                if isinstance(raw_out[2], torch.Tensor)
+                else raw_out[2],
+                dtype=np.float32,
+            )
+        return o13, obyp, oprob
+
+    def _run_windows(self, windows: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray | None]:
         if len(windows) == 0:
             return (
                 np.zeros((0, 7, self.NUM_R6_CHANNELS), dtype=np.float32),
                 np.zeros((0, 7, self.BYPASS_DIM), dtype=np.float32),
-                np.zeros((0, 7, self.PLACE_DIM), dtype=np.float32),
+                None,
             )
         hops_13: list[np.ndarray] = []
         hops_byp: list[np.ndarray] = []
@@ -385,22 +550,42 @@ class R6AAIPredictor:
                 ssl = self._coreml_encoder.predict({"raw_window": x_np})["ssl_layers"].astype(
                     np.float32
                 )
-                o13, obyp, op2 = self._ts_decoder(torch.from_numpy(x_np), torch.from_numpy(ssl))
-                hops_13.append(o13[0].detach().to("cpu", dtype=torch.float32).numpy().copy())
-                hops_byp.append(obyp[0].detach().to("cpu", dtype=torch.float32).numpy().copy())
-                hops_p2.append(op2[0].detach().to("cpu", dtype=torch.float32).numpy().copy())
+                raw_out = self._ts_decoder(torch.from_numpy(x_np), torch.from_numpy(ssl))
+                o13, obyp, op2 = self._unpack_outputs(raw_out)
+                hops_13.append(o13[0].copy())
+                hops_byp.append(obyp[0].copy())
+                if op2 is not None:
+                    hops_p2.append(op2[0].copy())
+        elif self.active_backend == "onnx":
+            assert self._onnx_session is not None
+            in_name = self._onnx_session.get_inputs()[0].name
+            for i in range(len(windows)):
+                x_np = windows[i : i + 1]
+                raw_out = self._onnx_session.run(None, {in_name: x_np})
+                o13, obyp, op2 = self._unpack_outputs(raw_out)
+                hops_13.append(o13[0].copy())
+                hops_byp.append(obyp[0].copy())
+                if op2 is not None:
+                    hops_p2.append(op2[0].copy())
         else:
             assert self._ts_e2e is not None
             for i in range(len(windows)):
                 x_t = torch.from_numpy(windows[i : i + 1])
-                o13, obyp, op2 = self._ts_e2e(x_t)
-                hops_13.append(o13[0].detach().to("cpu", dtype=torch.float32).numpy().copy())
-                hops_byp.append(obyp[0].detach().to("cpu", dtype=torch.float32).numpy().copy())
-                hops_p2.append(op2[0].detach().to("cpu", dtype=torch.float32).numpy().copy())
+                raw_out = self._ts_e2e(x_t)
+                o13, obyp, op2 = self._unpack_outputs(raw_out)
+                hops_13.append(o13[0].copy())
+                hops_byp.append(obyp[0].copy())
+                if op2 is not None:
+                    hops_p2.append(op2[0].copy())
+        probs_stack = (
+            np.stack(hops_p2, axis=0).astype(np.float32, copy=False)
+            if len(hops_p2) == len(windows)
+            else None
+        )
         return (
             np.stack(hops_13, axis=0).astype(np.float32, copy=False),
             np.stack(hops_byp, axis=0).astype(np.float32, copy=False),
-            np.stack(hops_p2, axis=0).astype(np.float32, copy=False),
+            probs_stack,
         )
 
     def predict_with_metadata(
@@ -431,27 +616,53 @@ class R6AAIPredictor:
             windows, frame_count = self._build_windows(samples)
             hops_13, hops_byp, hops_p2 = self._run_windows(windows)
 
-            stitched_13 = stitch_ov2(hops_13)[:frame_count]
-            stitched_byp = hops_byp[:, :5, :].reshape(-1, self.BYPASS_DIM)[:frame_count]
-            stitched_p2 = stitch_ov2(hops_p2)[:frame_count]
-            gated_13_np = apply_place_heads(
-                stitched_13,
-                stitched_p2,
-                dental_threshold=self._dental_threshold,
-                labiodental_threshold=self._labiodental_threshold,
+            n_frames_out = hops_13.shape[1]
+            if n_frames_out == self.FEATURE_FRAMES:
+                committed_slice = self.COMMITTED_SLICE
+            elif n_frames_out in (5, 7):
+                committed_slice = slice(0, 5)
+            else:
+                raise ValueError(f"Unexpected R6 per-window frame count: {n_frames_out}")
+
+            effective_blend = "none" if n_frames_out == 5 else self.seam_blend
+            stitched_13_full = stitch_rolling_packets(
+                hops_13, committed_slice, seam_blend=effective_blend
+            )
+            stitched_byp_full = stitch_rolling_packets(hops_byp, committed_slice, seam_blend="none")
+            stitched_p2_full: np.ndarray | None = None
+            if hops_p2 is not None and len(hops_p2) == len(windows):
+                stitched_p2_full = stitch_rolling_packets(
+                    hops_p2, committed_slice, seam_blend=effective_blend
+                )
+                place_cfg = self._contract.get("place_head") or {}
+                if not place_cfg.get("baked_in", False):
+                    stitched_13_full = apply_place_heads(
+                        stitched_13_full,
+                        stitched_p2_full,
+                        dental_threshold=self._dental_threshold,
+                        labiodental_threshold=self._labiodental_threshold,
+                    )
+            hops_13_committed = (
+                stitched_13_full.reshape(len(windows), 5, self.NUM_R6_CHANNELS).copy()
+                if len(windows)
+                else np.zeros((0, 5, self.NUM_R6_CHANNELS), dtype=np.float32)
             )
 
-            tvs_13 = torch.from_numpy(gated_13_np)
-            bypass_43 = torch.from_numpy(stitched_byp)
-            place_2 = torch.from_numpy(stitched_p2)
+            tvs_13 = torch.from_numpy(stitched_13_full[:frame_count])
+            bypass_43 = torch.from_numpy(stitched_byp_full[:frame_count])
+            place_2: torch.Tensor | None = (
+                torch.from_numpy(stitched_p2_full[:frame_count])
+                if stitched_p2_full is not None
+                else None
+            )
 
             if tvs_13.shape != (frame_count, self.NUM_R6_CHANNELS):
                 raise ValueError(f"Unexpected R6 13ch shape: {tuple(tvs_13.shape)}")
             if not torch.isfinite(tvs_13).all():
                 raise ValueError("R6 predictor output contains NaN or Inf values")
 
-            raw_9 = tvs_13[:, list(R6_TO_9_INDICES)]
-            tvs_11 = tvs_13[:, list(R6_TO_11_INDICES)]
+            raw_9 = project_r6_13ch_to_9ch(tvs_13)
+            tvs_11 = project_r6_13ch_to_r5_11ch(tvs_13)
             outside = (raw_9 < 0.0) | (raw_9 > 1.0)
             if bypass_43.shape == (frame_count, self.BYPASS_DIM) and frame_count > 0:
                 log_rms = bypass_43[:, 40]
@@ -469,7 +680,7 @@ class R6AAIPredictor:
                 "tvs_raw": raw_9,
                 "tvs_11ch": tvs_11,
                 "tvs_13ch": tvs_13,
-                "place_probs_2ch": place_2,
+                "channel_names": R6_CHANNELS_13,
                 "bypass_43d": bypass_43,
                 "sibilance": sibilance,
                 "labiodental_retraction": tvs_13[:, 2].clamp(0.0, 1.0),
@@ -488,26 +699,31 @@ class R6AAIPredictor:
                     "device": self.device,
                     "layers": list(range(1, int(self._contract.get("max_layer", 8)) + 1)),
                     "channels": self.NUM_R6_CHANNELS,
+                    "channel_schema": "thirteen_channel_physical_arc_v3",
                     "normalization": "physical_arc_v3",
                     "frame_rate": self.FRAME_RATE,
                     "lookahead_ms": 100,
-                    "seam_blend": "ov2",
+                    "seam_blend": self.seam_blend,
                     "contact_augmentation": "native_r6",
+                    "place_heads_enabled": place_2 is not None,
                     "clip_fraction": float(outside.float().mean().item()) if frame_count else 0.0,
                     "source_trunk_sha256": self._manifest.get("source_trunk_sha256"),
                 },
             }
+            if place_2 is not None:
+                result["place_probs_2ch"] = place_2
             if capture_parity:
                 committed_11 = (
-                    hops_13[:, :5, list(R6_TO_11_INDICES)].astype(np.float32, copy=True)
-                    if len(hops_13)
+                    hops_13_committed[:, :, list(R6_TO_11_INDICES)].astype(np.float32, copy=True)
+                    if len(hops_13_committed)
                     else np.zeros((0, 5, self.NUM_R5_CHANNELS), dtype=np.float32)
                 )
                 result["parity_capture"] = {
                     "input_pcm": samples.astype(np.float32, copy=True),
                     "raw_windows": windows.astype(np.float32, copy=True),
                     "committed_11ch": committed_11,
-                    "committed_13ch": hops_13,
+                    "committed_13ch": hops_13_committed,
+                    "channel_names": list(R6_CHANNELS_13),
                     "packets": build_packet_index(len(windows), len(samples)),
                     "trunk_sha256": self._manifest.get("source_trunk_sha256"),
                     "runtime": self.runtime_build_info(),
@@ -529,10 +745,12 @@ class R6AAIPredictor:
             self._coreml_encoder = None
             self._ts_decoder = None
             self._ts_e2e = None
+            self._onnx_session = None
             self._encoder_path = None
             self._decoder_path = None
             self._coreml_version = None
             self._fallback_reason = None
+            self._badges = None
             self._cached_runtime_build_info = None
             self._contract = {}
             self._manifest = {}

@@ -1,6 +1,6 @@
 # R5 Articulatory Model Integration (`R5_CoreML_Export_v1`)
 
-Analysis and Comparison Lab support the R5 streaming articulatory bundle (`external/R5_CoreML_Export_v1/`) alongside backwards-compatible R4 fallback.
+Analysis and Comparison Lab support the R5 streaming articulatory bundle (`external/R5_CoreML_Export_v1/`) alongside R6 (`docs/r6-model-integration.md`, preferred when `external/R6_CoreML_Export_v1/` is staged) and backwards-compatible R4 fallback.
 
 ## Model & Streaming Contract
 - **Encoder:** `microsoft/wavlm-base-plus` layers 1–8 (`do_normalize = false` — raw unnormalized mono float32 audio in `[-1, 1]`).

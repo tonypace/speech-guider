@@ -47,7 +47,11 @@ def _has_r6_bundle(bundle: Path) -> bool:
         )
         and (bundle / "torchscript" / "r6_bypass_decoder.ts.pt").is_file()
     )
-    has_runtime = has_coreml or (bundle / "torchscript" / "r6_end_to_end.ts.pt").is_file()
+    has_runtime = (
+        has_coreml
+        or (bundle / "torchscript" / "r6_end_to_end.ts.pt").is_file()
+        or (bundle / "onnx" / "r6_end_to_end.onnx").is_file()
+    )
     return (bundle / "configs" / "r6_streaming_contract.json").is_file() and has_runtime
 
 
@@ -212,6 +216,11 @@ def get_ssl_cache_identity(
                 if predictor
                 else os.getenv("R6_RUNTIME_BACKEND", "auto").strip().lower()
             )
+            seam_blend = (
+                predictor.seam_blend
+                if predictor
+                else os.getenv("R6_SEAM_BLEND", "ov2").strip().lower()
+            )
 
         def _opt_r6_identity(path: Path) -> object:
             return file_identity(path) if path.is_file() else "unavailable"
@@ -220,10 +229,12 @@ def get_ssl_cache_identity(
             "pipeline": "mhubert-l8-r6-v3-1-stateful",
             "model_version": "r6",
             "runtime_backend": backend,
+            "seam_blend": seam_blend,
             "contract": _opt_r6_identity(r6_bundle / "configs" / "r6_streaming_contract.json"),
             "sha256sums": _opt_r6_identity(r6_bundle / "SHA256SUMS"),
             "decoder_ts": _opt_r6_identity(r6_bundle / "torchscript" / "r6_bypass_decoder.ts.pt"),
             "e2e_ts": _opt_r6_identity(r6_bundle / "torchscript" / "r6_end_to_end.ts.pt"),
+            "e2e_onnx": _opt_r6_identity(r6_bundle / "onnx" / "r6_end_to_end.onnx"),
             "coreml_mhubert_fp16": _opt_r6_identity(
                 r6_bundle / "coreml_fp16" / "r6_mhubert_l8.mlpackage" / "Manifest.json"
             ),
