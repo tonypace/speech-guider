@@ -7,7 +7,7 @@ import os
 import re
 import uuid
 import wave
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from io import BytesIO
 from pathlib import Path
 from threading import RLock
@@ -130,6 +130,38 @@ def _sanitize_token(value: str, fallback: str) -> str:
     return cleaned[:48] if cleaned else fallback
 
 
+def _validate_intake_args(
+    *,
+    task_id: str,
+    speaker_id: str,
+    mic_profile: str,
+    permission_review: bool,
+    permission_training: bool,
+    audio_bytes: bytes,
+    listener_judgment: str | None,
+    heard_realization: str | None,
+    animation_flag: str | None,
+) -> str:
+    if task_id not in TASK_TO_SUBDIR:
+        raise ValueError(f"task_id must be one of {TASK_IDS}, got {task_id!r}")
+    if mic_profile not in MIC_PROFILES:
+        raise ValueError(f"mic_profile must be one of {MIC_PROFILES}, got {mic_profile!r}")
+    if type(permission_review) is not bool or type(permission_training) is not bool:
+        raise ValueError("permission_review and permission_training must be booleans")
+    safe_speaker = _sanitize_token(speaker_id, "")
+    if not safe_speaker:
+        raise ValueError("speaker_id must be a non-empty pseudonymous identifier")
+    if not audio_bytes:
+        raise ValueError("audio_bytes cannot be empty")
+    if listener_judgment and listener_judgment not in LISTENER_JUDGMENTS:
+        raise ValueError(f"Invalid listener_judgment: {listener_judgment!r}")
+    if heard_realization and heard_realization not in HEARD_REALIZATIONS:
+        raise ValueError(f"Invalid heard_realization: {heard_realization!r}")
+    if animation_flag and animation_flag not in ANIMATION_FLAGS:
+        raise ValueError(f"Invalid animation_flag: {animation_flag!r}")
+    return safe_speaker
+
+
 def write_intake_capture(
     *,
     task_id: str,
@@ -154,39 +186,28 @@ def write_intake_capture(
     report_labels: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Write audio, optional trace/labels, and append one validated manifest row."""
-    if task_id not in TASK_TO_SUBDIR:
-        raise ValueError(f"task_id must be one of {TASK_IDS}, got {task_id!r}")
-    if mic_profile not in MIC_PROFILES:
-        raise ValueError(f"mic_profile must be one of {MIC_PROFILES}, got {mic_profile!r}")
-    if type(permission_review) is not bool or type(permission_training) is not bool:
-        raise ValueError("permission_review and permission_training must be booleans")
-    safe_speaker = _sanitize_token(speaker_id, "")
-    if not safe_speaker:
-        raise ValueError("speaker_id must be a non-empty pseudonymous identifier")
-    if not audio_bytes:
-        raise ValueError("audio_bytes cannot be empty")
-    if listener_judgment and listener_judgment not in LISTENER_JUDGMENTS:
-        raise ValueError(f"Invalid listener_judgment: {listener_judgment!r}")
-    if heard_realization and heard_realization not in HEARD_REALIZATIONS:
-        raise ValueError(f"Invalid heard_realization: {heard_realization!r}")
-    if animation_flag and animation_flag not in ANIMATION_FLAGS:
-        raise ValueError(f"Invalid animation_flag: {animation_flag!r}")
-
+    safe_speaker = _validate_intake_args(
+        task_id=task_id,
+        speaker_id=speaker_id,
+        mic_profile=mic_profile,
+        permission_review=permission_review,
+        permission_training=permission_training,
+        audio_bytes=audio_bytes,
+        listener_judgment=listener_judgment,
+        heard_realization=heard_realization,
+        animation_flag=animation_flag,
+    )
     intake_root = ensure_intake_layout((root or resolve_r6_intake_dir()).expanduser().resolve())
-    subdir_name = TASK_TO_SUBDIR[task_id]
-    subdir = intake_root / subdir_name
+    subdir = intake_root / TASK_TO_SUBDIR[task_id]
     audio_dir = subdir / "audio"
     audio_dir.mkdir(parents=True, exist_ok=True)
 
-    now_utc = datetime.now(timezone.utc)
-    ts = now_utc.strftime("%Y%m%dT%H%M%SZ")
-    recording_id = f"{ts}_{task_id.lower()}_{safe_speaker}_{uuid.uuid4().hex[:6]}"
-
+    now_utc = datetime.now(UTC)
+    recording_id = f"{now_utc.strftime('%Y%m%dT%H%M%SZ')}_{task_id.lower()}_{safe_speaker}_{uuid.uuid4().hex[:6]}"
     wav_bytes = _ensure_16k_mono_pcm16_wav(audio_bytes)
     audio_path = audio_dir / f"{recording_id}.wav"
     audio_path.write_bytes(wav_bytes)
     audio_relpath = audio_path.relative_to(intake_root).as_posix()
-    audio_digest = sha256_bytes(wav_bytes)
 
     trace_relpath: str | None = None
     if committed_11ch is not None:
@@ -200,13 +221,16 @@ def write_intake_capture(
         trace_relpath = trace_path.relative_to(intake_root).as_posix()
 
     labels_relpath: str | None = None
-    if (
-        listener_judgment
-        or heard_realization
-        or animation_flag
-        or (listener_note and listener_note.strip())
-        or report_labels is not None
-    ):
+    has_labels = any(
+        (
+            listener_judgment,
+            heard_realization,
+            animation_flag,
+            listener_note and listener_note.strip(),
+            report_labels is not None,
+        )
+    )
+    if has_labels:
         labels_dir = subdir / "labels"
         labels_dir.mkdir(parents=True, exist_ok=True)
         labels_doc: dict[str, Any] = {
@@ -219,9 +243,9 @@ def write_intake_capture(
             "note": (listener_note or "").strip(),
             "recorded_at_utc": now_utc.isoformat(),
         }
-        labels_path = labels_dir / f"{recording_id}.json"
         if report_labels is not None:
             labels_doc["report_labels"] = report_labels
+        labels_path = labels_dir / f"{recording_id}.json"
         labels_path.write_text(
             json.dumps(labels_doc, indent=2, ensure_ascii=False) + "\n", encoding="utf-8"
         )
@@ -235,27 +259,23 @@ def write_intake_capture(
         "mic_profile": mic_profile,
         "sample_rate_hz": 16000,
         "audio_relpath": audio_relpath,
-        "audio_sha256": audio_digest,
+        "audio_sha256": sha256_bytes(wav_bytes),
         "prompt_id": prompt_id.strip() or "custom",
         "prompt_text": prompt_text,
         "permission_review": permission_review,
         "permission_training": permission_training,
         "recorded_at_utc": now_utc.isoformat(),
     }
-    if trace_relpath is not None:
-        manifest_row["trace_relpath"] = trace_relpath
-    if report_labels is not None:
-        manifest_row["report_labels"] = report_labels
-    if labels_relpath is not None:
-        manifest_row["labels_relpath"] = labels_relpath
-    if mic_device_label:
-        manifest_row["mic_device_label"] = mic_device_label
-    if audio_quality is not None:
-        manifest_row["audio_quality"] = audio_quality
-    if contact_exaggeration is not None:
-        manifest_row["contact_exaggeration"] = contact_exaggeration
-    if renderer_sha256:
-        manifest_row["renderer_sha256"] = renderer_sha256
+    optional_fields = {
+        "trace_relpath": trace_relpath,
+        "report_labels": report_labels,
+        "labels_relpath": labels_relpath,
+        "mic_device_label": mic_device_label,
+        "audio_quality": audio_quality,
+        "contact_exaggeration": contact_exaggeration,
+        "renderer_sha256": renderer_sha256,
+    }
+    manifest_row.update({k: v for k, v in optional_fields.items() if v is not None and v != ""})
 
     manifest_path = intake_root / "manifest.jsonl"
     with _INTAKE_LOCK, manifest_path.open("a", encoding="utf-8") as handle:
@@ -281,17 +301,100 @@ def _resolve_relpath(root: Path, relpath: Any) -> Path | None:
     return candidate
 
 
+def _validate_manifest_audio(resolved_root: Path, row: dict[str, Any], line_no: int) -> list[str]:
+    audio_path = _resolve_relpath(resolved_root, row["audio_relpath"])
+    if audio_path is None or not audio_path.is_file():
+        return [f"Line {line_no}: audio_relpath missing or unsafe: {row['audio_relpath']!r}"]
+    errors: list[str] = []
+    try:
+        with wave.open(str(audio_path), "rb") as wav:
+            if wav.getframerate() != 16000 or wav.getnchannels() != 1:
+                errors.append(
+                    f"Line {line_no}: expected 16kHz mono WAV, got "
+                    f"{wav.getframerate()}Hz {wav.getnchannels()}ch"
+                )
+    except (wave.Error, OSError) as exc:
+        errors.append(f"Line {line_no}: unreadable WAV ({exc})")
+    if sha256_file(audio_path) != row["audio_sha256"]:
+        errors.append(f"Line {line_no}: audio_sha256 mismatch for {row['audio_relpath']}")
+    return errors
+
+
+def _validate_manifest_extras(resolved_root: Path, row: dict[str, Any], line_no: int) -> list[str]:
+    errors: list[str] = []
+    trace_rel = row.get("trace_relpath")
+    if trace_rel is not None:
+        trace_path = _resolve_relpath(resolved_root, trace_rel)
+        if trace_path is None or not trace_path.is_file():
+            errors.append(f"Line {line_no}: missing trace_relpath {trace_rel!r}")
+        else:
+            try:
+                arr = np.load(trace_path, allow_pickle=False)
+                if arr.shape[-1] != 11 or not np.isfinite(arr).all():
+                    errors.append(f"Line {line_no}: invalid committed_11ch shape/values")
+            except (OSError, ValueError) as exc:
+                errors.append(f"Line {line_no}: unreadable trace ({exc})")
+    labels_rel = row.get("labels_relpath")
+    if labels_rel is not None:
+        labels_path = _resolve_relpath(resolved_root, labels_rel)
+        if labels_path is None or not labels_path.is_file():
+            errors.append(f"Line {line_no}: missing labels_relpath {labels_rel!r}")
+        else:
+            try:
+                json.loads(labels_path.read_text(encoding="utf-8"))
+            except (OSError, json.JSONDecodeError) as exc:
+                errors.append(f"Line {line_no}: invalid labels JSON ({exc})")
+    return errors
+
+
+def _validate_manifest_row(
+    resolved_root: Path,
+    raw_line: str,
+    line_no: int,
+    seen_ids: set[str],
+) -> list[str]:
+    try:
+        row = json.loads(raw_line)
+    except json.JSONDecodeError as exc:
+        return [f"Line {line_no}: invalid JSON ({exc})"]
+    if not isinstance(row, dict):
+        return [f"Line {line_no}: row must be a JSON object"]
+    missing = [k for k in REQUIRED_MANIFEST_KEYS if k not in row]
+    if missing:
+        return [f"Line {line_no}: missing required keys {missing}"]
+
+    errors: list[str] = []
+    rec_id = row["recording_id"]
+    if not isinstance(rec_id, str) or not rec_id.strip():
+        errors.append(f"Line {line_no}: recording_id must be a non-empty string")
+    elif rec_id in seen_ids:
+        errors.append(f"Line {line_no}: duplicate recording_id {rec_id!r}")
+    else:
+        seen_ids.add(rec_id)
+    if row["task_id"] not in TASK_IDS:
+        errors.append(f"Line {line_no}: invalid task_id {row['task_id']!r}")
+    if row["mic_profile"] not in MIC_PROFILES:
+        errors.append(f"Line {line_no}: invalid mic_profile {row['mic_profile']!r}")
+    if row["sample_rate_hz"] != 16000:
+        errors.append(f"Line {line_no}: sample_rate_hz must be 16000")
+    if type(row["permission_review"]) is not bool or type(row["permission_training"]) is not bool:
+        errors.append(f"Line {line_no}: permission_review and permission_training must be bool")
+    errors.extend(_validate_manifest_audio(resolved_root, row, line_no))
+    errors.extend(_validate_manifest_extras(resolved_root, row, line_no))
+    return errors
+
+
 def validate_intake_directory(root: Path) -> tuple[bool, list[str], int]:
     """Validate standardized intake directories, manifest schema, WAV format, and SHA-256."""
-    errors: list[str] = []
     resolved_root = root.expanduser().resolve()
     if not resolved_root.is_dir():
         return False, [f"Intake directory does not exist: {resolved_root}"], 0
 
-    for subdir in INTAKE_SUBDIRS:
-        if not (resolved_root / subdir).is_dir():
-            errors.append(f"Missing required subdirectory: {subdir}")
-
+    errors = [
+        f"Missing required subdirectory: {subdir}"
+        for subdir in INTAKE_SUBDIRS
+        if not (resolved_root / subdir).is_dir()
+    ]
     manifest_path = resolved_root / "manifest.jsonl"
     if not manifest_path.is_file():
         errors.append("Missing manifest.jsonl")
@@ -306,75 +409,5 @@ def validate_intake_directory(root: Path) -> tuple[bool, list[str], int]:
         if not line:
             continue
         row_count += 1
-        try:
-            row = json.loads(line)
-        except json.JSONDecodeError as exc:
-            errors.append(f"Line {line_no}: invalid JSON ({exc})")
-            continue
-        if not isinstance(row, dict):
-            errors.append(f"Line {line_no}: row must be a JSON object")
-            continue
-        missing = [k for k in REQUIRED_MANIFEST_KEYS if k not in row]
-        if missing:
-            errors.append(f"Line {line_no}: missing required keys {missing}")
-            continue
-        rec_id = row["recording_id"]
-        if not isinstance(rec_id, str) or not rec_id.strip():
-            errors.append(f"Line {line_no}: recording_id must be a non-empty string")
-        elif rec_id in seen_ids:
-            errors.append(f"Line {line_no}: duplicate recording_id {rec_id!r}")
-        else:
-            seen_ids.add(rec_id)
-        if row["task_id"] not in TASK_IDS:
-            errors.append(f"Line {line_no}: invalid task_id {row['task_id']!r}")
-        if row["mic_profile"] not in MIC_PROFILES:
-            errors.append(f"Line {line_no}: invalid mic_profile {row['mic_profile']!r}")
-        if row["sample_rate_hz"] != 16000:
-            errors.append(f"Line {line_no}: sample_rate_hz must be 16000")
-        if (
-            type(row["permission_review"]) is not bool
-            or type(row["permission_training"]) is not bool
-        ):
-            errors.append(f"Line {line_no}: permission_review and permission_training must be bool")
-
-        audio_path = _resolve_relpath(resolved_root, row["audio_relpath"])
-        if audio_path is None or not audio_path.is_file():
-            errors.append(
-                f"Line {line_no}: audio_relpath missing or unsafe: {row['audio_relpath']!r}"
-            )
-        else:
-            try:
-                with wave.open(str(audio_path), "rb") as wav:
-                    if wav.getframerate() != 16000 or wav.getnchannels() != 1:
-                        errors.append(
-                            f"Line {line_no}: expected 16kHz mono WAV, got "
-                            f"{wav.getframerate()}Hz {wav.getnchannels()}ch"
-                        )
-            except (wave.Error, OSError) as exc:
-                errors.append(f"Line {line_no}: unreadable WAV ({exc})")
-            if sha256_file(audio_path) != row["audio_sha256"]:
-                errors.append(f"Line {line_no}: audio_sha256 mismatch for {row['audio_relpath']}")
-
-        if "trace_relpath" in row and row["trace_relpath"] is not None:
-            trace_path = _resolve_relpath(resolved_root, row["trace_relpath"])
-            if trace_path is None or not trace_path.is_file():
-                errors.append(f"Line {line_no}: missing trace_relpath {row['trace_relpath']!r}")
-            else:
-                try:
-                    arr = np.load(trace_path, allow_pickle=False)
-                    if arr.shape[-1] != 11 or not np.isfinite(arr).all():
-                        errors.append(f"Line {line_no}: invalid committed_11ch shape/values")
-                except (OSError, ValueError) as exc:
-                    errors.append(f"Line {line_no}: unreadable trace ({exc})")
-
-        if "labels_relpath" in row and row["labels_relpath"] is not None:
-            labels_path = _resolve_relpath(resolved_root, row["labels_relpath"])
-            if labels_path is None or not labels_path.is_file():
-                errors.append(f"Line {line_no}: missing labels_relpath {row['labels_relpath']!r}")
-            else:
-                try:
-                    json.loads(labels_path.read_text(encoding="utf-8"))
-                except (OSError, json.JSONDecodeError) as exc:
-                    errors.append(f"Line {line_no}: invalid labels JSON ({exc})")
-
+        errors.extend(_validate_manifest_row(resolved_root, line, line_no, seen_ids))
     return len(errors) == 0, errors, row_count

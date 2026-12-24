@@ -14,7 +14,7 @@ def make_app(path: Path, version: str) -> Path:
     (path / "Contents/Resources/backend").mkdir(parents=True)
     (path / "Contents/Resources/backend/speech-guider-backend").write_bytes(b"backend")
     assets = path / "Contents/Resources/assets"
-    for model in ("r4", "r5", "mhubert-147", "omnivoice"):
+    for model in ("r6", "mhubert-147", "omnivoice"):
         (assets / model).mkdir(parents=True)
     (assets / "SHA256SUMS").write_text("fixture\n")
     with (path / "Contents/Info.plist").open("wb") as handle:

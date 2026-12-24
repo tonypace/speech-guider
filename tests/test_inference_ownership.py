@@ -82,17 +82,19 @@ async def test_upload_cancellation_discards_completed_worker_file(tmp_path: Path
         return str(path)
 
     upload = UploadFile(file=io.BytesIO(), filename="test.webm")
-    with patch.object(upload, "read", AsyncMock(return_value=b"recording")):
-        with patch("app.utils.audio._save_contents_to_temp", convert):
-            task = asyncio.create_task(save_upload_to_temp(upload))
-            while not started.is_set():
-                await asyncio.sleep(0.001)
-            task.cancel()
-            await asyncio.sleep(0)
-            assert path.exists()
-            release.set()
-            with pytest.raises(asyncio.CancelledError):
-                await task
+    with (
+        patch.object(upload, "read", AsyncMock(return_value=b"recording")),
+        patch("app.utils.audio._save_contents_to_temp", convert),
+    ):
+        task = asyncio.create_task(save_upload_to_temp(upload))
+        while not started.is_set():
+            await asyncio.sleep(0.001)
+        task.cancel()
+        await asyncio.sleep(0)
+        assert path.exists()
+        release.set()
+        with pytest.raises(asyncio.CancelledError):
+            await task
     assert not path.exists()
 
 

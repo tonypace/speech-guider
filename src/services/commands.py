@@ -8,6 +8,65 @@ import sys
 import threading
 import time
 from collections.abc import Mapping, Sequence
+from contextlib import suppress
+
+
+def _terminate_and_reap(proc: subprocess.Popen[str], comm_thread: threading.Thread) -> None:
+    with suppress(OSError):
+        proc.terminate()
+    comm_thread.join(timeout=1.0)
+    if comm_thread.is_alive() or proc.poll() is None:
+        with suppress(OSError):
+            proc.kill()
+        comm_thread.join(timeout=1.0)
+
+
+def _await_cancellable_process(
+    proc: subprocess.Popen[str],
+    args: list[str],
+    *,
+    input: str | None,
+    timeout: float | None,
+    cancel_event: threading.Event,
+) -> tuple[str, str]:
+    output_box: list[tuple[str, str] | BaseException] = []
+
+    def _communicate() -> None:
+        try:
+            stdout, stderr = proc.communicate(input=input)
+            output_box.append((stdout or "", stderr or ""))
+        except BaseException as exc:  # pragma: no cover - defensive pipe cleanup
+            output_box.append(exc)
+
+    comm_thread = threading.Thread(target=_communicate, daemon=True)
+    comm_thread.start()
+    deadline = None if timeout is None else time.monotonic() + max(0.0, timeout)
+    reason: str | None = None
+    while comm_thread.is_alive():
+        if cancel_event.is_set():
+            reason = "cancelled"
+            break
+        if deadline is not None and time.monotonic() >= deadline:
+            reason = "timeout"
+            break
+        comm_thread.join(timeout=0.05)
+
+    if reason is not None:
+        _terminate_and_reap(proc, comm_thread)
+        partial_out, partial_err = (
+            output_box[0] if output_box and isinstance(output_box[0], tuple) else ("", "")
+        )
+        if reason == "cancelled":
+            raise InterruptedError("Command cancelled")
+        raise subprocess.TimeoutExpired(
+            args, timeout if timeout is not None else 0.0, output=partial_out, stderr=partial_err
+        )
+
+    if not output_box:
+        return "", ""
+    if isinstance(output_box[0], BaseException):
+        raise output_box[0]
+    return output_box[0]
 
 
 def run_command(
@@ -58,58 +117,9 @@ def run_command(
         env=env,
         close_fds=sys.platform != "darwin",
     )
-    output_box: list[tuple[str, str] | BaseException] = []
-
-    def _communicate() -> None:
-        try:
-            stdout, stderr = proc.communicate(input=input)
-            output_box.append((stdout or "", stderr or ""))
-        except BaseException as exc:  # pragma: no cover - defensive pipe cleanup
-            output_box.append(exc)
-
-    comm_thread = threading.Thread(target=_communicate, daemon=True)
-    comm_thread.start()
-    deadline = None if timeout is None else time.monotonic() + max(0.0, timeout)
-    timed_out = False
-    cancelled = False
-    while comm_thread.is_alive():
-        if cancel_event.is_set():
-            cancelled = True
-            break
-        if deadline is not None and time.monotonic() >= deadline:
-            timed_out = True
-            break
-        comm_thread.join(timeout=0.05)
-
-    if cancelled or timed_out:
-        try:
-            proc.terminate()
-        except OSError:
-            pass
-        comm_thread.join(timeout=1.0)
-        if comm_thread.is_alive() or proc.poll() is None:
-            try:
-                proc.kill()
-            except OSError:
-                pass
-            comm_thread.join(timeout=1.0)
-        partial_out = ""
-        partial_err = ""
-        if output_box and isinstance(output_box[0], tuple):
-            partial_out, partial_err = output_box[0]
-        if cancelled:
-            raise InterruptedError("Command cancelled")
-        raise subprocess.TimeoutExpired(
-            args, timeout if timeout is not None else 0.0, output=partial_out, stderr=partial_err
-        )
-
-    if not output_box:
-        stdout_text, stderr_text = "", ""
-    elif isinstance(output_box[0], BaseException):
-        raise output_box[0]
-    else:
-        stdout_text, stderr_text = output_box[0]
-
+    stdout_text, stderr_text = _await_cancellable_process(
+        proc, args, input=input, timeout=timeout, cancel_event=cancel_event
+    )
     returncode = proc.wait()
     if check and returncode != 0:
         raise subprocess.CalledProcessError(

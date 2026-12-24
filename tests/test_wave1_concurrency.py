@@ -78,13 +78,15 @@ async def test_analyze_rejects_503_before_saving_upload_and_fails_pending_job() 
         acquired = concurrency._inference_lock.acquire(blocking=False)
         assert acquired
         try:
-            with patch("app.api.analyze.save_upload_to_temp", upload_mock):
-                with pytest.raises(HTTPException) as exc:
-                    await analyze_audio(
-                        UploadFile(file=io.BytesIO(b"x"), filename="test.wav"),
-                        target_text="hello",
-                        job_id=job.job_id,
-                    )
+            with (
+                patch("app.api.analyze.save_upload_to_temp", upload_mock),
+                pytest.raises(HTTPException) as exc,
+            ):
+                await analyze_audio(
+                    UploadFile(file=io.BytesIO(b"x"), filename="test.wav"),
+                    target_text="hello",
+                    job_id=job.job_id,
+                )
             assert exc.value.status_code == 503
             assert jobs.get_job(job.job_id).status == "failed"
             assert not upload_mock.called
@@ -103,13 +105,13 @@ async def test_analyze_rejects_over_duration_audio(
     with (
         patch("app.api.analyze.save_upload_to_temp", AsyncMock(return_value=str(wav_path))),
         patch("app.api.analyze.cleanup_temp_file"),
+        pytest.raises(HTTPException) as exc,
     ):
-        with pytest.raises(HTTPException) as exc:
-            await analyze_audio(
-                UploadFile(file=io.BytesIO(b"wav"), filename="long.wav"),
-                target_text="hello",
-                job_id=None,
-            )
+        await analyze_audio(
+            UploadFile(file=io.BytesIO(b"wav"), filename="long.wav"),
+            target_text="hello",
+            job_id=None,
+        )
     assert exc.value.status_code == 400
     assert "maximum allowed duration" in str(exc.value.detail).lower()
 
@@ -153,9 +155,6 @@ def test_ssl_cache_identity_does_not_hold_model_lock_during_stat(tmp_path: Path)
         locked_during_stat = model_cache._model_lock.locked()
         return {"path": str(path)}
 
-    with (
-        patch("src.services.model_cache.resolve_ssl_model_version", return_value="r5"),
-        patch("src.audio.reference_tts.file_identity", side_effect=inspect_lock),
-    ):
+    with patch("src.audio.reference_tts.file_identity", side_effect=inspect_lock):
         get_ssl_cache_identity()
     assert not locked_during_stat

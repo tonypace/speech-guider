@@ -27,8 +27,7 @@ def test_desktop_resolves_installed_models_and_shows_missing_requirements(
 ) -> None:
     monkeypatch.setenv("SPEECH_GUIDER_ASSET_DIR", str(tmp_path))
     for name in (
-        "SSL_AAI_BUNDLE_PATH",
-        "SSL_AAI_CHECKPOINT_PATH",
+        "R6_BUNDLE_PATH",
         "OMNIVOICE_TTS_PATH",
         "OMNIVOICE_MODEL_PATH",
         "OMNIVOICE_CODEC_PATH",
@@ -36,22 +35,8 @@ def test_desktop_resolves_installed_models_and_shows_missing_requirements(
         monkeypatch.delenv(name, raising=False)
     assert len(desktop_assets_missing()) == 2
     for relative in (
-        "r4/weights/r4.pt",
-        "r4/weights/contact.pt",
-        "r4/weights/lip.json",
-        "r4/weights/dental.json",
-        "r4/weights/labiodental.json",
-        "r4/configs/output_calibration.json",
-        "r4/weights/silence.joblib",
-        "r4/configs/silence_reviewed.json",
-        "r4/configs/silence_expanded.json",
-        "r4/silence_fit.json",
-        "r4/CONTENTVEC_STATE_SHA256",
-        "r4/SHA256SUMS",
-        "r4/configs/nine_channel_v12_100ms.yaml",
-        "r4/weights/contentvec/model.safetensors",
-        "r4/weights/contentvec/config.json",
-        "r4/weights/contentvec/preprocessor_config.json",
+        "r6/configs/r6_streaming_contract.json",
+        "r6/torchscript/r6_end_to_end.ts.pt",
         "omnivoice/omnivoice-tts",
         "omnivoice/models/omnivoice-base-Q8_0.gguf",
         "omnivoice/models/omnivoice-tokenizer-F32.gguf",
@@ -89,7 +74,6 @@ def test_desktop_persists_history_and_settings_across_webview_origins(
         "created_at": "2026-11-06T00:00:00Z",
     }
     saved_settings = {
-        "contact_enabled": False,
         "microphone_enabled": True,
         "microphone_device_id": "mic-1",
         "microphone_label": "USB Mic",
@@ -111,7 +95,6 @@ def test_desktop_persists_history_and_settings_across_webview_origins(
         assert '"student_id": "saved-sample"' in page
         assert '"microphone_device_id": "mic-1"' in page
         assert '"microphone_label": "USB Mic"' in page
-        assert '"contact_enabled": false' in page
         assert "desktop-asset-setup" in page
     monkeypatch.delenv("SPEECH_GUIDER_DESKTOP")
     with TestClient(app) as browser:

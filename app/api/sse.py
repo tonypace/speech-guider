@@ -36,6 +36,21 @@ async def send_progress_update(
         job.publish(progress, message, step)
 
 
+def _timeout_sse_event(job: Any, job_id: str) -> tuple[dict[str, str] | None, bool]:
+    if job.status in TERMINAL_STATES:
+        event = (
+            _serialize_event(job.history[-1])
+            if job.history and job.history[-1]["status"] in TERMINAL_STATES
+            else None
+        )
+        return event, True
+    try:
+        get_job(job_id)
+    except HTTPException:
+        return {"event": "expired", "data": json.dumps({"job_id": job_id})}, True
+    return {"event": "heartbeat", "data": json.dumps({"job_id": job_id})}, False
+
+
 async def progress_generator(job_id: str, after: int = 0) -> AsyncGenerator[dict[str, str], None]:
     """Replay recent events then broadcast independently to each subscriber.
 
@@ -49,7 +64,7 @@ async def progress_generator(job_id: str, after: int = 0) -> AsyncGenerator[dict
     queue: asyncio.Queue[dict[str, Any]] = asyncio.Queue(maxsize=HISTORY_SIZE)
     job.subscribers.add(queue)
     try:
-        replay = [event for event in job.history if event["sequence"] > after]
+        replay = [ev for ev in job.history if ev["sequence"] > after]
         for event in replay:
             yield _serialize_event(event)
         if already_terminal:
@@ -58,16 +73,11 @@ async def progress_generator(job_id: str, after: int = 0) -> AsyncGenerator[dict
             try:
                 event = await asyncio.wait_for(queue.get(), timeout=15.0)
             except TimeoutError:
-                if job.status in TERMINAL_STATES:
-                    if job.history and job.history[-1]["status"] in TERMINAL_STATES:
-                        yield _serialize_event(job.history[-1])
+                msg, done = _timeout_sse_event(job, job_id)
+                if msg is not None:
+                    yield msg
+                if done:
                     return
-                try:
-                    get_job(job_id)
-                except HTTPException:
-                    yield {"event": "expired", "data": json.dumps({"job_id": job_id})}
-                    return
-                yield {"event": "heartbeat", "data": json.dumps({"job_id": job_id})}
                 continue
             yield _serialize_event(event)
             if event["status"] in TERMINAL_STATES:

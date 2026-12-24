@@ -74,18 +74,14 @@ def _ssl_aai_to_animation_state(
     audio_tensor: torch.Tensor,
     sample_rate: int,
     return_trajectory: bool = False,
-    contact_enabled: bool = False,
-    hinter_options: dict[str, Any] | None = None,
     extras_out: dict[str, Any] | None = None,
     capture_parity: bool = False,
 ) -> dict[str, float] | tuple[dict[str, float], list[dict[str, float]], dict[str, Any]]:
-    """Convert audio to animation state via the active SSL AAI predictor."""
+    """Convert audio to animation state via the R6 predictor."""
     result = run_ssl_prediction(
         audio_tensor,
         sample_rate,
         return_trajectory=return_trajectory,
-        contact_enabled=contact_enabled,
-        hinter_options=hinter_options,
         extras_out=extras_out,
         capture_parity=capture_parity,
         predictor_loader=get_ssl_predictor,
@@ -102,18 +98,14 @@ def try_primary_ssl_analysis(
     audio_tensor: torch.Tensor,
     sample_rate: int,
     return_trajectory: bool = False,
-    contact_enabled: bool = False,
-    hinter_options: dict[str, Any] | None = None,
     extras_out: dict[str, Any] | None = None,
     capture_parity: bool = False,
 ) -> tuple[dict[str, float], list[dict[str, float]] | None, dict[str, Any]]:
-    """Run the primary SSL AAI analysis path using the module's predictor loader."""
+    """Run the primary R6 analysis path using the module's predictor loader."""
     return _service_try_primary_ssl_analysis(
         audio_tensor,
         sample_rate,
         return_trajectory=return_trajectory,
-        contact_enabled=contact_enabled,
-        hinter_options=hinter_options,
         extras_out=extras_out,
         capture_parity=capture_parity,
         predictor_loader=get_ssl_predictor,
@@ -135,14 +127,12 @@ def _generate_comprehensive_feedback(
     diagnostics_payload: dict[str, Any] | None = None,
     *,
     ssl_available: bool = True,
-    contact_augmentation: str | None = None,
 ) -> str:
     """Delegate student-facing feedback generation to analysis_serialization."""
     return _service_generate_comprehensive_feedback(
         prosody_metrics,
         diagnostics_payload=diagnostics_payload,
         ssl_available=ssl_available,
-        contact_augmentation=contact_augmentation,
     )
 
 
@@ -150,8 +140,6 @@ async def _run_analysis_pipeline(
     audio_path: str,
     target_text: str,
     job_id: str,
-    contact_enabled: bool = False,
-    hinter_options: dict[str, Any] | None = None,
     capture_parity: bool = False,
     view: str = "Analysis",
     side: str = "student",
@@ -165,8 +153,6 @@ async def _run_analysis_pipeline(
         audio_path,
         target_text,
         job_id,
-        contact_enabled=contact_enabled,
-        hinter_options=hinter_options,
         capture_parity=capture_parity,
         view=view,
         side=side,
@@ -198,7 +184,7 @@ async def get_diagnostic_passages() -> JSONResponse:
 
 @router.post("/api/parity-trace/clear")
 async def clear_parity_trace(request: ParityClearRequest | None = None) -> JSONResponse:
-    """Clear ephemeral server-side R5 parity captures for a view/side or all slots."""
+    """Clear ephemeral server-side R6 parity captures for a view/side or all slots."""
     view = request.view if request is not None else None
     side = request.side if request is not None else None
     cleared = parity_trace_store.clear(view=view, side=side)
@@ -236,8 +222,7 @@ async def analyze_audio(
     temp_path: str | None = None
     try:
         temp_path = await save_upload_to_temp(audio)
-        settings = await run_blocking(load_settings)
-        hinter_options = settings.hinter_options()
+        await run_blocking(load_settings)
         resolved_capture = capture_parity if isinstance(capture_parity, bool) else True
         resolved_view = view if isinstance(view, str) and view.strip() else "Analysis"
         resolved_side = side if isinstance(side, str) and side.strip() else "student"
@@ -246,8 +231,6 @@ async def analyze_audio(
                 temp_path,
                 target_text,
                 job.job_id,
-                settings.contact_enabled,
-                hinter_options,
                 resolved_capture,
                 resolved_view,
                 resolved_side,

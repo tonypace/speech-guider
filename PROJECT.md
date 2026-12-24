@@ -39,7 +39,7 @@ Speech Guider is a local-first pronunciation and prosody evaluator built around 
 The maintained [architecture guide](docs/architecture.md) describes implemented
 ownership and workflows. See [development](docs/development.md) for setup and
 checks, and [review/refactor](docs/review-refactor.md) for remaining cleanup.
-The default articulatory model is ContentVec-L7 plus R4; legacy DANN descriptions
+The default articulatory model is mHuBERT-147 L8 plus R6 (13-channel); legacy DANN, R4, and R5 descriptions
 refer to historical implementations.
 
 ## OpenSpec Status

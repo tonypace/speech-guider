@@ -1,4 +1,4 @@
-"""Shared SSL AAI prediction helper used by both primary analysis and comparison."""
+"""Shared R6 SSL prediction helper used by primary analysis and comparison."""
 
 from __future__ import annotations
 
@@ -9,8 +9,8 @@ from typing import TYPE_CHECKING, Any
 from src.models.aai_adapter import (
     SPEAKER_Z_METADATA,
     aai_to_canonical_state,
+    aai_to_canonical_states_batch,
     decode_aai_row,
-    r4_trajectory_to_canonical_frames,
     r6_representative_canonical_state,
     r6_trajectory_to_canonical_frames,
     representative_aai_pose,
@@ -24,7 +24,7 @@ logger = logging.getLogger(__name__)
 
 
 class SSLAnalysisError(Exception):
-    """Raised when SSL AAI analysis fails unexpectedly."""
+    """Raised when R6 articulatory analysis fails unexpectedly."""
 
 
 def _populate_extras(
@@ -32,7 +32,6 @@ def _populate_extras(
     prediction: dict[str, Any],
     extras_out: dict[str, Any],
 ) -> None:
-    from src.models.r5_predictor import R5AAIPredictor
     from src.models.r6_predictor import R6AAIPredictor
 
     for src_key, dst_key in (
@@ -41,7 +40,6 @@ def _populate_extras(
         ("tvs_13ch", "tvs_13ch"),
         ("place_probs_2ch", "place_probs_2ch"),
         ("bypass_43d", "bypass_43d"),
-        ("labiodental_retraction", "labiodental_retraction"),
     ):
         tensor_val = prediction.get(src_key)
         if tensor_val is not None:
@@ -55,8 +53,39 @@ def _populate_extras(
     if parity_capture is not None:
         extras_out["parity_capture"] = parity_capture
 
-    if isinstance(predictor, (R5AAIPredictor, R6AAIPredictor)) and predictor.badges is not None:
-        extras_out["r5_badges"] = predictor.badges
+    if isinstance(predictor, R6AAIPredictor) and predictor.badges is not None:
+        extras_out["realization_badges"] = predictor.badges
+
+
+def _extract_state_and_frames(
+    prediction: dict[str, Any],
+    *,
+    return_trajectory: bool,
+) -> tuple[dict[str, float], list[dict[str, float]] | None]:
+    tvs_13ch_tensor = prediction.get("tvs_13ch")
+    if tvs_13ch_tensor is not None:
+        tvs_13ch_array = tvs_13ch_tensor.numpy()
+        animation_state = r6_representative_canonical_state(tvs_13ch_array)
+        if not return_trajectory:
+            return animation_state, None
+        sibilance_tensor = prediction.get("sibilance")
+        sibilance_array = sibilance_tensor.numpy() if sibilance_tensor is not None else None
+        return animation_state, r6_trajectory_to_canonical_frames(
+            tvs_13ch_array, sibilance=sibilance_array
+        )
+
+    tvs_array = prediction["tvs"].numpy()
+    pose = (
+        decode_aai_row(tvs_array[0])
+        if len(tvs_array) == 1
+        else representative_aai_pose(tvs_array, normalization=SPEAKER_Z_METADATA.normalization)
+    )
+    animation_state = aai_to_canonical_state(pose, metadata=SPEAKER_Z_METADATA)
+    if not return_trajectory:
+        return animation_state, None
+    if tvs_array.ndim == 2 and tvs_array.shape[1] == 11:
+        tvs_array = tvs_array[:, :9]
+    return animation_state, aai_to_canonical_states_batch(tvs_array, SPEAKER_Z_METADATA)
 
 
 def run_ssl_prediction(
@@ -64,79 +93,31 @@ def run_ssl_prediction(
     sample_rate: int,
     *,
     return_trajectory: bool = False,
-    contact_enabled: bool = False,
-    hinter_options: dict[str, Any] | None = None,
     extras_out: dict[str, Any] | None = None,
     capture_parity: bool = False,
     predictor_loader: Callable[[], Any] | None = None,
 ) -> dict[str, Any]:
-    """Load the active SSL predictor and return normalized frames, metadata, and optional state."""
+    """Load the R6 predictor and return normalized frames, metadata, and representative state."""
     loader = predictor_loader or get_ssl_predictor
     try:
         predictor = loader()
     except (FileNotFoundError, RuntimeError) as exc:
-        logger.exception("SSL predictor could not be loaded")
-        raise SSLAnalysisError(f"SSL predictor could not be loaded: {exc}") from exc
+        logger.exception("R6 predictor could not be loaded")
+        raise SSLAnalysisError(f"R6 predictor could not be loaded: {exc}") from exc
 
     try:
         prediction = predictor.predict_with_metadata(
             audio_tensor,
             sample_rate,
-            contact_enabled=contact_enabled,
             capture_parity=capture_parity,
-            **(hinter_options or {}),
         )
-        tvs_array = prediction["tvs"].numpy()
         ssl_meta: dict[str, Any] = prediction.get("metadata") or {}
         if extras_out is not None:
             _populate_extras(predictor, prediction, extras_out)
 
-        frames: list[dict[str, float]] | None = None
-        tvs_13ch_tensor = prediction.get("tvs_13ch")
-        if tvs_13ch_tensor is not None:
-            tvs_13ch_array = tvs_13ch_tensor.numpy()
-            animation_state = r6_representative_canonical_state(tvs_13ch_array)
-            if return_trajectory:
-                sibilance_tensor = prediction.get("sibilance")
-                sibilance_array = sibilance_tensor.numpy() if sibilance_tensor is not None else None
-                frames = r6_trajectory_to_canonical_frames(
-                    tvs_13ch_array, sibilance=sibilance_array
-                )
-        else:
-            pose = (
-                decode_aai_row(tvs_array[0])
-                if len(tvs_array) == 1
-                else representative_aai_pose(
-                    tvs_array, normalization=SPEAKER_Z_METADATA.normalization
-                )
-            )
-            animation_state = aai_to_canonical_state(pose, metadata=SPEAKER_Z_METADATA)
-
-            if return_trajectory:
-                labiodental_tensor = prediction.get("labiodental_retraction")
-                labiodental_array = (
-                    labiodental_tensor.numpy() if labiodental_tensor is not None else None
-                )
-                sibilance_tensor = prediction.get("sibilance")
-                sibilance_array = sibilance_tensor.numpy() if sibilance_tensor is not None else None
-                tip_pitch_tensor = prediction.get("tongue_tip_pitch")
-                blcl_tensor = prediction.get("tongue_blade_constriction_location")
-                blcd_tensor = prediction.get("tongue_blade_constriction_degree")
-                frames = r4_trajectory_to_canonical_frames(
-                    tvs_array,
-                    labiodental_array,
-                    sibilance=sibilance_array,
-                    tongue_tip_pitch=tip_pitch_tensor.numpy()
-                    if tip_pitch_tensor is not None
-                    else None,
-                    tongue_blade_constriction_location=(
-                        blcl_tensor.numpy() if blcl_tensor is not None else None
-                    ),
-                    tongue_blade_constriction_degree=(
-                        blcd_tensor.numpy() if blcd_tensor is not None else None
-                    ),
-                )
-
+        animation_state, frames = _extract_state_and_frames(
+            prediction, return_trajectory=return_trajectory
+        )
         return {
             "animation_state": animation_state,
             "frames": frames,
@@ -153,8 +134,6 @@ def try_primary_ssl_analysis(
     audio_tensor: torch.Tensor,
     sample_rate: int,
     return_trajectory: bool = False,
-    contact_enabled: bool = False,
-    hinter_options: dict[str, Any] | None = None,
     extras_out: dict[str, Any] | None = None,
     capture_parity: bool = False,
     *,
@@ -166,14 +145,12 @@ def try_primary_ssl_analysis(
             audio_tensor,
             sample_rate,
             return_trajectory=return_trajectory,
-            contact_enabled=contact_enabled,
-            hinter_options=hinter_options,
             extras_out=extras_out,
             capture_parity=capture_parity,
             predictor_loader=predictor_loader,
         )
     except SSLAnalysisError as exc:
-        logger.warning("[try_primary_ssl_analysis] SSL AAI path failed: %s", exc)
+        logger.warning("[try_primary_ssl_analysis] R6 analysis path failed: %s", exc)
         raise
 
     return res["animation_state"], res["frames"], res["metadata"]

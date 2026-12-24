@@ -2,7 +2,7 @@
 
 import logging
 from pathlib import Path
-from typing import Any, Literal
+from typing import Literal
 
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, Field, ValidationError
@@ -10,7 +10,6 @@ from pydantic import BaseModel, Field, ValidationError
 from app.services import state
 from app.services.atomic_json import write_json_atomic
 from app.services.concurrency import run_blocking
-from src.services.desktop_assets import DEFAULT_R4_BUNDLE, asset_override
 
 router = APIRouter()
 logger = logging.getLogger(__name__)
@@ -24,12 +23,6 @@ class RemoteBindings(BaseModel):
 
 
 class AppSettings(BaseModel):
-    contact_enabled: bool = False
-    lip_enabled: bool = True
-    calibrate_enabled: bool = True
-    labiodental_enabled: bool = True
-    dental_enabled: bool = False
-    silence_mode: Literal["off", "reviewed", "expanded"] = "reviewed"
     microphone_enabled: bool = True
     microphone_device_id: str = Field(default="", max_length=512)
     microphone_label: str = Field(default="", max_length=512)
@@ -37,16 +30,6 @@ class AppSettings(BaseModel):
     remote_record_mode: Literal["toggle", "hold"] = "toggle"
     remote_bindings: RemoteBindings = Field(default_factory=RemoteBindings)
     parity_trace_enabled: bool = True
-
-    def hinter_options(self) -> dict[str, Any]:
-        """Return R4 hinter configuration options expected by SSL predictors."""
-        return {
-            "lip_enabled": self.lip_enabled,
-            "calibrate_enabled": self.calibrate_enabled,
-            "labiodental_enabled": self.labiodental_enabled,
-            "dental_enabled": self.dental_enabled,
-            "silence_mode": self.silence_mode,
-        }
 
 
 def _settings_path() -> Path:
@@ -71,18 +54,9 @@ def _write_settings(settings: AppSettings) -> None:
 
 
 def settings_payload(settings: AppSettings) -> dict[str, object]:
-    bundle = Path(asset_override("SSL_AAI_BUNDLE_PATH", "r4") or DEFAULT_R4_BUNDLE)
-    silence_available = (bundle / "weights" / "silence.joblib").is_file()
     return {
         **settings.model_dump(),
         "parity_trace_enabled": True,
-        "contact_available": (bundle / "weights" / "contact.pt").is_file(),
-        "lip_available": (bundle / "weights" / "lip.json").is_file(),
-        "calibrate_available": (bundle / "configs" / "output_calibration.json").is_file()
-        and silence_available,
-        "labiodental_available": (bundle / "weights" / "labiodental.json").is_file(),
-        "dental_available": (bundle / "weights" / "dental.json").is_file(),
-        "silence_available": silence_available,
     }
 
 

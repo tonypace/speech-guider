@@ -39,7 +39,15 @@ export default defineConfig([
             '@stylistic/quotes': ['error', 'single'],
             '@stylistic/semi': ['error', 'always'],
             'no-unused-vars': 'warn',
-            'no-console': 'off'
+            'no-console': 'off',
+            'complexity': ['warn', 12],
+            'max-depth': ['warn', 3]
+        }
+    },
+    {
+        files: ['static/js/*.js'],
+        rules: {
+            'max-lines': ['warn', { max: 500, skipBlankLines: true, skipComments: true }]
         }
     },
     {

@@ -99,7 +99,7 @@ def test_report_collects_full_data_and_applies_training_rule(
     assert packet["permission_review"] is True
     assert packet["telemetry"]["parity_trace"]["requested"] is True
     assert packet["telemetry"]["parity_trace"]["attached_streams"] == [stream_id]
-    assert (Path(result["packet_dir"]) / "r5_parity" / stream_id / "raw_windows.npy").is_file()
+    assert (Path(result["packet_dir"]) / "r6_parity" / stream_id / "raw_windows.npy").is_file()
     row = json.loads((tmp_path / "intake" / "manifest.jsonl").read_text())
     assert row["report_labels"] == labels
     assert row["permission_training"] is not not_for_training

@@ -43,7 +43,7 @@ class TestComparisonCacheErrorPaths:
 
         cache = ComparisonCache(max_entries=2, use_temp_files=True)
 
-        with patch.object(Path, "write_bytes", side_effect=IOError("Disk full")):
+        with patch.object(Path, "write_bytes", side_effect=OSError("Disk full")):
             entry = cache.put(
                 text="test",
                 audio_bytes=b"test audio",
@@ -100,9 +100,11 @@ class TestOmniVoiceTTSErrorPaths:
         """Missing required env vars should raise ValueError."""
         from src.audio.reference_tts import OmniVoiceTTSProvider
 
-        with patch.dict(os.environ, {}, clear=True):
-            with pytest.raises(ValueError, match="OMNIVOICE_TTS_PATH"):
-                OmniVoiceTTSProvider()
+        with (
+            patch.dict(os.environ, {}, clear=True),
+            pytest.raises(ValueError, match="OMNIVOICE_TTS_PATH"),
+        ):
+            OmniVoiceTTSProvider()
 
     def test_binary_not_found_raises_file_not_found(self, tmp_path):
         """Binary missing should raise FileNotFoundError."""
@@ -165,11 +167,14 @@ class TestOmniVoiceTTSErrorPaths:
 
         from subprocess import TimeoutExpired
 
-        with patch(
-            "src.audio.reference_tts.run_command", side_effect=TimeoutExpired("omnivoice-tts", 120)
+        with (
+            patch(
+                "src.audio.reference_tts.run_command",
+                side_effect=TimeoutExpired("omnivoice-tts", 120),
+            ),
+            pytest.raises(RuntimeError, match="timed out"),
         ):
-            with pytest.raises(RuntimeError, match="timed out"):
-                provider.synthesize("hello")
+            provider.synthesize("hello")
 
     def test_synthesis_failure_raises_runtime_error(self, tmp_path):
         """Non-zero exit code should raise RuntimeError."""
@@ -242,10 +247,12 @@ class TestOmniVoiceTTSErrorPaths:
             sf.write(str(wav_path), waveform, sample_rate)
             return MagicMock(returncode=0, stderr="")
 
-        with patch("src.audio.reference_tts.run_command", side_effect=mock_subprocess_run):
-            with patch("tempfile.NamedTemporaryFile") as mock_tmp:
-                mock_tmp.return_value.__enter__.return_value.name = str(wav_path)
-                result = provider.synthesize("hello")
+        with (
+            patch("src.audio.reference_tts.run_command", side_effect=mock_subprocess_run),
+            patch("tempfile.NamedTemporaryFile") as mock_tmp,
+        ):
+            mock_tmp.return_value.__enter__.return_value.name = str(wav_path)
+            result = provider.synthesize("hello")
 
         assert result.audio_bytes is not None
         assert len(result.audio_bytes) > 0
@@ -295,35 +302,39 @@ class TestReferenceTTSFactory:
         """omnivoice provider should be created successfully."""
         from src.audio.reference_tts import OmniVoiceTTSProvider, TTSProviderFactory
 
-        with patch.dict(
-            os.environ,
-            {
-                "OMNIVOICE_TTS_PATH": "/fake/bin",
-                "OMNIVOICE_MODEL_PATH": "/fake/model.gguf",
-                "OMNIVOICE_CODEC_PATH": "/fake/codec.gguf",
-                "OMNIVOICE_LANGUAGE": "English",
-            },
+        with (
+            patch.dict(
+                os.environ,
+                {
+                    "OMNIVOICE_TTS_PATH": "/fake/bin",
+                    "OMNIVOICE_MODEL_PATH": "/fake/model.gguf",
+                    "OMNIVOICE_CODEC_PATH": "/fake/codec.gguf",
+                    "OMNIVOICE_LANGUAGE": "English",
+                },
+            ),
+            patch("os.path.isfile", return_value=True),
         ):
-            with patch("os.path.isfile", return_value=True):
-                provider = TTSProviderFactory.create("omnivoice")
-                assert isinstance(provider, OmniVoiceTTSProvider)
+            provider = TTSProviderFactory.create("omnivoice")
+            assert isinstance(provider, OmniVoiceTTSProvider)
 
     def test_default_provider_is_omnivoice(self):
         """Default provider should be OmniVoiceTTSProvider."""
         from src.audio.reference_tts import OmniVoiceTTSProvider, TTSProviderFactory
 
-        with patch.dict(
-            os.environ,
-            {
-                "OMNIVOICE_TTS_PATH": "/fake/bin",
-                "OMNIVOICE_MODEL_PATH": "/fake/model.gguf",
-                "OMNIVOICE_CODEC_PATH": "/fake/codec.gguf",
-                "OMNIVOICE_LANGUAGE": "English",
-            },
+        with (
+            patch.dict(
+                os.environ,
+                {
+                    "OMNIVOICE_TTS_PATH": "/fake/bin",
+                    "OMNIVOICE_MODEL_PATH": "/fake/model.gguf",
+                    "OMNIVOICE_CODEC_PATH": "/fake/codec.gguf",
+                    "OMNIVOICE_LANGUAGE": "English",
+                },
+            ),
+            patch("os.path.isfile", return_value=True),
         ):
-            with patch("os.path.isfile", return_value=True):
-                provider = TTSProviderFactory.create()
-                assert isinstance(provider, OmniVoiceTTSProvider)
+            provider = TTSProviderFactory.create()
+            assert isinstance(provider, OmniVoiceTTSProvider)
 
 
 class TestReferenceTTSPacingAndChunking:

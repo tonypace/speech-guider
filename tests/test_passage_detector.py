@@ -144,7 +144,7 @@ def test_analyze_endpoint_auto_detect_and_suggestion_modes(
         "tvs": torch.full((50, 9), 0.5),
         "tvs_raw": torch.full((50, 9), 0.5),
         "labiodental_retraction": torch.zeros(50),
-        "metadata": {"model_version": "r5", "device": "cpu"},
+        "metadata": {"model_version": "r6", "device": "cpu"},
     }
 
     aligner_hit = ForcedAligner(encoder=_FakeEncoder(), ctc_head=_FakeHead(lp_match), g2p=g2p)

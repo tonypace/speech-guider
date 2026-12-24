@@ -189,10 +189,3 @@ def list_classroom_drills() -> list[dict[str, Any]]:
 def all_known_passages() -> tuple[DiagnosticPassage, ...]:
     """Return all curated diagnostic passages and G2 classroom drills."""
     return (*DIAGNOSTIC_PASSAGES, *CLASSROOM_DRILL_PASSAGES)
-
-
-def get_diagnostic_passage(passage_id: str) -> DiagnosticPassage | None:
-    for passage in all_known_passages():
-        if passage.id == passage_id:
-            return passage
-    return None

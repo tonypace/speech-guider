@@ -347,14 +347,14 @@ describe('clamp (via renderer behavior)', () => {
         expect(r.state.glottal_aperture).toBe(0);
     });
 
-    it('fires base contact glows at R5 thresholds, fades along timeline, and resets on seek/reset', async () => {
+    it('fires base contact glows at near-closure thresholds, fades along timeline, and resets on seek/reset', async () => {
         document.body.innerHTML = '<div id="c"></div>';
         const mod = await import('../../static/js/svg_articulatory_renderer.js');
-        const r = new mod.SvgArticulatoryRenderer(document.getElementById('c'), { prefix: 'r5' });
+        const r = new mod.SvgArticulatoryRenderer(document.getElementById('c'), { prefix: 'glow' });
         r.mount();
         expect(r.contactExaggeration.showContactHighlight).toBe(false);
 
-        // R5-like near-closure values (not 0.00, but clearly closed in R5 space)
+        // Near-closure values (not 0.00, but clearly closed in normalized space)
         r.setState({
             tongue_tip_constriction_degree: 0.08,
             tongue_body_constriction_degree: 0.35,

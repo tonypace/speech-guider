@@ -54,9 +54,12 @@ def expire_jobs() -> None:
     idle_cutoff = now - JOB_TTL_SECONDS
     running_cutoff = now - MAX_RUNNING_JOB_TTL_SECONDS
     for key, job in list(_jobs.items()):
-        if job.status != "running" and job.updated_at < idle_cutoff:
-            del _jobs[key]
-        elif job.status == "running" and job.updated_at < running_cutoff:
+        if (
+            job.status != "running"
+            and job.updated_at < idle_cutoff
+            or job.status == "running"
+            and job.updated_at < running_cutoff
+        ):
             del _jobs[key]
 
 

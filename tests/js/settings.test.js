@@ -15,7 +15,6 @@ function renderSettingsDom() {
             <meter id="settings-mic-level" min="0" max="1" value="0"></meter>
             <p id="settings-mic-status" role="status"></p>
             <audio id="settings-test-playback" controls hidden></audio>
-            <input id="settings-contact" type="checkbox" checked>
             <input id="settings-remote-enabled" type="checkbox" checked>
             <select id="settings-remote-record-mode">
                 <option value="toggle">Toggle</option>
@@ -237,7 +236,6 @@ describe('settings panel behavior', () => {
     it('populates devices, resolves unique label match, and marks unavailable saved devices', async () => {
         await mountSettings({
             settings: {
-                contact_enabled: false,
                 microphone_enabled: true,
                 microphone_device_id: 'stale-id',
                 microphone_label: 'Headset Mic',
@@ -249,7 +247,6 @@ describe('settings panel behavior', () => {
         });
 
         const select = document.getElementById('settings-mic-device');
-        expect(document.getElementById('settings-contact').checked).toBe(false);
         expect(document.getElementById('settings-mic-enabled').checked).toBe(true);
         expect(select.value).toBe('fresh-id');
         expect(Array.from(select.options).map((o) => o.textContent)).toEqual([
@@ -325,7 +322,6 @@ describe('settings panel behavior', () => {
 
     it('persists settings via PUT /api/settings and dispatches speechguider:settingschange', async () => {
         const previous = {
-            contact_enabled: true,
             microphone_enabled: true,
             microphone_device_id: '',
             microphone_label: '',
@@ -335,15 +331,12 @@ describe('settings panel behavior', () => {
             devices: [{ kind: 'audioinput', deviceId: 'mic-usb', label: 'USB Mic' }],
         });
 
-        document.getElementById('settings-contact').checked = false;
         document.getElementById('settings-mic-device').value = 'mic-usb';
 
         const savedPayload = {
-            contact_enabled: false,
             microphone_enabled: true,
             microphone_device_id: 'mic-usb',
             microphone_label: 'USB Mic',
-            contact_available: true,
         };
         const fetchMock = vi.spyOn(globalThis, 'fetch').mockResolvedValue({
             ok: true,
@@ -364,12 +357,6 @@ describe('settings panel behavior', () => {
                 method: 'PUT',
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({
-                    contact_enabled: false,
-                    lip_enabled: true,
-                    calibrate_enabled: true,
-                    labiodental_enabled: true,
-                    dental_enabled: false,
-                    silence_mode: 'reviewed',
                     microphone_enabled: true,
                     microphone_device_id: 'mic-usb',
                     microphone_label: 'USB Mic',
@@ -393,7 +380,6 @@ describe('settings panel behavior', () => {
 
     it('reports save errors without updating settings or dispatching settingschange', async () => {
         const previous = {
-            contact_enabled: true,
             microphone_enabled: true,
             microphone_device_id: '',
             microphone_label: '',
@@ -505,24 +491,9 @@ describe('settings panel behavior', () => {
         });
     });
 
-    it('auto-saves mic and articulation changes sequentially and surfaces auto-save errors', async () => {
+    it('auto-saves mic changes sequentially and surfaces auto-save errors', async () => {
         renderSettingsDom();
-        // Add articulation hinter inputs to DOM matching app/templates/index.html
-        const form = document.getElementById('settings-form');
-        form.insertAdjacentHTML('beforeend', `
-            <input id="settings-lip" type="checkbox" checked>
-            <input id="settings-calibrate" type="checkbox" checked>
-            <input id="settings-labiodental" type="checkbox" checked>
-            <input id="settings-dental" type="checkbox">
-            <select id="settings-silence-mode"><option value="reviewed">reviewed</option><option value="expanded">expanded</option></select>
-        `);
         window.__SPEECH_GUIDER_SETTINGS__ = {
-            contact_enabled: false,
-            lip_enabled: true,
-            calibrate_enabled: true,
-            labiodental_enabled: true,
-            dental_enabled: false,
-            silence_mode: 'reviewed',
             microphone_enabled: true,
             microphone_device_id: '',
             microphone_label: '',
@@ -541,6 +512,8 @@ describe('settings panel behavior', () => {
         });
         document.dispatchEvent(new Event('DOMContentLoaded'));
         await vi.waitFor(() => expect(navigator.mediaDevices.enumerateDevices).toHaveBeenCalled());
+        const micSelect = document.getElementById('settings-mic-device');
+        await vi.waitFor(() => expect(micSelect.options.length).toBe(2));
 
         // Hold first PUT open to verify sequential serialization of overlapping auto-saves.
         let releaseFirst;
@@ -556,28 +529,26 @@ describe('settings panel behavior', () => {
             return Promise.resolve({ ok: true, json: async () => parsed });
         });
 
-        const contact = document.getElementById('settings-contact');
-        const lip = document.getElementById('settings-lip');
-        contact.checked = true;
-        contact.dispatchEvent(new Event('change'));
-        lip.checked = false;
-        lip.dispatchEvent(new Event('change'));
+        const micEnabled = document.getElementById('settings-mic-enabled');
+        micSelect.value = 'mic-2';
+        micSelect.dispatchEvent(new Event('change'));
+        micEnabled.checked = false;
+        micEnabled.dispatchEvent(new Event('change'));
 
         // Second request must wait until first resolves so older state cannot overwrite newer state.
         await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1));
-        expect(sentPayloads[0].contact_enabled).toBe(true);
-        expect(sentPayloads[0].lip_enabled).toBe(true);
+        expect(sentPayloads[0].microphone_device_id).toBe('mic-2');
+        expect(sentPayloads[0].microphone_enabled).toBe(true);
         releaseFirst();
         await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(2));
-        expect(sentPayloads[1].lip_enabled).toBe(false);
+        expect(sentPayloads[1].microphone_enabled).toBe(false);
         await vi.waitFor(() => {
             expect(document.getElementById('settings-save-status').textContent).toBe('Settings saved.');
         });
 
         // Verify device change auto-saves and surfaces errors.
         fetchMock.mockResolvedValueOnce({ ok: false, status: 500 });
-        const micSelect = document.getElementById('settings-mic-device');
-        micSelect.value = 'mic-2';
+        micSelect.value = '';
         micSelect.dispatchEvent(new Event('change'));
         await vi.waitFor(() => {
             expect(document.getElementById('settings-save-status').textContent).toBe('Could not save settings.');

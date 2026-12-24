@@ -8,7 +8,7 @@ import logging
 import math
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Optional, cast
+from typing import cast
 
 import numpy as np
 import parselmouth
@@ -108,7 +108,7 @@ class ProsodyMetrics:
 
     pitch: PitchContour
     rhythm: RhythmMetrics
-    stress: Optional[StressPattern]
+    stress: StressPattern | None
     voice_quality: VoiceQuality = field(default_factory=lambda: VoiceQuality(0.0, 0.0, 0.0, 0.0))
 
 
@@ -176,7 +176,7 @@ class ProsodyAnalyzer:
         """
         self.audio = audio_context.praat_sound
 
-    def analyze_pitch(self, pitch_obj: Optional[Pitch] = None) -> PitchContour:
+    def analyze_pitch(self, pitch_obj: Pitch | None = None) -> PitchContour:
         """Extract pitch (F0) contour.
 
         Args:
@@ -357,8 +357,8 @@ class ProsodyAnalyzer:
     def analyze_stress(
         self,
         word_timestamps: list[tuple[str, float, float]],
-        pitch_obj: Optional[Pitch] = None,
-    ) -> Optional[StressPattern]:
+        pitch_obj: Pitch | None = None,
+    ) -> StressPattern | None:
         """Identify primary stressed word using combined F0 and intensity.
 
         Computes pitch and intensity once for the full audio, then slices

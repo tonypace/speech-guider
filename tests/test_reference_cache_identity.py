@@ -49,7 +49,7 @@ def test_reference_cache_partitions_provider_and_model_revisions() -> None:
                 return_value=torch.zeros(16000),
             ),
             patch(
-                "app.api.comparison.get_ssl_cache_identity", return_value={"model": "r4-v1"}
+                "app.api.comparison.get_ssl_cache_identity", return_value={"model": "r6-v1"}
             ) as model,
         ):
             first, hit = _generate_reference_asset("Hello!", cache=cache)
@@ -58,16 +58,10 @@ def test_reference_cache_partitions_provider_and_model_revisions() -> None:
             assert _generate_reference_asset("Hello!", cache=cache)[1]
             provider.cache_identity.return_value = {"language": "French"}
             assert not _generate_reference_asset("Hello!", cache=cache)[1]
-            model.return_value = {"model": "r4-v2"}
+            model.return_value = {"model": "r6-v2"}
             assert not _generate_reference_asset("Hello!", cache=cache)[1]
-            model.side_effect = lambda contact_enabled: {
-                "model": "r4-v2",
-                "contact": contact_enabled,
-            }
-            assert not _generate_reference_asset("Hello!", cache=cache, contact_enabled=True)[1]
-            assert not _generate_reference_asset("Hello!", cache=cache, contact_enabled=False)[1]
-            assert _generate_reference_asset("Hello!", cache=cache, contact_enabled=True)[1]
-            assert provider.synthesize.call_count == 5
+            assert _generate_reference_asset("Hello!", cache=cache)[1]
+            assert provider.synthesize.call_count == 3
     finally:
         cache.clear()
 

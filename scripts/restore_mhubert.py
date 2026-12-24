@@ -141,6 +141,23 @@ def verify_bundle(bundle_dir: Path) -> None:
             raise ValueError(f"Checksum mismatch for {rel}: expected {digest}, got {actual}")
 
 
+def _load_valid_ipa_symbols(ipa_map_path: Path) -> set[str]:
+    if not ipa_map_path.is_file():
+        return set()
+    ipa_data = json.loads(ipa_map_path.read_text(encoding="utf-8"))
+    if not isinstance(ipa_data, dict):
+        return set()
+    if isinstance(ipa_data.get("phone2id"), dict):
+        return {str(k) for k in ipa_data["phone2id"] if str(k) not in {"<blank>", "sil"}}
+    valid: set[str] = set()
+    for k, v in ipa_data.items():
+        if isinstance(k, str) and not k.startswith("_") and not k.isdigit() and k != "<blank>":
+            valid.add(k)
+        elif isinstance(v, str) and v != "<blank>":
+            valid.add(v)
+    return valid
+
+
 def restore(output_dir: Path) -> None:
     output_dir.mkdir(parents=True, exist_ok=True)
     encoder_dir = output_dir / "encoder"
@@ -160,26 +177,7 @@ def restore(output_dir: Path) -> None:
         local_dir=str(output_dir),
         allow_patterns=["ctc_v1/*", "ipa_map.json", "README.md", "LICENSE*"],
     )
-    ipa_map_path = output_dir / "ipa_map.json"
-    valid_ipa: set[str] = set()
-    if ipa_map_path.is_file():
-        ipa_data = json.loads(ipa_map_path.read_text(encoding="utf-8"))
-        if isinstance(ipa_data, dict):
-            if isinstance(ipa_data.get("phone2id"), dict):
-                valid_ipa = {
-                    str(k) for k in ipa_data["phone2id"] if str(k) not in {"<blank>", "sil"}
-                }
-            else:
-                for k, v in ipa_data.items():
-                    if (
-                        isinstance(k, str)
-                        and not k.startswith("_")
-                        and not k.isdigit()
-                        and k != "<blank>"
-                    ):
-                        valid_ipa.add(k)
-                    elif isinstance(v, str) and v != "<blank>":
-                        valid_ipa.add(v)
+    valid_ipa = _load_valid_ipa_symbols(output_dir / "ipa_map.json")
     count = _download_cmudict(output_dir / "cmudict_ipa.json", valid_ipa)
     manifest = _write_sha256sums(output_dir)
     verify_bundle(output_dir)

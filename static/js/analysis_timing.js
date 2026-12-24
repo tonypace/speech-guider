@@ -5,7 +5,7 @@ const PAUSE_SECONDS = 0.28;
 const validSpan = span => Number.isFinite(span?.start_time) && Number.isFinite(span?.end_time) && span.end_time > span.start_time;
 const wordKey = word => String(word || '').toLowerCase().replaceAll('’', '\'').replace(/[^\p{L}\p{N}']/gu, '');
 
-export function alignedSyllables(alignment) {
+function alignedSyllables(alignment) {
     return (alignment?.words || []).flatMap((word, wordIndex) => {
         if (word.not_reached || !validSpan(word)) return [];
         const syllables = word.syllables?.length ? word.syllables : [word];

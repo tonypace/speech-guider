@@ -85,13 +85,13 @@ class ReferenceAnimationResponse(BaseModel):
         default=None, description="Origin of reference audio/trajectory"
     )
     parity_stream_id: str | None = Field(
-        default=None, description="Active R5 parity stream ID if captured"
+        default=None, description="Active R6 parity stream ID if captured"
     )
     parity_trace_summary: dict[str, Any] | None = Field(
-        default=None, description="Summary of captured R5 parity stream"
+        default=None, description="Summary of captured R6 parity stream"
     )
     parity_trace_unavailable_reason: str | None = Field(
-        default=None, description="Reason R5 parity capture was unavailable when requested"
+        default=None, description="Reason R6 parity capture was unavailable when requested"
     )
     alignment: dict[str, Any] | None = None
     alignment_warning: str | None = None
@@ -175,24 +175,21 @@ def _generate_reference_asset(
     text: str,
     tts_provider: str = "omnivoice",
     cache: ComparisonCache | None = None,
-    contact_enabled: bool = False,
-    hinter_options: dict[str, Any] | None = None,
     capture_parity: bool = False,
     parity_out: dict[str, Any] | None = None,
 ) -> tuple[ReferenceAsset, bool]:
     """Generate reference audio and animation frames.
 
-    Pipeline: text -> cache check -> TTS -> SSL predictor -> canonical frames
+    Pipeline: text -> cache check -> TTS -> R6 predictor -> canonical frames
     """
     cache = cache or get_comparison_cache()
     provider = TTSProviderFactory.create(tts_provider)
-    resolved_hints = hinter_options or {}
     namespace = json.dumps(
         {
             "version": 2,
             "provider_name": tts_provider,
             "tts": provider.cache_identity(),
-            "ssl": get_ssl_cache_identity(contact_enabled, **resolved_hints),
+            "ssl": get_ssl_cache_identity(),
             "audio_sample_rate": 8000,
         },
         sort_keys=True,
@@ -202,7 +199,7 @@ def _generate_reference_asset(
         logger.info("Comparison cache hit for: '%s...'", text[:50])
         if capture_parity and parity_out is not None:
             parity_out["unavailable_reason"] = (
-                "Served from cached reference (no live R5 decoder pass)."
+                "Served from cached reference (no live R6 decoder pass)."
             )
         return cached, True
 
@@ -215,8 +212,6 @@ def _generate_reference_asset(
         audio_tensor,
         DEFAULT_SSL_FEATURE_CONFIG.sample_rate,
         return_trajectory=True,
-        contact_enabled=contact_enabled,
-        hinter_options=resolved_hints,
         capture_parity=capture_parity,
         predictor_loader=get_ssl_predictor,
     )
@@ -232,7 +227,7 @@ def _generate_reference_asset(
             parity_out["audio_sha256"] = sha256_bytes(reference_audio.audio_bytes)
         else:
             model_ver = (prediction.get("metadata") or {}).get("model_version", "unknown")
-            parity_out["unavailable_reason"] = f"Active articulatory model is {model_ver}, not R5."
+            parity_out["unavailable_reason"] = f"Active articulatory model is {model_ver}, not R6."
 
     frames = prediction["frames"] or []
 
@@ -250,75 +245,112 @@ def _generate_reference_asset(
     return asset, False
 
 
+async def _try_prebaked_response(
+    request: ReferenceAnimationRequest,
+    *,
+    capture_parity: bool,
+) -> ReferenceAnimationResponse | None:
+    if request.tts_provider != "omnivoice":
+        return None
+    prebaked = get_prebaked_reference(request.target_text)
+    if not (prebaked and isinstance(prebaked.get("frames"), list)):
+        return None
+    frames_list = [AnimationFrame(**frame) for frame in prebaked["frames"]]
+    response = ReferenceAnimationResponse(
+        audio_base64=str(prebaked["audio_base64"]),
+        audio_sample_rate=int(prebaked.get("audio_sample_rate", 8000)),
+        audio_duration_seconds=float(prebaked["audio_duration_seconds"]),
+        audio_format=str(prebaked.get("audio_format", "ogg")),
+        frame_rate=int(prebaked.get("frame_rate", 50)),
+        frames=frames_list,
+        frame_count=int(prebaked["frame_count"]),
+        cached=True,
+        center_samples=[idx * 320 + 160 for idx in range(len(frames_list))],
+        reference_source="prebaked",
+        parity_trace_unavailable_reason=(
+            "Served from prebaked reference (no live R6 decoder pass)." if capture_parity else None
+        ),
+    )
+    if not request.include_alignment:
+        return response
+    try:
+        alignment = await run_inference(
+            _align_reference, request.target_text, base64.b64decode(response.audio_base64)
+        )
+        return response.model_copy(update={"alignment": alignment})
+    except HTTPException as exc:
+        if exc.status_code == 503:
+            return response.model_copy(
+                update={
+                    "alignment_warning": (
+                        "Reference timing was deferred while another analysis is running."
+                    )
+                }
+            )
+        raise
+    except (OSError, RuntimeError, ValueError) as exc:
+        logger.warning("Reference timing unavailable: %s", exc)
+        return response.model_copy(
+            update={
+                "alignment_warning": (
+                    "Reference timing is unavailable. Try again after checking the local alignment models."
+                )
+            }
+        )
+
+
+def _register_reference_parity(
+    view: str,
+    reference_source: str,
+    asset: ReferenceAsset,
+    parity_out: dict[str, Any],
+    *,
+    capture_parity: bool,
+) -> tuple[str | None, dict[str, Any] | None, str | None]:
+    if not (capture_parity and isinstance(parity_out.get("capture"), dict)):
+        return None, None, parity_out.get("unavailable_reason")
+    stream_id, summary = parity_trace_store.register_capture(
+        view=view,
+        side="reference",
+        parity_capture=parity_out["capture"],
+        audio_sha256=parity_out.get("audio_sha256", ""),
+        preprocessing={
+            "source_rate_hz": parity_out.get("source_rate_hz", asset.audio_sample_rate),
+            "resampled_rate_hz": 16000,
+            "downmix": "mono_direct",
+            "per_window_normalization": False,
+            "trim_offset_samples": 0,
+        },
+        display={
+            "playback_rate": 1.0,
+            "reference_source": reference_source,
+        },
+    )
+    return stream_id, summary, None
+
+
 @router.post("/api/reference-animation", response_model=ReferenceAnimationResponse)
 async def generate_reference_animation(
     request: ReferenceAnimationRequest,
 ) -> ReferenceAnimationResponse:
     """Generate reference audio and articulatory animation from text.
 
-    Uses TTS to synthesize audio, then runs SSL AAI predictor to extract
-    articulatory trajectory, converts to canonical frames, and returns
-    both compressed audio and animation frames.
-
     Results are cached by text content.
     """
     if not request.target_text.strip():
         raise HTTPException(status_code=400, detail="Please enter reference text.")
-    settings = await run_blocking(load_settings)
+    await run_blocking(load_settings)
     capture_parity = request.capture_parity if request.capture_parity is not None else True
-    if request.tts_provider == "omnivoice":
-        prebaked = get_prebaked_reference(request.target_text)
-        if prebaked and isinstance(prebaked.get("frames"), list):
-            frames_list = [AnimationFrame(**frame) for frame in prebaked["frames"]]
-            response = ReferenceAnimationResponse(
-                audio_base64=str(prebaked["audio_base64"]),
-                audio_sample_rate=int(prebaked.get("audio_sample_rate", 8000)),
-                audio_duration_seconds=float(prebaked["audio_duration_seconds"]),
-                audio_format=str(prebaked.get("audio_format", "ogg")),
-                frame_rate=int(prebaked.get("frame_rate", 50)),
-                frames=frames_list,
-                frame_count=int(prebaked["frame_count"]),
-                cached=True,
-                center_samples=[idx * 320 + 160 for idx in range(len(frames_list))],
-                reference_source="prebaked",
-                parity_trace_unavailable_reason=(
-                    "Served from prebaked reference (no live R5 decoder pass)."
-                    if capture_parity
-                    else None
-                ),
-            )
-            if not request.include_alignment:
-                return response
-            try:
-                alignment = await run_inference(
-                    _align_reference, request.target_text, base64.b64decode(response.audio_base64)
-                )
-                return response.model_copy(update={"alignment": alignment})
-            except HTTPException as exc:
-                if exc.status_code == 503:
-                    return response.model_copy(
-                        update={
-                            "alignment_warning": "Reference timing was deferred while another analysis is running."
-                        }
-                    )
-                raise
-            except (OSError, RuntimeError, ValueError) as exc:
-                logger.warning("Reference timing unavailable: %s", exc)
-                return response.model_copy(
-                    update={
-                        "alignment_warning": "Reference timing is unavailable. Try again after checking the local alignment models."
-                    }
-                )
+    prebaked_resp = await _try_prebaked_response(request, capture_parity=capture_parity)
+    if prebaked_resp is not None:
+        return prebaked_resp
     try:
-        hinter_options = settings.hinter_options()
         parity_out: dict[str, Any] = {}
 
         def _generate_and_align() -> tuple[ReferenceAsset, bool, dict[str, Any] | None, str | None]:
             asset, cached_hit = _generate_reference_asset(
                 text=request.target_text,
                 tts_provider=request.tts_provider,
-                contact_enabled=settings.contact_enabled,
-                hinter_options=hinter_options,
                 capture_parity=capture_parity,
                 parity_out=parity_out,
             )
@@ -329,41 +361,26 @@ async def generate_reference_animation(
                     alignment_data = _align_reference(request.target_text, asset.audio_bytes)
                 except (OSError, RuntimeError, ValueError) as exc:
                     logger.warning("Reference timing unavailable: %s", exc)
-                    alignment_warn = "Reference timing is unavailable. Try again after checking the local alignment models."
+                    alignment_warn = (
+                        "Reference timing is unavailable. "
+                        "Try again after checking the local alignment models."
+                    )
             return asset, cached_hit, alignment_data, alignment_warn
 
         asset, was_cached, alignment_data, alignment_warn = await run_inference(_generate_and_align)
-
-        audio_b64 = base64.b64encode(asset.audio_bytes).decode("utf-8")
-
         animation_frames = [AnimationFrame(**frame) for frame in asset.frames]
         reference_source = "cached_tts" if was_cached else f"tts_{request.tts_provider}"
-
-        parity_stream_id: str | None = None
-        parity_trace_summary: dict[str, Any] | None = None
-        parity_unavailable_reason: str | None = parity_out.get("unavailable_reason")
-        if capture_parity and isinstance(parity_out.get("capture"), dict):
-            parity_stream_id, parity_trace_summary = parity_trace_store.register_capture(
-                view=request.view,
-                side="reference",
-                parity_capture=parity_out["capture"],
-                audio_sha256=parity_out.get("audio_sha256", ""),
-                preprocessing={
-                    "source_rate_hz": parity_out.get("source_rate_hz", asset.audio_sample_rate),
-                    "resampled_rate_hz": 16000,
-                    "downmix": "mono_direct",
-                    "per_window_normalization": False,
-                    "trim_offset_samples": 0,
-                },
-                display={
-                    "hint_model": None,
-                    "playback_rate": 1.0,
-                    "reference_source": reference_source,
-                },
+        parity_stream_id, parity_trace_summary, parity_unavailable_reason = (
+            _register_reference_parity(
+                request.view,
+                reference_source,
+                asset,
+                parity_out,
+                capture_parity=capture_parity,
             )
-
+        )
         return ReferenceAnimationResponse(
-            audio_base64=audio_b64,
+            audio_base64=base64.b64encode(asset.audio_bytes).decode("utf-8"),
             audio_sample_rate=asset.audio_sample_rate,
             audio_duration_seconds=asset.audio_duration,
             audio_format=asset.audio_format,
@@ -379,7 +396,6 @@ async def generate_reference_animation(
             alignment=alignment_data,
             alignment_warning=alignment_warn,
         )
-
     except HTTPException:
         raise
     except Exception as e:

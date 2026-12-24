@@ -64,10 +64,7 @@ def write_dummy_wav(
     else:
         sr = sample_rate
         arr = np.asarray(waveform)
-        if arr.dtype == np.int16:
-            pcm = arr
-        else:
-            pcm = (np.clip(arr, -1.0, 1.0) * 32767.0).astype(np.int16)
+        pcm = arr if arr.dtype == np.int16 else (np.clip(arr, -1.0, 1.0) * 32767.0).astype(np.int16)
 
     path.parent.mkdir(parents=True, exist_ok=True)
     wavfile.write(str(path), sr, pcm)

@@ -42,12 +42,12 @@ async def test_partial_result_retains_diagnostic() -> None:
         ),
         patch(
             "app.api.analyze.try_primary_ssl_analysis",
-            side_effect=SSLAnalysisError("missing R4 weights"),
+            side_effect=SSLAnalysisError("missing R6 weights"),
         ),
     ):
         analyzer.return_value.analyze_complete.return_value = None
         result = await _run_analysis_pipeline("unused.wav", "hello", "diagnostic-123")
     assert result["success"] is False
     assert result["status"] == "partial"
-    assert "missing R4 weights" in result["ssl_warning"]
+    assert "missing R6 weights" in result["ssl_warning"]
     assert "diagnostic-123" in result["ssl_warning"]

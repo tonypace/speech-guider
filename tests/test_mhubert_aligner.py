@@ -144,7 +144,7 @@ def test_viterbi_ctc_align_monotonic_boundaries_and_gop_monotonicity() -> None:
 
 @pytest.mark.skipif(not HAS_MHUBERT, reason="mHuBERT-147 + ctc_v1 assets not staged")
 def test_real_mhubert_forced_alignment_on_speech_fixture() -> None:
-    wav_path = Path("external/R5_CoreML_Export_v1/fixtures/ffes0_001_val/audio.wav")
+    wav_path = Path("external/R6_CoreML_Export_v1/fixtures/ffes0_001_val/audio.wav")
     if not wav_path.is_file():
         pytest.skip("Fixture audio not found")
     audio, sr = sf.read(wav_path, dtype="float32")

@@ -1,4 +1,4 @@
-"""Pre-baked offline reference audio & R5 articulatory frames for canned passages."""
+"""Pre-baked offline reference audio & R6 articulatory frames for canned passages."""
 
 from __future__ import annotations
 

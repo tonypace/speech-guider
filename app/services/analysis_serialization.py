@@ -212,17 +212,14 @@ def generate_comprehensive_feedback(
     diagnostics_payload: dict[str, Any] | None = None,
     *,
     ssl_available: bool = True,
-    contact_augmentation: str | None = None,
 ) -> str:
     """Generate comprehensive student-facing HTML feedback directly from structured flags."""
     sections: list[str] = []
-
-    if not ssl_available:
-        headline = "Mouth animation unavailable; prosody feedback only"
-    elif contact_augmentation == "enabled":
-        headline = "Your mouth movement was captured (tongue contact enhanced)"
-    else:
-        headline = "Your mouth movement was captured"
+    headline = (
+        "Your mouth movement was captured"
+        if ssl_available
+        else "Mouth animation unavailable; prosody feedback only"
+    )
 
     if diagnostics_payload and diagnostics_payload.get("status") == "available":
         flagged = int(diagnostics_payload.get("flagged_count", 0))
@@ -261,12 +258,4 @@ def generate_comprehensive_feedback(
             sections.append(f"  {_get_npvi_label(npvi)} — {_get_npvi_coaching(npvi)}")
             sections.append(_build_npvi_bar_html(npvi))
 
-    if contact_augmentation == "unavailable" and ssl_available:
-        result = "<br>".join(sections)
-        result += (
-            '<br><span class="text-xs text-amber-700">'
-            "Tongue contact enhancement unavailable; using standard model."
-            "</span>"
-        )
-        return result
     return "<br>".join(sections)

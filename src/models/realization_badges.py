@@ -1,4 +1,4 @@
-"""Pure-JSON Stage 5 realization badge scorer for R5 articulatory + bypass spans."""
+"""Pure-JSON Stage 5 realization badge scorer for articulatory + bypass spans."""
 
 from __future__ import annotations
 
@@ -10,7 +10,7 @@ from typing import Any, cast
 
 import numpy as np
 
-R5_CHANNELS_11: tuple[str, ...] = (
+BADGE_CHANNELS_11: tuple[str, ...] = (
     "LP",
     "LA",
     "TTCL",
@@ -27,7 +27,7 @@ R5_CHANNELS_11: tuple[str, ...] = (
 
 @dataclass(frozen=True)
 class BadgeEvaluation:
-    """Result of evaluating one R5 Stage 5 realization badge on an aligned span."""
+    """Result of evaluating one Stage 5 realization badge on an aligned span."""
 
     badge_id: str
     probability: float
@@ -98,7 +98,7 @@ def extract_stage5_features(
     }
 
     channel_means: dict[str, float] = {}
-    for idx, ch in enumerate(R5_CHANNELS_11):
+    for idx, ch in enumerate(BADGE_CHANNELS_11):
         col = core_tv[:, idx]
         col_mean = float(np.mean(col))
         post_mean = float(np.mean(post_tv[:, idx]))
@@ -143,18 +143,25 @@ def extract_stage5_features(
     return feats
 
 
-class R5Stage5Badges:
-    """Pure-JSON scorer for `weights/realization_badges_v1.json`."""
+SUPPORTED_BADGE_FORMATS: frozenset[str] = frozenset(
+    {"r6_stage5_realization_badges_v1", "r5_stage5_realization_badges_v1"}
+)
+
+
+class RealizationBadges:
+    """Pure-JSON scorer for Stage 5 realization badge manifests."""
 
     def __init__(self, payload: dict[str, Any]) -> None:
-        if payload.get("format_version") != "r5_stage5_realization_badges_v1":
-            raise ValueError(f"Unsupported R5 badge format: {payload.get('format_version')}")
+        if payload.get("format_version") not in SUPPORTED_BADGE_FORMATS:
+            raise ValueError(
+                f"Unsupported realization badge format: {payload.get('format_version')}"
+            )
         self.payload = payload
         self.badges: dict[str, dict[str, Any]] = payload.get("badges", {})
         self.realization_head: dict[str, Any] = payload.get("realization_head", {})
 
     @classmethod
-    def from_file(cls, path: Path) -> "R5Stage5Badges":
+    def from_file(cls, path: Path) -> RealizationBadges:
         data = json.loads(path.read_text(encoding="utf-8"))
         return cls(data)
 

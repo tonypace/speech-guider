@@ -92,7 +92,7 @@ export function clearStopWatchdog(owner) {
     owner.stopWatchdogTimer = null;
 }
 
-export function armStopWatchdog(owner, { timeoutMs = 2500, onTimeout }) {
+function armStopWatchdog(owner, { timeoutMs = 2500, onTimeout }) {
     clearStopWatchdog(owner);
     owner.stopWatchdogTimer = setTimeout(() => {
         owner.stopWatchdogTimer = null;

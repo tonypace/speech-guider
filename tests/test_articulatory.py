@@ -105,7 +105,7 @@ def test_consonant_templates() -> None:
     }
     for symbol, template in CONSONANT_TEMPLATES.items():
         assert required_keys == set(template.keys()), f"Template for /{symbol}/ missing keys"
-        assert all(isinstance(v, (int, float)) for v in template.values()), (
+        assert all(isinstance(v, int | float) for v in template.values()), (
             f"Non-numeric value in /{symbol}/"
         )
         assert 0 <= template["lip_aperture"] <= 1, f"LA out of range for /{symbol}/"
@@ -134,7 +134,7 @@ def test_vowel_templates() -> None:
     }
     for symbol, template in VOWEL_TEMPLATES.items():
         assert required_keys == set(template.keys()), f"Template for /{symbol}/ missing keys"
-        assert all(isinstance(v, (int, float)) for v in template.values()), (
+        assert all(isinstance(v, int | float) for v in template.values()), (
             f"Non-numeric value in /{symbol}/"
         )
         assert 0 <= template["lip_aperture"] <= 1, f"LA out of range for /{symbol}/"
@@ -190,7 +190,7 @@ def test_get_animation_params_template_hit() -> None:
     for symbol in ["p", "t", "k", "s", "m", "n", "l", "j", "w", "h"]:
         result = mapper.get_animation_params(symbol)
         assert "lip_aperture" in result
-        assert isinstance(result["lip_aperture"], (int, float))
+        assert isinstance(result["lip_aperture"], int | float)
 
     result_p = mapper.get_animation_params("p")
     assert result_p["lip_aperture"] == 0.0

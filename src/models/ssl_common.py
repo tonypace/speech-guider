@@ -1,6 +1,25 @@
 """Shared SSL backbone config and device utilities."""
 
+import hashlib
 from dataclasses import dataclass
+from pathlib import Path
+
+
+def sha256_file(path: Path) -> str:
+    """Return lowercase hex SHA-256 digest of a file."""
+    with path.open("rb") as file:
+        return hashlib.file_digest(file, "sha256").hexdigest()
+
+
+def parse_sha256sums(sums_path: Path) -> dict[str, str]:
+    """Parse a SHA256SUMS manifest into a mapping of relative paths to hex digests."""
+    hashes: dict[str, str] = {}
+    for line in sums_path.read_text(encoding="utf-8").splitlines():
+        if not line.strip():
+            continue
+        digest, rel = line.split(maxsplit=1)
+        hashes[rel.removeprefix("*").removeprefix("./")] = digest
+    return hashes
 
 
 @dataclass(frozen=True)
@@ -15,11 +34,11 @@ class SSLFeatureConfig:
         target_layer: Layer index to extract features from
     """
 
-    model_name: str = "lengyue233/content-vec-best"
+    model_name: str = "utter-project/mHuBERT-147"
     sample_rate: int = 16000
     frame_rate: int = 50
     feature_dim: int = 768
-    target_layer: int = 7
+    target_layer: int = 8
 
 
 DEFAULT_SSL_FEATURE_CONFIG = SSLFeatureConfig()

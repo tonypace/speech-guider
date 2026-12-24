@@ -24,7 +24,7 @@ function higherSeverity(a, b) {
     return SEVERITY_RANK[a] ? a : 'clear';
 }
 
-export function resolvePhonemeSeverity(phoneme) {
+function resolvePhonemeSeverity(phoneme) {
     if (!phoneme) return 'clear';
     if (SEVERITY_RANK[phoneme.severity] !== undefined) return phoneme.severity;
     if (phoneme.is_error) return 'red';

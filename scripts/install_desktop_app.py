@@ -36,18 +36,15 @@ def _verify(app: Path) -> str:
     if not (resources / "backend/speech-guider-backend").is_file():
         raise ValueError(f"Bundled backend missing: {app}")
     assets = resources / "assets"
-    if (
-        not (assets / "SHA256SUMS").is_file()
-        or not all((assets / name).is_dir() for name in ("r4", "mhubert-147", "omnivoice"))
-        or not any((assets / name).is_dir() for name in ("r6", "r5"))
+    if not (assets / "SHA256SUMS").is_file() or not all(
+        (assets / name).is_dir() for name in ("r6", "mhubert-147", "omnivoice")
     ):
         raise ValueError(f"Model-bundled app required: {app}")
     _run("/usr/bin/codesign", "--verify", "--deep", "--strict", app)
     return version
 
 
-def install_app(source: Path, destination: Path, expected_version: str | None = None) -> str:
-    """Stage beside the destination, verify, then replace with rollback on failure."""
+def _validate_install_paths(source: Path, destination: Path) -> tuple[Path, Path]:
     source = source.expanduser().resolve(strict=True)
     destination = destination.expanduser().absolute()
     if destination.is_symlink():
@@ -57,6 +54,29 @@ def install_app(source: Path, destination: Path, expected_version: str | None = 
         raise ValueError("Use distinct source and destination app bundles.")
     if destination.is_relative_to(source) or source.is_relative_to(destination):
         raise ValueError("Source and destination must not contain each other.")
+    return source, destination
+
+
+def _swap_with_rollback(staged: Path, destination: Path, backup: Path) -> None:
+    if destination.exists():
+        _identity(destination)
+        destination.rename(backup)
+    moved_new = False
+    try:
+        staged.rename(destination)
+        moved_new = True
+        _verify(destination)
+    except (OSError, subprocess.SubprocessError, ValueError):
+        if moved_new and destination.exists():
+            shutil.rmtree(destination)
+        if backup.exists():
+            backup.rename(destination)
+        raise
+
+
+def install_app(source: Path, destination: Path, expected_version: str | None = None) -> str:
+    """Stage beside the destination, verify, then replace with rollback on failure."""
+    source, destination = _validate_install_paths(source, destination)
     version = _verify(source)
     if expected_version is not None and version != expected_version:
         raise ValueError(
@@ -66,28 +86,14 @@ def install_app(source: Path, destination: Path, expected_version: str | None = 
         _identity(destination)
     destination.parent.mkdir(parents=True, exist_ok=True)
     work = Path(tempfile.mkdtemp(prefix=".speech-guider-install-", dir=destination.parent))
-    staged = work / destination.name
-    backup = work / "previous.app"
+    staged, backup = work / destination.name, work / "previous.app"
     installed = False
     try:
         _run("/usr/bin/ditto", source, staged)
         if _verify(staged) != version:
             raise ValueError("Staged app version differs from the built app.")
-        if destination.exists():
-            _identity(destination)
-            destination.rename(backup)
-        moved_new = False
-        try:
-            staged.rename(destination)
-            moved_new = True
-            _verify(destination)
-            installed = True
-        except (OSError, subprocess.SubprocessError, ValueError):
-            if moved_new and destination.exists():
-                shutil.rmtree(destination)
-            if backup.exists():
-                backup.rename(destination)
-            raise
+        _swap_with_rollback(staged, destination, backup)
+        installed = True
     finally:
         # A failed rollback must leave its recovery copy intact.
         if installed or not backup.exists():

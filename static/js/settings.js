@@ -470,12 +470,6 @@ function createMicTestController({
 function initializeSettings() {
     const form = document.getElementById('settings-form');
     if (!form) return;
-    const contact = document.getElementById('settings-contact');
-    const lip = document.getElementById('settings-lip');
-    const calibrate = document.getElementById('settings-calibrate');
-    const labiodental = document.getElementById('settings-labiodental');
-    const dental = document.getElementById('settings-dental');
-    const silenceMode = document.getElementById('settings-silence-mode');
     const enabled = document.getElementById('settings-mic-enabled');
     const devices = document.getElementById('settings-mic-device');
     const refresh = document.getElementById('settings-refresh-devices');
@@ -498,14 +492,6 @@ function initializeSettings() {
 
     let micController;
     const draft = () => ({
-        contact_enabled: contact.checked,
-        lip_enabled: lip ? lip.checked : (getSettings().lip_enabled !== false),
-        calibrate_enabled: calibrate ? calibrate.checked : (getSettings().calibrate_enabled !== false),
-        labiodental_enabled: labiodental ? labiodental.checked : (getSettings().labiodental_enabled !== false),
-        dental_enabled: dental ? dental.checked : Boolean(getSettings().dental_enabled),
-        silence_mode: silenceMode
-            ? (['off', 'reviewed', 'expanded'].includes(silenceMode.value) ? silenceMode.value : 'reviewed')
-            : (getSettings().silence_mode || 'reviewed'),
         microphone_enabled: enabled.checked,
         microphone_device_id: devices.value,
         microphone_label: micController.resolveSelectedLabel(),
@@ -579,42 +565,13 @@ function initializeSettings() {
         }
     });
 
-    const updateArticulationControls = () => {
-        const disabled = !contact.checked;
-        if (lip) lip.disabled = disabled;
-        if (calibrate) calibrate.disabled = disabled;
-        if (labiodental) labiodental.disabled = disabled;
-        if (dental) dental.disabled = disabled;
-        if (silenceMode) silenceMode.disabled = disabled;
-    };
-    contact.addEventListener('change', () => {
-        updateArticulationControls();
-        void persistSettings();
-    });
-    for (const control of [lip, calibrate, labiodental, dental, silenceMode]) {
-        control?.addEventListener('change', () => {
-            void persistSettings();
-        });
-    }
-
     const settings = getSettings();
-    contact.checked = Boolean(settings.contact_enabled);
-    if (lip) lip.checked = settings.lip_enabled !== false;
-    if (calibrate) calibrate.checked = settings.calibrate_enabled !== false;
-    if (labiodental) labiodental.checked = settings.labiodental_enabled !== false;
-    if (dental) dental.checked = Boolean(settings.dental_enabled);
-    if (silenceMode) {
-        silenceMode.value = ['off', 'reviewed', 'expanded'].includes(settings.silence_mode)
-            ? settings.silence_mode
-            : 'reviewed';
-    }
     enabled.checked = settings.microphone_enabled !== false;
     if (remoteEnabled) remoteEnabled.checked = settings.remote_enabled !== false;
     if (remoteRecordMode) remoteRecordMode.value = settings.remote_record_mode === 'hold' ? 'hold' : 'toggle';
     for (const action of REMOTE_ACTIONS) {
         remoteBindings[action] = normalizeRemoteKey(settings.remote_bindings?.[action] || '');
     }
-    updateArticulationControls();
     micController.updateMicrophoneControls();
     remoteController.renderRemoteBindings();
     void remoteController.refreshMacosPermission(false);

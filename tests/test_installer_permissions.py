@@ -5,7 +5,7 @@ from pathlib import Path
 
 import pytest
 
-from scripts.build_desktop_installer import _copy, _stage_mhubert, _stage_r5
+from scripts.build_desktop_installer import _copy, _stage_mhubert, _stage_r6
 
 
 @pytest.mark.parametrize("executable, expected_mode", [(False, 0o644), (True, 0o755)])
@@ -22,7 +22,7 @@ def test_owner_only_source_becomes_accessible(
     assert source.stat().st_mode & 0o777 == 0o700
 
 
-@pytest.mark.parametrize("stage", [_stage_r5, _stage_mhubert])
+@pytest.mark.parametrize("stage", [_stage_r6, _stage_mhubert])
 def test_incomplete_models_fail_packaging(
     tmp_path: Path, stage: Callable[[Path, Path], None]
 ) -> None:

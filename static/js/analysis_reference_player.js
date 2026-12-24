@@ -2,7 +2,7 @@ import { DEFAULT_STATE, SvgArticulatoryRenderer } from './svg_articulatory_rende
 import { mappedReferenceTime, referenceTimeMap, selectContext, wholeContext } from './analysis_timing.js';
 import { stretchReference } from './audio_timewarp.js';
 import { encodePcmWav } from './audio_conversion.js';
-import { createDisplayTrace } from './r5_display_trace.js';
+import { createDisplayTrace } from './parity_display_trace.js';
 
 /** One native media clock drives both mouths; cached mono clips select the voice. */
 export class AnalysisReferencePlayer {

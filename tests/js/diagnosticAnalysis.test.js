@@ -73,7 +73,7 @@ describe('Diagnostic Analysis Tab UI', () => {
         const mockResult = {
             success: true,
             feedback: '<strong>Pronunciation:</strong> Articulatory trajectory captured',
-            integration_meta: { model_version: 'r5' },
+            integration_meta: { model_version: 'r6' },
             ssl_trajectory: {
                 frame_rate: 50,
                 frames: Array.from({ length: 60 }, () => ({ lip_aperture: 0.3 })),
@@ -127,7 +127,7 @@ describe('Diagnostic Analysis Tab UI', () => {
         expect(document.getElementById('syllable-diff-card')).not.toBeNull();
         expect(document.getElementById('articulatory-section')).toBeNull();
         expect(window.currentErrors).toHaveLength(1);
-        expect(document.body.textContent).toContain('R5 audio-based estimate');
+        expect(document.body.textContent).toContain('R6 audio-based estimate');
 
         const wordBtn = Array.from(document.querySelectorAll('#pronunciation-diagnostics-grid button'))
             .find((b) => b.textContent.includes('Thursday'));
@@ -162,7 +162,7 @@ describe('Diagnostic Analysis Tab UI', () => {
         const mockResult = {
             success: true,
             feedback: '<strong>Pronunciation:</strong> ok',
-            integration_meta: { model_version: 'r5' },
+            integration_meta: { model_version: 'r6' },
             ssl_trajectory: {
                 frame_rate: 50,
                 frames: Array.from({ length: 100 }, (_, idx) => ({ lip_aperture: idx * 0.01 })),
@@ -251,7 +251,7 @@ describe('Diagnostic Analysis Tab UI', () => {
         const mockResult = {
             success: true,
             feedback: '<strong>Pronunciation:</strong> ok',
-            integration_meta: { model_version: 'r5' },
+            integration_meta: { model_version: 'r6' },
             ssl_trajectory: {
                 frame_rate: 50,
                 frames: Array.from({ length: 80 }, (_, idx) => ({ lip_aperture: idx * 0.01 })),

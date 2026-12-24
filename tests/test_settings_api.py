@@ -30,23 +30,11 @@ def _extract_rendered_settings(html: str) -> dict[str, Any]:
     return payload
 
 
-def test_root_renders_default_settings_and_contact_availability(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    bundle = tmp_path / "r4"
-    bundle.mkdir(parents=True)
-    monkeypatch.setenv("SSL_AAI_BUNDLE_PATH", str(bundle))
-
+def test_root_renders_default_settings() -> None:
     with TestClient(app) as client:
         response = client.get("/")
         assert response.status_code == 200
         assert _extract_rendered_settings(response.text) == {
-            "contact_enabled": False,
-            "lip_enabled": True,
-            "calibrate_enabled": True,
-            "labiodental_enabled": True,
-            "dental_enabled": False,
-            "silence_mode": "reviewed",
             "microphone_enabled": True,
             "microphone_device_id": "",
             "microphone_label": "",
@@ -59,39 +47,11 @@ def test_root_renders_default_settings_and_contact_availability(
                 "speed_down": "",
             },
             "parity_trace_enabled": True,
-            "contact_available": False,
-            "lip_available": False,
-            "calibrate_available": False,
-            "labiodental_available": False,
-            "dental_available": False,
-            "silence_available": False,
         }
-        assert "Contact weights are missing." in response.text
-
-        contact_weights = bundle / "weights" / "contact.pt"
-        contact_weights.parent.mkdir(parents=True, exist_ok=True)
-        contact_weights.write_bytes(b"weights")
-
-        with_contact = client.get("/")
-        assert with_contact.status_code == 200
-        assert _extract_rendered_settings(with_contact.text)["contact_available"] is True
 
 
-def test_put_settings_persists_to_disk_and_renders_on_get(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    bundle = tmp_path / "r4"
-    (bundle / "weights").mkdir(parents=True)
-    (bundle / "weights" / "contact.pt").write_bytes(b"weights")
-    monkeypatch.setenv("SSL_AAI_BUNDLE_PATH", str(bundle))
-
+def test_put_settings_persists_to_disk_and_renders_on_get(tmp_path: Path) -> None:
     requested = {
-        "contact_enabled": False,
-        "lip_enabled": False,
-        "calibrate_enabled": True,
-        "labiodental_enabled": False,
-        "dental_enabled": True,
-        "silence_mode": "expanded",
         "microphone_enabled": False,
         "microphone_device_id": "usb-mic-01",
         "microphone_label": "Studio USB Mic",
@@ -105,19 +65,11 @@ def test_put_settings_persists_to_disk_and_renders_on_get(
         },
         "parity_trace_enabled": True,
     }
-    expected_availability = {
-        "contact_available": True,
-        "lip_available": False,
-        "calibrate_available": False,
-        "labiodental_available": False,
-        "dental_available": False,
-        "silence_available": False,
-    }
 
     with TestClient(app) as client:
         put_response = client.put("/api/settings", json=requested)
         assert put_response.status_code == 200
-        assert put_response.json() == {**requested, **expected_availability}
+        assert put_response.json() == requested
 
         persisted_path = tmp_path / "settings.json"
         assert persisted_path.is_file()
@@ -125,16 +77,12 @@ def test_put_settings_persists_to_disk_and_renders_on_get(
 
         home_response = client.get("/")
         assert home_response.status_code == 200
-        assert _extract_rendered_settings(home_response.text) == {
-            **requested,
-            **expected_availability,
-        }
+        assert _extract_rendered_settings(home_response.text) == requested
 
 
 @pytest.mark.parametrize("field", ["microphone_device_id", "microphone_label"])
 def test_put_settings_rejects_oversized_strings_with_422(tmp_path: Path, field: str) -> None:
     payload = {
-        "contact_enabled": True,
         "microphone_enabled": True,
         "microphone_device_id": "mic-1",
         "microphone_label": "Mic 1",
@@ -150,7 +98,6 @@ def test_put_settings_rejects_oversized_strings_with_422(tmp_path: Path, field: 
 
 def test_put_settings_accepts_max_length_and_reports_write_errors() -> None:
     valid_payload = {
-        "contact_enabled": True,
         "microphone_enabled": True,
         "microphone_device_id": "d" * 512,
         "microphone_label": "l" * 512,
@@ -171,7 +118,7 @@ def test_put_settings_accepts_max_length_and_reports_write_errors() -> None:
     [
         "{not valid json",
         json.dumps({"microphone_label": "x" * 513}),
-        json.dumps({"contact_enabled": ["bad-type"]}),
+        json.dumps({"microphone_enabled": ["bad-type"]}),
     ],
 )
 def test_recovers_from_malformed_or_invalid_settings_json(
@@ -186,15 +133,12 @@ def test_recovers_from_malformed_or_invalid_settings_json(
         response = client.get("/")
         assert response.status_code == 200
         rendered = _extract_rendered_settings(response.text)
-        assert rendered["contact_enabled"] is False
         assert rendered["microphone_enabled"] is True
         assert rendered["microphone_device_id"] == ""
         assert rendered["microphone_label"] == ""
 
 
 def test_recovers_from_unreadable_settings_file(tmp_path: Path) -> None:
-    # A directory at settings.json raises IsADirectoryError (OSError) on read_bytes()
-    # reliably regardless of filesystem/user permissions.
     (tmp_path / "settings.json").mkdir()
 
     loaded = settings_api.load_settings()
@@ -207,9 +151,14 @@ def test_recovers_from_unreadable_settings_file(tmp_path: Path) -> None:
         assert rendered["microphone_device_id"] == ""
 
 
-def test_loads_legacy_settings_json_without_remote_fields(tmp_path: Path) -> None:
+def test_loads_legacy_settings_json_ignoring_removed_r4_keys(tmp_path: Path) -> None:
     legacy = {
-        "contact_enabled": False,
+        "contact_enabled": True,
+        "lip_enabled": False,
+        "calibrate_enabled": True,
+        "labiodental_enabled": False,
+        "dental_enabled": True,
+        "silence_mode": "expanded",
         "microphone_enabled": True,
         "microphone_device_id": "mic-1",
         "microphone_label": "Legacy Mic",
@@ -217,7 +166,9 @@ def test_loads_legacy_settings_json_without_remote_fields(tmp_path: Path) -> Non
     (tmp_path / "settings.json").write_text(json.dumps(legacy), encoding="utf-8")
 
     loaded = settings_api.load_settings()
-    assert loaded.contact_enabled is False
+    assert loaded.microphone_enabled is True
+    assert loaded.microphone_device_id == "mic-1"
+    assert loaded.microphone_label == "Legacy Mic"
     assert loaded.remote_enabled is True
     assert loaded.remote_record_mode == "toggle"
     assert loaded.remote_bindings == settings_api.RemoteBindings()

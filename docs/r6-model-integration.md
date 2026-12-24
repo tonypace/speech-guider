@@ -1,6 +1,6 @@
 # R6 Articulatory Model Integration (`R6_CoreML_Export_v1`)
 
-Analysis and Comparison Lab support the R6 streaming articulatory bundle (`external/R6_CoreML_Export_v1/`) with automatic precedence `R6 > R5 > R4` when `SSL_AAI_MODEL_VERSION=auto`.
+Analysis and Comparison Lab use the R6 streaming articulatory bundle (`external/R6_CoreML_Export_v1/`).
 
 ## Model & Streaming Contract
 - **Encoder:** `utter-project/mHuBERT-147` layers 1–8 (`do_normalize = false`, `rms_floor_dbfs = -55.0` — raw unnormalized mono float32 audio in `[-1, 1]`) + 43-d `StaticConvAcousticBypass`.
@@ -19,7 +19,7 @@ Analysis and Comparison Lab support the R6 streaming articulatory bundle (`exter
 ## Environment Variables
 | Variable | Default | Behavior |
 | --- | --- | --- |
-| `SSL_AAI_MODEL_VERSION` | `auto` | `auto` selects `r6 > r5 > r4` by bundle availability (explicit `R6_BUNDLE_PATH` / `R5_BUNDLE_PATH` / `SSL_AAI_BUNDLE_PATH` overrides win); set `r6`, `r5`, or `r4` to force. |
+| `SSL_AAI_MODEL_VERSION` | `auto` | Accepts `auto` or `r6` (R6-only runtime). |
 | `R6_BUNDLE_PATH` | `external/R6_CoreML_Export_v1` | Overrides the R6 bundle directory. |
 | `R6_RUNTIME_BACKEND` | `auto` | `auto`, `coreml_split`, `torchscript`, or `onnx`. |
 | `R6_COREML_COMPUTE_UNITS` | `ALL` | `ALL`, `CPU_AND_GPU`, `CPU_AND_NE`, or `CPU_ONLY`. |

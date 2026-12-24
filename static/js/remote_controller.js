@@ -9,7 +9,7 @@ export const DEFAULT_REMOTE_BINDINGS = {
     speed_down: '',
 };
 
-export const MEDIA_KEYS = new Set([
+const MEDIA_KEYS = new Set([
     'AudioVolumeUp',
     'AudioVolumeDown',
     'AudioVolumeMute',

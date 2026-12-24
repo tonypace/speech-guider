@@ -1,19 +1,14 @@
-"""Tests for R5 parity trace capture, audio quality telemetry, and R6 intake export."""
+"""Tests for R6 parity trace capture, audio quality telemetry, and R6 intake export."""
 
 from __future__ import annotations
 
-import importlib.util
 import json
-import sys
 import wave
 from io import BytesIO
 from pathlib import Path
-from typing import Any
 
 import numpy as np
 import pytest
-import soundfile as sf
-import torch
 from fastapi.testclient import TestClient
 
 from app.main import app
@@ -34,11 +29,6 @@ from app.services.r6_intake import (
     validate_intake_directory,
     write_intake_capture,
 )
-from src.models.r5_predictor import DEFAULT_R5_BUNDLE, R5AAIPredictor
-
-BUG_REPORT_DIR = Path.home() / "Builds and Artifacts" / "R5_Apple_Silicon_Bug_Report_v1"
-HAS_R5_BUNDLE = (DEFAULT_R5_BUNDLE / "configs" / "r5_streaming_contract.json").is_file()
-HAS_BUG_REPORT_PKG = (BUG_REPORT_DIR / "r5_report.py").is_file()
 
 
 def _make_pcm16_wav_bytes(samples: np.ndarray, sample_rate: int = 16000) -> bytes:
@@ -70,15 +60,15 @@ def test_parity_trace_packet_clock_serialization_and_store() -> None:
         committed_11ch=committed,
         packets=packets,
     )
-    assert f"r5_parity/{stream_id}/build.json" in files
-    assert f"r5_parity/{stream_id}/input_pcm.npy" in files
-    assert f"r5_parity/{stream_id}/raw_windows.npy" in files
-    assert f"r5_parity/{stream_id}/committed_11ch.npy" in files
-    assert f"r5_parity/{stream_id}/packet_index.json" in files
+    assert f"r6_parity/{stream_id}/build.json" in files
+    assert f"r6_parity/{stream_id}/input_pcm.npy" in files
+    assert f"r6_parity/{stream_id}/raw_windows.npy" in files
+    assert f"r6_parity/{stream_id}/committed_11ch.npy" in files
+    assert f"r6_parity/{stream_id}/packet_index.json" in files
 
     bad_packets = [dict(packets[0]), dict(packets[1])]
     bad_packets[1]["center_samples"] = [c + 1 for c in bad_packets[1]["center_samples"]]
-    with pytest.raises(ValueError, match="ordered R5 centers"):
+    with pytest.raises(ValueError, match="ordered R6 centers"):
         decoder_attachments(
             stream_id=stream_id,
             build={},
@@ -279,9 +269,9 @@ def test_large_parity_file_exports_without_multipart_text_limit(
         result = response.json()
         assert result["parity_trace"]["missing_reasons"] == []
         packet = Path(result["packet_dir"])
-        saved = json.loads((packet / "r5_parity" / stream_id / "display_frames.json").read_text())
+        saved = json.loads((packet / "r6_parity" / stream_id / "display_frames.json").read_text())
         assert saved == display
-        assert (packet / "r5_parity" / stream_id / "committed_11ch.npy").is_file()
+        assert (packet / "r6_parity" / stream_id / "committed_11ch.npy").is_file()
     finally:
         parity_trace_store.clear_all()
 
@@ -310,149 +300,6 @@ def test_parity_file_rejects_oversize_upload(
     )
     assert response.status_code == 413
     assert not list(tmp_path.iterdir())
-
-
-@pytest.mark.skipif(
-    not (HAS_R5_BUNDLE and HAS_BUG_REPORT_PKG),
-    reason="R5 bundle or R5_Apple_Silicon_Bug_Report_v1 package not staged",
-)
-def test_r5_fixed_fixture_parity_export_matches_apple_viewer_contract(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    monkeypatch.setenv("SPEECH_GUIDER_FEEDBACK_DIR", str(tmp_path))
-    parity_trace_store.clear_all()
-
-    fixture_wav = BUG_REPORT_DIR / "fixture" / "fixtures" / "ffes0_001_val" / "audio.wav"
-    audio_bytes = fixture_wav.read_bytes()
-    audio_data, sr = sf.read(fixture_wav, dtype="float32")
-    assert sr == 16000
-
-    predictor = R5AAIPredictor(bundle_path=DEFAULT_R5_BUNDLE)
-    predictor.load()
-    try:
-        if predictor.active_backend != "coreml_split":
-            pytest.skip("Fixed-fixture viewer check requires native Apple Silicon Core ML backend")
-        pred = predictor.predict_with_metadata(
-            torch.from_numpy(audio_data), sr, capture_parity=True
-        )
-    finally:
-        predictor.cleanup()
-
-    parity_capture = pred["parity_capture"]
-    stream_id = allocate_stream_id("Analysis", "student")
-    build_meta: dict[str, Any] = {
-        "app_version": "1.0.0",
-        "app_commit": "test",
-        "renderer_sha256": "e051b052",
-        "view": "Analysis",
-        "side": "student",
-        "audio_sha256": sha256_bytes(audio_bytes),
-        "trunk_sha256": parity_capture["trunk_sha256"],
-        "runtime": parity_capture["runtime"],
-        "preprocessing": {
-            "source_rate_hz": 16000,
-            "resampled_rate_hz": 16000,
-            "downmix": "mono_direct",
-            "per_window_normalization": False,
-            "trim_offset_samples": 0,
-        },
-        "display": {"hint_model": None, "playback_rate": 1.0, "reference_source": None},
-    }
-    parity_trace_store.put(
-        ParityCaptureRecord(
-            stream_id=stream_id,
-            view="Analysis",
-            side="student",
-            build=build_meta,
-            input_pcm=parity_capture["input_pcm"],
-            raw_windows=parity_capture["raw_windows"],
-            committed_11ch=parity_capture["committed_11ch"],
-            packets=parity_capture["packets"],
-        )
-    )
-
-    centers = [int(c) for c in pred["center_samples"].tolist()]
-    tvs_9 = pred["tvs"].numpy().tolist()
-    exaggeration = {
-        "enabled": False,
-        "tipFloor": 0.38,
-        "bodyFloor": 0.38,
-        "lipFloor": 0.39,
-        "knee": 0.56,
-        "gamma": 1.85,
-        "winnerGain": 1.15,
-        "maxHalfSpan": 0.045,
-        "showContactHighlight": False,
-    }
-    display_trace = {
-        "schema": PARITY_SCHEMA,
-        "stream_id": stream_id,
-        "view": "Analysis",
-        "side": "student",
-        "dropped_frames": 0,
-        "frames": [
-            {
-                "audio_time_s": center / 16000.0,
-                "playback_rate": 1.0,
-                "selection": {
-                    "left_center_sample": center,
-                    "right_center_sample": center,
-                    "alpha": 0.0,
-                },
-                "svg_input_9ch": [float(v) for v in row],
-                "contact_exaggeration": exaggeration,
-            }
-            for center, row in zip(centers, tvs_9, strict=True)
-        ],
-    }
-
-    client = TestClient(app)
-    resp = client.post(
-        "/api/export-feedback",
-        data={
-            "tab": "analysis",
-            "categories": json.dumps(["Bug report"]),
-            "note": "Fixed fixture parity verification",
-            "target_text": "ffes0_001_val",
-            "payload_json": json.dumps({"contact_exaggeration": exaggeration}),
-            "include_parity_trace": "true",
-            "parity_streams_json": json.dumps(
-                [
-                    {
-                        "stream_id": stream_id,
-                        "view": "Analysis",
-                        "side": "student",
-                        "display_meta": {
-                            "playback_rate": 1.0,
-                            "contact_exaggeration": exaggeration,
-                        },
-                        "display_trace_json": json.dumps(display_trace),
-                    }
-                ]
-            ),
-        },
-        files={"audio": ("ffes0_001_val.wav", audio_bytes, "audio/wav")},
-    )
-    assert resp.status_code == 200
-    packet_dir = Path(resp.json()["packet_dir"])
-    stream_dir = packet_dir / "r5_parity" / stream_id
-
-    sys.path.insert(0, str(BUG_REPORT_DIR))
-    try:
-        spec = importlib.util.spec_from_file_location(
-            "r5_report_ref", BUG_REPORT_DIR / "r5_report.py"
-        )
-        assert spec is not None and spec.loader is not None
-        r5_report_mod = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(r5_report_mod)
-        viewer_capture = r5_report_mod.make_viewer_capture(stream_dir)
-    finally:
-        if str(BUG_REPORT_DIR) in sys.path:
-            sys.path.remove(str(BUG_REPORT_DIR))
-
-    assert len(viewer_capture["frames"]) == 161
-    assert len(viewer_capture["display_frames_9ch"]) == 161
-    assert viewer_capture["display_contact_exaggeration"]["enabled"] is False
 
 
 def test_r6_intake_rejects_corrupt_audio_with_400_and_oversize_with_413(

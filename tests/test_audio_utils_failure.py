@@ -132,9 +132,11 @@ class TestSaveUploadToTemp:
 
         upload = UploadFile(filename="large.wav", file=io.BytesIO(b"1234567890"))
 
-        with patch.object(audio_utils, "MAX_UPLOAD_BYTES", 5):
-            with pytest.raises(audio_utils.AudioConversionError, match="maximum size"):
-                await audio_utils.save_upload_to_temp(upload)
+        with (
+            patch.object(audio_utils, "MAX_UPLOAD_BYTES", 5),
+            pytest.raises(audio_utils.AudioConversionError, match="maximum size"),
+        ):
+            await audio_utils.save_upload_to_temp(upload)
 
     @pytest.mark.asyncio
     async def test_wav_file_skips_conversion(self, dummy_wav_factory: Callable[..., Path]) -> None:

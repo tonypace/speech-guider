@@ -12,7 +12,7 @@ import { convertAudioToWav, encodePcmWav } from './audio_conversion.js';
 import { hasLiveAudioTrack, listen, watchStreamTracks } from './capture_resources.js';
 import { clearStopWatchdog, safeStopMediaRecorder } from './mic_capture.js';
 import { getSettings, microphoneError, openMicrophone } from './microphone.js';
-import { createDisplayTrace } from './r5_display_trace.js';
+import { createDisplayTrace } from './parity_display_trace.js';
 import { SSLComparisonController } from './ssl_comparison_controller.js';
 import { DEFAULT_STATE, SvgArticulatoryRenderer } from './svg_articulatory_renderer.js';
 
@@ -160,22 +160,7 @@ class ComparisonLab {
    */
     setupEventListeners() {
         listen(this, window, 'beforeunload', () => this.destroy());
-        listen(this, window, 'speechguider:settingschange', ({ detail: { previous, next } }) => {
-            const hinterKeys = [
-                'contact_enabled',
-                'lip_enabled',
-                'calibrate_enabled',
-                'labiodental_enabled',
-                'dental_enabled',
-                'silence_mode',
-            ];
-            if (hinterKeys.some((key) => previous[key] !== next[key])) {
-                const text = this.currentTargetText;
-                this.clear();
-                this.currentTargetText = text;
-                this.showReferenceStatus(text ? 'idle' : 'empty');
-                this.showStudentStatus('idle');
-            }
+        listen(this, window, 'speechguider:settingschange', () => {
             this.updateUIState();
         });
         const textInput = document.getElementById('comparison-target-text');

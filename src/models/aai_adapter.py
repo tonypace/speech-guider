@@ -4,20 +4,22 @@ NORMALIZATION MODES:
 --------------------
 | Normalization        | Status                       |
 |----------------------|------------------------------|
-| speaker_z_normalized | Current (ContentVec-L7 + R4) |
+| speaker_z_normalized | Unit-interval [0, 1] rig     |
+| physical_arc_v3      | Current (mHuBERT-L8 + R6)    |
 | robust_01            | Legacy unit-interval [0, 1]  |
 | z_score              | Legacy denormalized via stats|
 | raw                  | Direct physical/unscaled pass|
 
-- speaker_z_normalized: R4 rig values in unit interval, clamped to [0, 1] without denormalization
+- physical_arc_v3 / speaker_z_normalized: Values in unit interval, clamped to [0, 1] without denormalization
 - robust_01: Values already in [0, 1], no denormalization needed
 - z_score: Values in (-inf, +inf), denormalized via AAINormalizationProfile
 
-The adapter handles speaker_z_normalized (current R4), robust_01, and legacy z_score/raw modes.
+The adapter handles physical_arc_v3 (current R6), speaker_z_normalized, robust_01, and legacy z_score/raw modes.
 """
 
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
-from typing import Mapping, Sequence, cast
+from typing import cast
 
 import numpy as np
 
@@ -103,7 +105,7 @@ class AAIConversionMetadata:
         source_name = str(source_dataset).lower() if source_dataset is not None else None
         payload_masked = payload.get("masked_fields", [])
         masked_fields: set[str] = set()
-        if isinstance(payload_masked, Sequence) and not isinstance(payload_masked, (str, bytes)):
+        if isinstance(payload_masked, Sequence) and not isinstance(payload_masked, str | bytes):
             for field_name in cast(Sequence[object], payload_masked):
                 masked_fields.add(str(field_name).upper())
         if source_name in AAI_MASKED_FIELDS_BY_SOURCE:
@@ -519,38 +521,6 @@ def r6_trajectory_to_canonical_frames(
         )
         for i in range(len(arr))
     ]
-
-
-def r4_trajectory_to_canonical_frames(
-    tvs_array: np.ndarray,
-    labiodental_retraction: np.ndarray | Sequence[float] | None = None,
-    sibilance: np.ndarray | Sequence[float] | None = None,
-    *,
-    tongue_tip_pitch: np.ndarray | Sequence[float] | None = None,
-    tongue_blade_constriction_location: np.ndarray | Sequence[float] | None = None,
-    tongue_blade_constriction_degree: np.ndarray | Sequence[float] | None = None,
-) -> list[dict[str, float]]:
-    """Convert an R4/R5/R6 speaker-Z trajectory array (T, 9 or 11) into canonical frames."""
-    if tvs_array.ndim == 2 and tvs_array.shape[1] == 11:
-        tvs_array = tvs_array[:, :9]
-    frames = aai_to_canonical_states_batch(tvs_array, SPEAKER_Z_METADATA)
-    for field_name, values in (
-        ("labiodental_retraction", labiodental_retraction),
-        ("sibilance", sibilance),
-        ("tongue_tip_pitch", tongue_tip_pitch),
-        ("tongue_blade_constriction_location", tongue_blade_constriction_location),
-        ("tongue_blade_constriction_degree", tongue_blade_constriction_degree),
-    ):
-        if values is None:
-            continue
-        arr = np.asarray(values, dtype=np.float32)
-        if len(arr) != len(frames):
-            raise ValueError(
-                f"{field_name} length ({len(arr)}) does not match frames ({len(frames)})"
-            )
-        for frame, val in zip(frames, arr):
-            frame[field_name] = clamp_unit(float(val))
-    return frames
 
 
 def parse_aai_animation_payload(

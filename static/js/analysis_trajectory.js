@@ -1,6 +1,5 @@
 import { DEFAULT_STATE, SvgArticulatoryRenderer } from './svg_articulatory_renderer.js';
-import { getSettings } from './microphone.js';
-import { createDisplayTrace } from './r5_display_trace.js';
+import { createDisplayTrace } from './parity_display_trace.js';
 import { AnalysisReferencePlayer } from './analysis_reference_player.js';
 
 /** Inspect estimated tract states on the recording's sample clock. */
@@ -9,8 +8,6 @@ export function showAnalysisTrajectory(container, trajectory, blob, options = {}
     const rate = trajectory?.frame_rate;
     if (!container || !frames?.length || !(rate > 0)) return () => {};
     let contactEnabled = false;
-    const isR6 = options?.modelVersion === 'r6';
-    const isR5 = options?.modelVersion === 'r5';
     const parityStreamId = typeof options?.parityStreamId === 'string' && options.parityStreamId
         ? options.parityStreamId
         : null;
@@ -18,11 +15,7 @@ export function showAnalysisTrajectory(container, trajectory, blob, options = {}
     const displayTrace = parityCaptureEnabled
         ? createDisplayTrace({ streamId: parityStreamId, view: 'Analysis', side: 'student', maxFrames: 3000 })
         : null;
-    const subtitle = isR6
-        ? 'R6 audio-based estimate, not measured tongue contact or clinical scoring.'
-        : isR5
-            ? 'R5 audio-based estimate, not measured tongue contact or clinical scoring.'
-            : `Audio-based estimate${getSettings().contact_enabled ? ' (tongue contact enhanced)' : ''}, not measured tongue contact or pronunciation scoring.`;
+    const subtitle = 'R6 audio-based estimate, not measured tongue contact or clinical scoring.';
     const section = document.createElement('section');
     const review = Boolean(options.review);
     section.className = review ? 'analysis-estimate-panel' : 'bg-white rounded-lg shadow-md p-6 mb-6 min-h-[calc(100vh-8rem)] flex flex-col';

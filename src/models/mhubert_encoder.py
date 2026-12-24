@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import hashlib
 import logging
 from pathlib import Path
 from threading import RLock
@@ -11,16 +10,16 @@ from typing import Any, cast
 import numpy as np
 import torch
 
-from src.models.ssl_common import clear_torch_device_cache, get_best_torch_device
+from src.models.ssl_common import (
+    clear_torch_device_cache,
+    get_best_torch_device,
+    parse_sha256sums,
+    sha256_file,
+)
 
 logger = logging.getLogger(__name__)
 
 DEFAULT_MHUBERT_BUNDLE = Path(__file__).resolve().parents[2] / "external" / "mhubert-147"
-
-
-def _sha256_file(path: Path) -> str:
-    with path.open("rb") as file:
-        return hashlib.file_digest(file, "sha256").hexdigest()
 
 
 def verify_mhubert_checksums(bundle_path: Path, rel_paths: tuple[str, ...]) -> None:
@@ -28,17 +27,12 @@ def verify_mhubert_checksums(bundle_path: Path, rel_paths: tuple[str, ...]) -> N
     sums_path = bundle_path / "SHA256SUMS"
     if not sums_path.is_file():
         return
-    hashes: dict[str, str] = {}
-    for line in sums_path.read_text(encoding="utf-8").splitlines():
-        if not line.strip():
-            continue
-        digest, rel = line.split(maxsplit=1)
-        hashes[rel.removeprefix("*").removeprefix("./")] = digest
+    hashes = parse_sha256sums(sums_path)
     for rel in rel_paths:
         target = bundle_path / rel
         if not target.is_file():
             raise FileNotFoundError(f"mHuBERT staged asset missing: {target}")
-        if rel in hashes and _sha256_file(target) != hashes[rel]:
+        if rel in hashes and sha256_file(target) != hashes[rel]:
             raise ValueError(f"mHuBERT asset checksum mismatch for {rel}")
 
 

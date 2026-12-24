@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { createDisplayTrace, PARITY_SCHEMA, SVG_INPUT_KEYS } from '../../static/js/r5_display_trace.js';
+import { createDisplayTrace, PARITY_SCHEMA, SVG_INPUT_KEYS } from '../../static/js/parity_display_trace.js';
 import { showAnalysisTrajectory } from '../../static/js/analysis_trajectory.js';
 import { isExact16kMonoPcm16Wav } from '../../static/js/recorder.js';
 
@@ -23,7 +23,7 @@ function make16kMonoPcm16WavBuffer(sampleCount = 320, sampleRate = 16000, channe
     return buffer;
 }
 
-describe('R5 parity telemetry & R6 intake frontend', () => {
+describe('R6 parity telemetry & R6 intake frontend', () => {
     beforeEach(() => {
         document.body.innerHTML = '';
         window.__SPEECH_GUIDER_SETTINGS__ = {
@@ -78,7 +78,7 @@ describe('R5 parity telemetry & R6 intake frontend', () => {
         expect(trace.count()).toBe(2);
         expect(trace.droppedCount()).toBe(1);
         const att = trace.attachment();
-        expect(att.path).toBe('r5_parity/analysis-student-001/display_frames.json');
+        expect(att.path).toBe('r6_parity/analysis-student-001/display_frames.json');
         const parsed = JSON.parse(att.text);
         expect(parsed.schema).toBe(PARITY_SCHEMA);
         expect(parsed.dropped_frames).toBe(1);
@@ -108,7 +108,7 @@ describe('R5 parity telemetry & R6 intake frontend', () => {
             },
             null,
             {
-                modelVersion: 'r5',
+                modelVersion: 'r6',
                 parityStreamId: 'analysis-student-test',
                 parityCaptureEnabled: true,
             },
@@ -184,7 +184,7 @@ describe('R5 parity telemetry & R6 intake frontend', () => {
             null,
             {
                 review: true,
-                modelVersion: 'r5',
+                modelVersion: 'r6',
                 parityStreamId: 'analysis-student-dedup',
                 parityCaptureEnabled: true,
             },

@@ -12,6 +12,7 @@ exclude = [
     "docs",
     "external",
     "omnivoice-tts",
+    "research",
     "node_modules",
     "speech-guider/*",
     ".git",
@@ -26,8 +27,14 @@ exclude = [
 ]
 
 [tool.ruff.lint]
-select = ["E", "F", "W", "I", "N"]
+select = ["E", "F", "W", "I", "N", "B", "SIM", "C4", "UP", "C901"]
 ignore = ["E501"]
+
+[tool.ruff.lint.mccabe]
+max-complexity = 12
+
+[tool.ruff.lint.flake8-bugbear]
+extend-immutable-calls = ["fastapi.File", "fastapi.Form", "fastapi.Query", "fastapi.Depends"]
 
 [tool.mypy]
 python_version = "3.12"
@@ -36,6 +43,7 @@ exclude = [
     "docs/",
     "external/",
     "omnivoice-tts/",
+    "research/",
     "node_modules/",
     "src-tauri/target/",
     "speech-guider/.*",

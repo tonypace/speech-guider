@@ -13,7 +13,7 @@ from collections import OrderedDict
 from copy import deepcopy
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any
 from uuid import uuid4
 
 logger = logging.getLogger(__name__)
@@ -51,7 +51,7 @@ class ComparisonCache:
         max_entries: int = 50,
         default_ttl_seconds: float = 3600.0,
         use_temp_files: bool = True,
-        temp_dir: Optional[Path] = None,
+        temp_dir: Path | None = None,
     ) -> None:
         """Initialize comparison cache.
 
@@ -94,7 +94,7 @@ class ComparisonCache:
         hash_key = hashlib.md5(text_key.encode()).hexdigest()[:16]
         return self.temp_dir / f"ref_audio_{self._file_namespace}_{hash_key}.ogg"
 
-    def get(self, text: str, namespace: str = "") -> Optional[ReferenceAsset]:
+    def get(self, text: str, namespace: str = "") -> ReferenceAsset | None:
         """Retrieve cached reference asset if available and not expired.
 
         Args:
@@ -108,7 +108,7 @@ class ComparisonCache:
         with self._lock:
             return self._get_locked(text_key)
 
-    def _get_locked(self, text_key: str) -> Optional[ReferenceAsset]:
+    def _get_locked(self, text_key: str) -> ReferenceAsset | None:
         if text_key not in self._cache:
             self._misses += 1
             return None
@@ -164,7 +164,7 @@ class ComparisonCache:
         audio_format: str,
         frame_rate: int,
         frames: list[dict[str, Any]],
-        ttl_seconds: Optional[float] = None,
+        ttl_seconds: float | None = None,
         namespace: str = "",
     ) -> ReferenceAsset:
         """Store reference asset in cache.
@@ -312,7 +312,7 @@ class ComparisonCache:
 
 
 # Global cache instance
-_comparison_cache: Optional[ComparisonCache] = None
+_comparison_cache: ComparisonCache | None = None
 _comparison_cache_lock = threading.RLock()
 
 

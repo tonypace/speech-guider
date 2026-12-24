@@ -1,4 +1,4 @@
-"""R5 Apple Silicon parity trace capture, validation, and audio-quality telemetry."""
+"""R6 Apple Silicon parity trace capture, validation, and audio-quality telemetry."""
 
 from __future__ import annotations
 
@@ -10,7 +10,7 @@ import subprocess
 import sys
 import uuid
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from functools import lru_cache
 from io import BytesIO
 from pathlib import Path
@@ -22,9 +22,21 @@ import numpy as np
 from app.version import APP_VERSION
 from src.services.commands import run_command
 
-PARITY_SCHEMA = "speech_guider_r5_parity_report_v1"
-R5_CHANNELS = ("LP", "LA", "TTCL", "TTCD", "TBCL", "TBCD", "VEL", "GLO", "LAT", "BLCL", "BLCD")
-SVG_CHANNELS_9 = R5_CHANNELS[:9]
+PARITY_SCHEMA = "speech_guider_r6_parity_report_v1"
+PARITY_CHANNELS_11 = (
+    "LP",
+    "LA",
+    "TTCL",
+    "TTCD",
+    "TBCL",
+    "TBCD",
+    "VEL",
+    "GLO",
+    "LAT",
+    "BLCL",
+    "BLCD",
+)
+SVG_CHANNELS_9 = PARITY_CHANNELS_11[:9]
 STREAM_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$")
 _SAFE_SLUG_RE = re.compile(r"[^a-z0-9-]+")
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
@@ -127,7 +139,7 @@ def allocate_stream_id(view: str, side: str) -> str:
 
 
 def build_packet_index(num_hops: int, pcm_len: int) -> list[dict[str, Any]]:
-    """Build ordered R5 packet_index entries matching the 19,200/1,600/320 contract."""
+    """Build ordered R6 packet_index entries matching the 19,200/1,600/320 contract."""
     packets: list[dict[str, Any]] = []
     for hop in range(num_hops):
         received = (hop + 2) * 1600
@@ -184,7 +196,7 @@ def _validate_decoder_stream(
     committed_11ch: np.ndarray,
     packets: list[dict[str, Any]],
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray, dict[str, Any]]:
-    """Validate one R5 parity capture stream and return typed arrays + build metadata."""
+    """Validate one R6 parity capture stream and return typed arrays + build metadata."""
     if not STREAM_ID_RE.fullmatch(stream_id):
         raise ValueError("stream_id must be a short filesystem-safe identifier")
     pcm = _f32_array("input_pcm", input_pcm, (None,))
@@ -203,7 +215,7 @@ def _validate_decoder_stream(
         padding_left = _as_sample_index(packet["pad_left"])
         padding_right = _as_sample_index(packet["pad_right"])
         if padding_left + padding_right > 19200:
-            raise ValueError("Padding exceeds the R5 model window")
+            raise ValueError("Padding exceeds the R6 model window")
         centers = packet["center_samples"]
         valid = packet["valid"]
         expected_centers = [(index * 5 + j) * 320 + 160 for j in range(5)]
@@ -215,7 +227,7 @@ def _validate_decoder_stream(
             or centers != expected_centers
             or valid != [x < len(pcm) for x in centers]
         ):
-            raise ValueError("Each packet needs five ordered R5 centers and their valid-tail mask")
+            raise ValueError("Each packet needs five ordered R6 centers and their valid-tail mask")
 
     metadata = {
         **build,
@@ -223,7 +235,7 @@ def _validate_decoder_stream(
         "stream_id": stream_id,
         "sample_rate_hz": 16000,
         "frame_rate_hz": 50,
-        "channels": list(R5_CHANNELS),
+        "channels": list(PARITY_CHANNELS_11),
     }
     return pcm, windows, outputs, metadata
 
@@ -246,7 +258,7 @@ def decoder_attachments(
         committed_11ch=committed_11ch,
         packets=packets,
     )
-    prefix = f"r5_parity/{stream_id}"
+    prefix = f"r6_parity/{stream_id}"
     return {
         f"{prefix}/build.json": json_bytes(metadata),
         f"{prefix}/input_pcm.npy": npy_bytes(pcm),
@@ -275,7 +287,7 @@ def write_decoder_attachments(
         committed_11ch=committed_11ch,
         packets=packets,
     )
-    prefix = f"r5_parity/{stream_id}"
+    prefix = f"r6_parity/{stream_id}"
     stream_dir = packet_dir / prefix
     stream_dir.mkdir(parents=True, exist_ok=True)
     (stream_dir / "build.json").write_bytes(json_bytes(metadata))
@@ -319,7 +331,7 @@ def validate_display_trace_text(raw_text: str, expected_stream_id: str) -> bytes
             or left < 0
             or left > right
             or isinstance(alpha, bool)
-            or not isinstance(alpha, (int, float))
+            or not isinstance(alpha, int | float)
             or not np.isfinite(alpha)
             or alpha < 0
             or alpha > 1
@@ -330,7 +342,7 @@ def validate_display_trace_text(raw_text: str, expected_stream_id: str) -> bytes
             not isinstance(values, list)
             or len(values) != 9
             or any(
-                isinstance(v, bool) or not isinstance(v, (int, float)) or not np.isfinite(v)
+                isinstance(v, bool) or not isinstance(v, int | float) or not np.isfinite(v)
                 for v in values
             )
         ):
@@ -398,7 +410,7 @@ class ParityCaptureRecord:
     raw_windows: np.ndarray
     committed_11ch: np.ndarray
     packets: list[dict[str, Any]]
-    created_at_utc: str = field(default_factory=lambda: datetime.now(timezone.utc).isoformat())
+    created_at_utc: str = field(default_factory=lambda: datetime.now(UTC).isoformat())
 
 
 class ParityTraceStore:

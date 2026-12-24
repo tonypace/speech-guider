@@ -11,7 +11,7 @@ function fallbackExaggeration() {
     return { enabled: false, showContactHighlight: false };
 }
 
-export function collectTabContext(tabName) {
+function collectTabContext(tabName) {
     const clientTelemetry = window.__SPEECH_GUIDER_TELEMETRY__ || null;
     const micLabel = getSettings().microphone_label || '';
 
@@ -75,7 +75,7 @@ export function collectTabContext(tabName) {
                 mic_label: micLabel,
             },
             parityStreams: [],
-            parityUnavailableReason: 'R5 parity capture applies to Analysis and Comparison Lab views.',
+            parityUnavailableReason: 'R6 parity capture applies to Analysis and Comparison Lab views.',
         };
     }
 

@@ -9,7 +9,7 @@ import tempfile
 import wave
 from pathlib import Path
 from threading import Event
-from typing import Annotated, Literal
+from typing import Annotated, Any, Literal
 from uuid import UUID, uuid4
 
 from fastapi import APIRouter, Form, HTTPException, Request, UploadFile
@@ -102,7 +102,7 @@ class Rehearsal(BaseModel):
     def validate_cues(self) -> "Rehearsal":
         if len(self.cues) != len(self.phrases):
             raise ValueError("Set timings for all phrases.")
-        if any(b.start < a.end for a, b in zip(self.cues, self.cues[1:])):
+        if any(b.start < a.end for a, b in zip(self.cues, self.cues[1:], strict=False)):
             raise ValueError("Phrase timings overlap or are out of order.")
         indices = [
             *self.endings,
@@ -354,83 +354,8 @@ async def delete(item_id: UUID) -> Response:
     return Response(status_code=204)
 
 
-def _measure(phrase: str, learner: bytes, model: bytes) -> PhraseEvidence:
-    import numpy as np
-    import parselmouth  # type: ignore[import-untyped]
-    import soundfile as sf
-
-    from app.utils.audio import load_audio_tensor
-    from src.models.pronunciation_diagnostics import evaluate_pronunciation_diagnostics
-    from src.services.model_cache import get_forced_aligner
-
-    def pitch_change(data: bytes) -> float | None:
-        samples, rate = sf.read(io.BytesIO(data))
-        if len(samples) < 0.3 * rate or np.mean(np.abs(samples) >= 0.98) > 0.003:
-            return None
-        pitch = parselmouth.Sound(samples, sampling_frequency=rate).to_pitch()
-        values = pitch.selected_array["frequency"]
-        valid = np.flatnonzero(np.isfinite(values) & (values > 0))
-        if len(valid) < 12:
-            return None
-        span = int(valid[-1] - valid[0] + 1)
-        size = max(2, span // 4)
-        first = values[valid[valid < valid[0] + size]]
-        last = values[valid[valid > valid[-1] - size]]
-        if len(first) < 3 or len(last) < 3:
-            return None
-        for edge in (first, last):
-            lower, upper = np.quantile(edge, [0.2, 0.8])
-            if upper > lower * 1.75:
-                return None
-        return round(float(12 * np.log2(np.median(last) / np.median(first))), 1)
-
-    report = PhraseEvidence(
-        model_seconds=round(_pcm_seconds(model, 30), 3),
-        learner_seconds=round(_pcm_seconds(learner, 30), 3),
-        learner_pitch_change_st=pitch_change(learner),
-        model_pitch_change_st=pitch_change(model),
-        alignment="Alignment was uncertain. Compare the two recordings by ear.",
-    )
-    audio, rate = load_audio_tensor(io.BytesIO(learner), SAMPLE_RATE)
-    try:
-        aligner = get_forced_aligner()
-        if aligner.g2p is None:
-            raise RuntimeError("Forced aligner G2P unavailable")
-        words = aligner.g2p.text_to_words(phrase.replace("’", "'"))
-        log_probs = aligner.extract_log_probs(audio, rate)
-        # Reject impossible paths before the aligner's proportional fallback.
-        phone_count = sum(len(word.phonemes) for word in words)
-        if not phone_count or log_probs.shape[0] < 2 * phone_count:
-            return report
-        result = aligner.align_from_log_probs(
-            log_probs, phrase.replace("’", "'"), audio.numel() / rate
-        )
-    except (FileNotFoundError, OSError, ValueError, RuntimeError) as exc:
-        logger.info("Phrase alignment unavailable: %s", exc)
-        report.alignment = "Local alignment unavailable. Pronunciation can be checked by listening."
-        return report
-    aligned = result.alignment.words
-    phones = [phone for word in aligned for phone in word.phonemes]
-    supported = 0
-    for phone in phones:
-        target = result.ipa_to_id.get(phone.phoneme)
-        first_frame = round(phone.start_time / result.frame_step_s)
-        end_frame = max(first_frame + 1, round(phone.end_time / result.frame_step_s))
-        # Check local acoustic support. Correct short phones can span just one CTC frame.
-        if target is not None and np.any(log_probs[first_frame:end_frame, target] >= np.log(0.1)):
-            supported += 1
-    if (
-        len(aligned) != len(words)
-        or any(word.not_reached or not word.phonemes for word in aligned)
-        or not phones
-        or supported < 0.6 * len(phones)
-    ):
-        return report
-    if 0 <= phones[0].start_time < phones[-1].end_time <= MAX_SECONDS:
-        report.learner_speech = Span(start=phones[0].start_time, end=phones[-1].end_time)
-    report.alignment = "Check these listening candidates against the recording. Natural reductions may sound different."
-    _, flagged = evaluate_pronunciation_diagnostics(result)
-    weak = {
+_WEAK_FUNCTION_WORDS = frozenset(
+    {
         "a",
         "an",
         "and",
@@ -447,19 +372,57 @@ def _measure(phrase: str, learner: bytes, model: bytes) -> PhraseEvidence:
         "was",
         "you",
     }
+)
+
+
+def _measure_pitch_change(data: bytes) -> float | None:
+    import numpy as np
+    import parselmouth  # type: ignore[import-untyped]
+    import soundfile as sf
+
+    samples, rate = sf.read(io.BytesIO(data))
+    if len(samples) < 0.3 * rate or np.mean(np.abs(samples) >= 0.98) > 0.003:
+        return None
+    values = (
+        parselmouth.Sound(samples, sampling_frequency=rate).to_pitch().selected_array["frequency"]
+    )
+    valid = np.flatnonzero(np.isfinite(values) & (values > 0))
+    if len(valid) < 12:
+        return None
+    span = int(valid[-1] - valid[0] + 1)
+    size = max(2, span // 4)
+    first = values[valid[valid < valid[0] + size]]
+    last = values[valid[valid > valid[-1] - size]]
+    if len(first) < 3 or len(last) < 3:
+        return None
+    for edge in (first, last):
+        lower, upper = np.quantile(edge, [0.2, 0.8])
+        if upper > lower * 1.75:
+            return None
+    return round(float(12 * np.log2(np.median(last) / np.median(first))), 1)
+
+
+def _extract_candidates(flagged: list[dict[str, Any]]) -> list[Candidate]:
+    import numpy as np
+
+    candidates: list[Candidate] = []
     for item in flagged:
         word = str(item["word_context"])
         heard = str(item["predicted_phoneme"])
-        if word.lower().strip(".,!?") in weak or "'" in word or "’" in word or heard == "<deleted>":
+        if (
+            word.lower().strip(".,!?") in _WEAK_FUNCTION_WORDS
+            or "'" in word
+            or "’" in word
+            or heard == "<deleted>"
+        ):
             continue
-        start = float(item["start_time"])
-        end = float(item["end_time"])
+        start, end = float(item["start_time"]), float(item["end_time"])
         if end - start < 0.06:
             continue
         margin = item.get("margin", item.get("score"))
-        if not isinstance(margin, (float, int)) or not np.isfinite(margin):
+        if not isinstance(margin, float | int) or not np.isfinite(margin):
             continue
-        report.candidates.append(
+        candidates.append(
             Candidate(
                 word=word,
                 expected=item["target_phoneme"],
@@ -469,9 +432,71 @@ def _measure(phrase: str, learner: bytes, model: bytes) -> PhraseEvidence:
                 margin=float(margin),
             )
         )
-    report.candidates = sorted(report.candidates, key=lambda row: row.margin)[:3]
-    if not report.candidates:
-        report.alignment = "No pronunciation candidates in this clip. Listen to check phrasing and natural reductions."
+    return sorted(candidates, key=lambda row: row.margin)[:3]
+
+
+def _alignment_is_reliable(result: Any, words: list[Any], log_probs: Any) -> bool:
+    import numpy as np
+
+    aligned = result.alignment.words
+    phones = [phone for word in aligned for phone in word.phonemes]
+    if len(aligned) != len(words) or not phones:
+        return False
+    if any(word.not_reached or not word.phonemes for word in aligned):
+        return False
+    supported = 0
+    for phone in phones:
+        target = result.ipa_to_id.get(phone.phoneme)
+        first_frame = round(phone.start_time / result.frame_step_s)
+        end_frame = max(first_frame + 1, round(phone.end_time / result.frame_step_s))
+        # Check local acoustic support. Correct short phones can span just one CTC frame.
+        if target is not None and np.any(log_probs[first_frame:end_frame, target] >= np.log(0.1)):
+            supported += 1
+    return supported >= 0.6 * len(phones)
+
+
+def _measure(phrase: str, learner: bytes, model: bytes) -> PhraseEvidence:
+    from app.utils.audio import load_audio_tensor
+    from src.models.pronunciation_diagnostics import evaluate_pronunciation_diagnostics
+    from src.services.model_cache import get_forced_aligner
+
+    report = PhraseEvidence(
+        model_seconds=round(_pcm_seconds(model, 30), 3),
+        learner_seconds=round(_pcm_seconds(learner, 30), 3),
+        learner_pitch_change_st=_measure_pitch_change(learner),
+        model_pitch_change_st=_measure_pitch_change(model),
+        alignment="Alignment was uncertain. Compare the two recordings by ear.",
+    )
+    audio, rate = load_audio_tensor(io.BytesIO(learner), SAMPLE_RATE)
+    normalized_phrase = phrase.replace("’", "'")
+    try:
+        aligner = get_forced_aligner()
+        if aligner.g2p is None:
+            raise RuntimeError("Forced aligner G2P unavailable")
+        words = aligner.g2p.text_to_words(normalized_phrase)
+        log_probs = aligner.extract_log_probs(audio, rate)
+        # Reject impossible paths before the aligner's proportional fallback.
+        phone_count = sum(len(word.phonemes) for word in words)
+        if not phone_count or log_probs.shape[0] < 2 * phone_count:
+            return report
+        result = aligner.align_from_log_probs(log_probs, normalized_phrase, audio.numel() / rate)
+    except (FileNotFoundError, OSError, ValueError, RuntimeError) as exc:
+        logger.info("Phrase alignment unavailable: %s", exc)
+        report.alignment = "Local alignment unavailable. Pronunciation can be checked by listening."
+        return report
+
+    if not _alignment_is_reliable(result, words, log_probs):
+        return report
+    phones = [phone for word in result.alignment.words for phone in word.phonemes]
+    if 0 <= phones[0].start_time < phones[-1].end_time <= MAX_SECONDS:
+        report.learner_speech = Span(start=phones[0].start_time, end=phones[-1].end_time)
+    _, flagged = evaluate_pronunciation_diagnostics(result)
+    report.candidates = _extract_candidates(flagged)
+    report.alignment = (
+        "Check these listening candidates against the recording. Natural reductions may sound different."
+        if report.candidates
+        else "No pronunciation candidates in this clip. Listen to check phrasing and natural reductions."
+    )
     return report
 
 

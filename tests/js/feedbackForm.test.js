@@ -3,7 +3,7 @@ import { resolve } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { initFeedbackExport } from '../../static/js/feedback_export.js';
 import { readSelections } from '../../static/js/feedback_form.js';
-import { createDisplayTrace, SVG_INPUT_KEYS } from '../../static/js/r5_display_trace.js';
+import { createDisplayTrace, SVG_INPUT_KEYS } from '../../static/js/parity_display_trace.js';
 
 const template = readFileSync(resolve('app/templates/index.html'), 'utf8');
 const defaults = () => ({

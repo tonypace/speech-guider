@@ -17,6 +17,7 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 from urllib.request import ProxyHandler, Request, build_opener
 
 DEFAULT_APP = (
@@ -86,10 +87,23 @@ def _child_owned(pid: int, parent: int) -> bool:
     return completed.returncode == 0 and completed.stdout.strip() == str(parent)
 
 
+def _find_owned_session(process: subprocess.Popen[bytes], expected_port: int) -> Session | None:
+    for directory in Path(tempfile.gettempdir()).glob(f"speech-guider-{process.pid}-*"):
+        handshake = directory / "ready.json"
+        if not handshake.is_file():
+            continue
+        result = json.loads(handshake.read_text(encoding="utf-8"))
+        port, pid = int(result["port"]), int(result["pid"])
+        if port == expected_port and _child_owned(pid, process.pid):
+            return Session(process, port, pid, handshake, Path())
+    return None
+
+
 def _wait_for_webview(
     process: subprocess.Popen[bytes], host_log: Path, backend_log: Path, offset: int
 ) -> Session:
     deadline = time.monotonic() + 65
+    required_paths = ("/", "/static/css/tailwind.min.css", "/static/js/app.js")
     while time.monotonic() < deadline:
         if process.poll() is not None:
             raise RuntimeError(f"Desktop host exited during startup ({process.returncode}).")
@@ -98,18 +112,13 @@ def _wait_for_webview(
             raise RuntimeError("The desktop host reported a backend startup failure.")
         ready = re.search(r"backend ready at http://127\.0\.0\.1:(\d+)", native)
         requests = _read_log(backend_log, offset)
-        if ready and all(
-            f'GET {path} HTTP/1.1" 200' in requests
-            for path in ("/", "/static/css/tailwind.min.css", "/static/js/app.js")
-        ):
+        if ready and all(f'GET {p} HTTP/1.1" 200' in requests for p in required_paths):
             # No HTTP probe has run yet; these requests came from the WebView.
-            for directory in Path(tempfile.gettempdir()).glob(f"speech-guider-{process.pid}-*"):
-                handshake = directory / "ready.json"
-                if handshake.is_file():
-                    result = json.loads(handshake.read_text(encoding="utf-8"))
-                    port, pid = int(result["port"]), int(result["pid"])
-                    if port == int(ready[1]) and _child_owned(pid, process.pid):
-                        return Session(process, port, pid, handshake, host_log)
+            session = _find_owned_session(process, int(ready[1]))
+            if session is not None:
+                return Session(
+                    session.process, session.port, session.backend_pid, session.readiness, host_log
+                )
         time.sleep(0.1)
     raise TimeoutError("The packaged WebView did not load the local backend and its assets.")
 
@@ -181,6 +190,91 @@ def _hold_port(port: int) -> Iterator[None]:
         yield
 
 
+def _verify_first_launch(
+    first: Session,
+    metadata: dict[str, Any],
+    *,
+    bundled_assets: bool,
+) -> dict[str, Any]:
+    if first.port == DEFAULT_PORT:
+        raise RuntimeError("The desktop backend reused the occupied development port.")
+    health = json.loads(_request(first.base, "/health"))
+    if (
+        health.get("status") != "ok"
+        or health.get("service") != "pronunciation-evaluator"
+        or health.get("version") != str(metadata["CFBundleShortVersionString"])
+    ):
+        raise RuntimeError("Unexpected desktop health response.")
+    root = _request(first.base, "/")
+    version_label = f"Version {metadata['CFBundleShortVersionString']}".encode()
+    if version_label not in root or b'id="dev-feedback-fields"' not in root:
+        raise RuntimeError("The packaged report UI or visible version is stale.")
+    report_choices: dict[str, Any] = json.loads(_request(first.base, "/api/feedback-preferences"))[
+        "selections"
+    ]
+    report_choices.update(grade="G7", level="B", fluency=["hesitation"])
+    _request(first.base, "/api/feedback-preferences", report_choices, method="PUT")
+    if b"__SPEECH_GUIDER_DESKTOP__ = true" not in root:
+        raise RuntimeError("The desktop template is missing.")
+    if (b"desktop-asset-setup" in root) == bundled_assets:
+        raise RuntimeError("Desktop asset discovery did not match the packaged assets.")
+    if bundled_assets:
+        reference = json.loads(
+            _request(
+                first.base,
+                "/api/reference-animation",
+                {"target_text": "This is a short test."},
+                timeout=150,
+            )
+        )
+        audio = base64.b64decode(reference["audio_base64"], validate=True)
+        if not audio.startswith(b"OggS") or not reference.get("frames"):
+            raise RuntimeError("Bundled OmniVoice and R6 did not produce audio and frames.")
+        print("Bundled OmniVoice and R6 produced reference audio and frames.", flush=True)
+    saved_settings = json.loads(
+        _request(
+            first.base,
+            "/api/settings",
+            {
+                "microphone_enabled": True,
+                "microphone_device_id": "smoke-mic-1",
+                "microphone_label": "Smoke Mic",
+            },
+            method="PUT",
+        )
+    )
+    if saved_settings.get("microphone_device_id") != "smoke-mic-1":
+        raise RuntimeError("Settings update did not persist expected microphone ID.")
+    _quit(first.process)
+    _verify_stopped(first)
+    return report_choices
+
+
+def _verify_second_launch(
+    second: Session,
+    first_port: int,
+    report_choices: dict[str, Any],
+) -> None:
+    if second.port in (DEFAULT_PORT, first_port):
+        raise RuntimeError("The relaunch reused an occupied port.")
+    second_root = _request(second.base, "/")
+    restored_report = json.loads(_request(second.base, "/api/feedback-preferences"))
+    if restored_report["selections"] != report_choices:
+        raise RuntimeError("Report selections did not survive the desktop relaunch.")
+    if b'"microphone_device_id": "smoke-mic-1"' not in second_root:
+        raise RuntimeError("Saved settings did not survive the changed WebView origin.")
+    if not _child_owned(second.backend_pid, second.process.pid):
+        raise RuntimeError("Backend PID no longer belongs to this launch.")
+    os.kill(second.backend_pid, signal.SIGKILL)
+    deadline = time.monotonic() + 8
+    while "backend stopped unexpectedly" not in _read_log(second.host_log):
+        if time.monotonic() >= deadline or second.process.poll() is not None:
+            raise RuntimeError("The desktop host did not handle its backend crash.")
+        time.sleep(0.1)
+    _verify_stopped(second)
+    _quit(second.process)
+
+
 def smoke(bundle: Path) -> None:
     """Run two packaged launches and induce an owned backend crash."""
     if sys.platform != "darwin":
@@ -193,95 +287,20 @@ def smoke(bundle: Path) -> None:
     bundled_assets = (bundle / "Contents/Resources/assets").is_dir()
     with tempfile.TemporaryDirectory(prefix="speech guider app smoke ") as temp:
         scratch = Path(temp).resolve()
-        with _hold_port(DEFAULT_PORT):
-            with _launch(executable, scratch, 1) as first:
-                if first.port == DEFAULT_PORT:
-                    raise RuntimeError("The desktop backend reused the occupied development port.")
-                health = json.loads(_request(first.base, "/health"))
-                if (
-                    health.get("status") != "ok"
-                    or health.get("service") != "pronunciation-evaluator"
-                    or health.get("version") != str(metadata["CFBundleShortVersionString"])
-                ):
-                    raise RuntimeError("Unexpected desktop health response.")
-                root = _request(first.base, "/")
-                version_label = f"Version {metadata['CFBundleShortVersionString']}".encode()
-                if version_label not in root or b'id="dev-feedback-fields"' not in root:
-                    raise RuntimeError("The packaged report UI or visible version is stale.")
-                report_choices = json.loads(_request(first.base, "/api/feedback-preferences"))[
-                    "selections"
-                ]
-                report_choices.update(grade="G7", level="B", fluency=["hesitation"])
-                _request(first.base, "/api/feedback-preferences", report_choices, method="PUT")
-                if b"__SPEECH_GUIDER_DESKTOP__ = true" not in root:
-                    raise RuntimeError("The desktop template is missing.")
-                if (b"desktop-asset-setup" in root) == bundled_assets:
-                    raise RuntimeError("Desktop asset discovery did not match the packaged assets.")
-                if bundled_assets:
-                    reference = json.loads(
-                        _request(
-                            first.base,
-                            "/api/reference-animation",
-                            {"target_text": "This is a short test."},
-                            timeout=150,
-                        )
-                    )
-                    audio = base64.b64decode(reference["audio_base64"], validate=True)
-                    if not audio.startswith(b"OggS") or not reference.get("frames"):
-                        raise RuntimeError(
-                            "Bundled OmniVoice and R4 did not produce audio and frames."
-                        )
-                    print(
-                        "Bundled OmniVoice and R4 produced reference audio and frames.", flush=True
-                    )
-                saved_settings = json.loads(
-                    _request(
-                        first.base,
-                        "/api/settings",
-                        {
-                            "contact_enabled": False,
-                            "microphone_enabled": True,
-                            "microphone_device_id": "smoke-mic-1",
-                            "microphone_label": "Smoke Mic",
-                        },
-                        method="PUT",
-                    )
-                )
-                if saved_settings.get("microphone_device_id") != "smoke-mic-1":
-                    raise RuntimeError("Settings update did not persist expected microphone ID.")
-                _quit(first.process)
-                _verify_stopped(first)
-            print(
-                f"WebView loaded on {first.port} with port {DEFAULT_PORT} occupied; quit reaped backend.",
-                flush=True,
-            )
-
-            with _hold_port(first.port), _launch(executable, scratch, 2) as second:
-                if second.port in (DEFAULT_PORT, first.port):
-                    raise RuntimeError("The relaunch reused an occupied port.")
-                second_root = _request(second.base, "/")
-                restored_report = json.loads(_request(second.base, "/api/feedback-preferences"))
-                if restored_report["selections"] != report_choices:
-                    raise RuntimeError("Report selections did not survive the desktop relaunch.")
-                if (
-                    b'"microphone_device_id": "smoke-mic-1"' not in second_root
-                    or b'"contact_enabled": false' not in second_root
-                ):
-                    raise RuntimeError("Saved settings did not survive the changed WebView origin.")
-                if not _child_owned(second.backend_pid, second.process.pid):
-                    raise RuntimeError("Backend PID no longer belongs to this launch.")
-                os.kill(second.backend_pid, signal.SIGKILL)
-                deadline = time.monotonic() + 8
-                while "backend stopped unexpectedly" not in _read_log(second.host_log):
-                    if time.monotonic() >= deadline or second.process.poll() is not None:
-                        raise RuntimeError("The desktop host did not handle its backend crash.")
-                    time.sleep(0.1)
-                _verify_stopped(second)
-                _quit(second.process)
-            print(
-                f"WebView relaunched on {second.port}; settings persisted; backend crash handled.",
-                flush=True,
-            )
+        with _hold_port(DEFAULT_PORT), _launch(executable, scratch, 1) as first:
+            report_choices = _verify_first_launch(first, metadata, bundled_assets=bundled_assets)
+            first_port = first.port
+        print(
+            f"WebView loaded on {first_port} with port {DEFAULT_PORT} occupied; quit reaped backend.",
+            flush=True,
+        )
+        with _hold_port(first_port), _launch(executable, scratch, 2) as second:
+            _verify_second_launch(second, first_port, report_choices)
+            second_port = second.port
+        print(
+            f"WebView relaunched on {second_port}; settings persisted; backend crash handled.",
+            flush=True,
+        )
     print(f"Packaged desktop smoke passed: {bundle}")
 
 

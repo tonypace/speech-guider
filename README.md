@@ -26,7 +26,7 @@ For the offline, standalone Apple Silicon build, see the
 - **Frontend**: HTML5, Tailwind CSS, vanilla JavaScript
 - **Backend**: FastAPI, Jinja2, Server-Sent Events
 - **Speech and audio**: PyTorch, Parselmouth, numpy/scipy heuristics
-- **Models**: local ContentVec-L7 + frozen R4 bounded temporal decoder (9 tract variables)
+- **Models**: local mHuBERT-147 L8 + R6 streaming articulatory decoder (13 tract variables)
 - **Visualization**: custom SVG articulatory renderer and Plotly-based prosody charts
 - **Desktop shell**: Tauri workspace in `src-tauri/`
 
@@ -47,10 +47,9 @@ pip install -r requirements.txt
 npm ci
 ```
 
-Copy the R4 evaluation bundle to `external/R4 26-11-06/` before articulatory
-analysis. It includes the local ContentVec encoder and `weights/r4.pt`.
-See [R4 integration and configuration](docs/r4-model-integration.md) for asset
-layout, inference timing, device checks, and migration details.
+Copy the R6 export bundle to `external/R6_CoreML_Export_v1/` before articulatory
+analysis. See [R6 integration and configuration](docs/r6-model-integration.md) for
+asset layout, runtime backends, and configuration details.
 
 ## Running The App
 
@@ -157,7 +156,8 @@ speech-guider/
 │   │   ├── alignment.py
 │   │   ├── articulatory.py
 │   │   ├── articulatory_calibration.py
-│   │   ├── ssl_aai_predictor.py
+│   │   ├── r6_predictor.py
+│   │   ├── realization_badges.py
 │   │   ├── ssl_common.py
 │   └── services/
 │       └── comparison_cache.py
@@ -177,5 +177,4 @@ speech-guider/
 
 ## License
 
-This project is licensed under the MIT License. The R4 model integration and
-assets retain their supplied terms; see [R4 source and terms](docs/r4-model-integration.md#source-and-terms).
+This project is licensed under the MIT License. Model assets retain their supplied terms.

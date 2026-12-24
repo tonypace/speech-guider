@@ -168,8 +168,8 @@ def test_six_category_diagnostics_flags_each_weakness_neutrally() -> None:
     assert mild_diag["flagged_count"] == 0
     assert mild_errs == []
 
-    # R5 sealed_unreleased coda badge suppresses false deletion on blank-dominated final /k/
-    from src.models.r5_badges import BadgeEvaluation
+    # Sealed unreleased coda badge suppresses false deletion on blank-dominated final /k/.
+    from src.models.realization_badges import BadgeEvaluation
 
     fake_badges = MagicMock()
     fake_badges.badges = {"coda_kp_del": object()}
@@ -186,7 +186,7 @@ def test_six_category_diagnostics_flags_each_weakness_neutrally() -> None:
         praat_sound=sound,
         tvs_11ch=tvs_11,
         bypass_43d=bypass_43,
-        r5_badges=fake_badges,
+        realization_badges=fake_badges,
     )
     assert {c["id"]: c for c in diag_suppressed["categories"]}["final_clusters"][
         "flagged_count"
@@ -252,7 +252,7 @@ def test_analyze_endpoint_wires_aligned_prosody_and_graceful_fallback(
         "tvs": torch.full((50, 9), 0.5),
         "tvs_raw": torch.full((50, 9), 0.5),
         "labiodental_retraction": torch.zeros(50),
-        "metadata": {"model_version": "r5", "device": "cpu"},
+        "metadata": {"model_version": "r6", "device": "cpu"},
     }
 
     fake_ipa_to_id = {"b": 3, "æ": 29, "t": 23, "ɛ": 36, "sil": 0}
@@ -500,7 +500,7 @@ def test_diagnostics_merge_multiple_errors_per_syllable_and_serialize_in_api(
         "tvs": torch.full((50, 9), 0.5),
         "tvs_raw": torch.full((50, 9), 0.5),
         "labiodental_retraction": torch.zeros(50),
-        "metadata": {"model_version": "r5", "device": "cpu"},
+        "metadata": {"model_version": "r6", "device": "cpu"},
     }
     fake_aligner = MagicMock()
     fake_aligner.align_with_posteriors.return_value = ar
@@ -508,13 +508,13 @@ def test_diagnostics_merge_multiple_errors_per_syllable_and_serialize_in_api(
     with (
         patch("app.api.analyze.get_ssl_predictor", return_value=fake_ssl_predictor),
         patch("app.api.analyze.get_forced_aligner", return_value=fake_aligner),
+        wav_path.open("rb") as f,
     ):
-        with wav_path.open("rb") as f:
-            resp = client.post(
-                "/api/analyze",
-                files={"audio": ("test.wav", f, "audio/wav")},
-                data={"target_text": "desk"},
-            )
+        resp = client.post(
+            "/api/analyze",
+            files={"audio": ("test.wav", f, "audio/wav")},
+            data={"target_text": "desk"},
+        )
     assert resp.status_code == 200
     payload = resp.json()
     syl_payload = payload["alignment"]["words"][0]["syllables"][0]

@@ -6,7 +6,7 @@ with CPU TorchScript `r6_bypass_decoder.ts.pt`, verifies numerical parity
 against all bundled fixtures (both raw committed 13ch and ov2-stitched
 place-gated 13ch), and benchmarks `ALL` vs `CPU_AND_GPU`.
 
-Defaults to `fp32` for desktop macOS safety (matching `convert_r5_coreml.py`).
+Defaults to `fp32` for desktop macOS safety.
 With `--precision fp16`, uses selective mixed-FP16 as the R6-Lite quantization
 stepping stone toward INT8: the waveform CNN (`conv`), positional conv, and
 normalization/variance/reduction ops stay in FP32 while Transformer

@@ -20,7 +20,7 @@ import time
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any
 
 import numpy as np
 
@@ -151,13 +151,13 @@ class OmniVoiceTTSProvider(TTSProvider):
 
     def __init__(
         self,
-        tts_path: Optional[str] = None,
-        model_path: Optional[str] = None,
-        codec_path: Optional[str] = None,
-        language: Optional[str] = None,
-        instruct: Optional[str] = None,
-        seed: Optional[int] = None,
-        target_wpm: Optional[float] = None,
+        tts_path: str | None = None,
+        model_path: str | None = None,
+        codec_path: str | None = None,
+        language: str | None = None,
+        instruct: str | None = None,
+        seed: int | None = None,
+        target_wpm: float | None = None,
     ) -> None:
         self.tts_path = _require_file(
             tts_path or asset_override("OMNIVOICE_TTS_PATH", "omnivoice/omnivoice-tts"),

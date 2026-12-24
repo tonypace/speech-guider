@@ -70,9 +70,11 @@ def test_failed_conversion_removes_partial_output(tmp_path: Path, timeout: bool)
             raise subprocess.TimeoutExpired("ffmpeg", 30)
         return subprocess.CompletedProcess("ffmpeg", 1, stderr="invalid recording")
 
-    with patch("app.utils.audio.run_command", side_effect=fail_conversion):
-        with pytest.raises(AudioConversionError):
-            _convert_to_wav(str(source))
+    with (
+        patch("app.utils.audio.run_command", side_effect=fail_conversion),
+        pytest.raises(AudioConversionError),
+    ):
+        _convert_to_wav(str(source))
     assert not output.exists()
     assert source.read_bytes() == b"recording"
 

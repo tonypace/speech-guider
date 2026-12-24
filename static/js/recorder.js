@@ -1123,7 +1123,7 @@ class IntercomRecorder {
             }
         }
 
-        const modelVersion = result.integration_meta?.model_version || 'r4';
+        const modelVersion = result.integration_meta?.model_version || 'r6';
         const parityStreamId = result.parity_stream_id || null;
         const parityCaptureEnabled = Boolean(parityStreamId);
         const workspace = document.getElementById('analysis-review');

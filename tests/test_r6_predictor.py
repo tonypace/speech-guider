@@ -14,7 +14,6 @@ import torch
 
 from app.services.ssl_inference import run_ssl_prediction
 from src.models.aai_adapter import (
-    r4_trajectory_to_canonical_frames,
     r6_representative_canonical_state,
     r6_trajectory_to_canonical_frames,
 )
@@ -80,53 +79,30 @@ def test_r6_contract_validation_rejects_bad_contract(tmp_path: Path) -> None:
         predictor.load()
 
 
-def test_resolve_ssl_model_version_prefers_r6_then_r5_then_r4(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    for env_key in (
-        "SSL_AAI_MODEL_VERSION",
-        "R6_BUNDLE_PATH",
-        "R5_BUNDLE_PATH",
-        "SSL_AAI_BUNDLE_PATH",
-        "SSL_AAI_CHECKPOINT_PATH",
-    ):
-        monkeypatch.delenv(env_key, raising=False)
-    monkeypatch.setattr(model_cache, "SSLAAIPredictor", model_cache._ORIG_SSL_PREDICTOR_CLS)
-    monkeypatch.setattr(model_cache, "_has_r6_bundle", lambda _p: True)
-    monkeypatch.setattr(model_cache, "_has_r5_bundle", lambda _p: True)
+def test_resolve_ssl_model_version_is_r6_only(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("SSL_AAI_MODEL_VERSION", raising=False)
     assert model_cache.resolve_ssl_model_version() == "r6"
 
-    monkeypatch.setattr(model_cache, "_has_r6_bundle", lambda _p: False)
-    assert model_cache.resolve_ssl_model_version() == "r5"
-
-    monkeypatch.setattr(model_cache, "_has_r5_bundle", lambda _p: False)
-    assert model_cache.resolve_ssl_model_version() == "r4"
-
-    monkeypatch.setenv("R5_BUNDLE_PATH", "/tmp/r5")
-    monkeypatch.setattr(model_cache, "_has_r6_bundle", lambda _p: True)
-    monkeypatch.setattr(model_cache, "_has_r5_bundle", lambda _p: True)
-    assert model_cache.resolve_ssl_model_version() == "r5"
-
-    monkeypatch.setenv("R6_BUNDLE_PATH", "/tmp/r6")
+    monkeypatch.setenv("SSL_AAI_MODEL_VERSION", "auto")
     assert model_cache.resolve_ssl_model_version() == "r6"
 
-    monkeypatch.setenv("SSL_AAI_MODEL_VERSION", "r4")
-    assert model_cache.resolve_ssl_model_version() == "r4"
+    monkeypatch.setenv("SSL_AAI_MODEL_VERSION", "r6")
+    assert model_cache.resolve_ssl_model_version() == "r6"
 
-    monkeypatch.delenv("SSL_AAI_MODEL_VERSION")
-    monkeypatch.setattr(model_cache, "SSLAAIPredictor", object())
-    assert model_cache.resolve_ssl_model_version() == "r4"
+    monkeypatch.setenv("SSL_AAI_MODEL_VERSION", "invalid")
+    with pytest.raises(ValueError, match="must be 'auto' or 'r6'"):
+        model_cache.resolve_ssl_model_version()
 
 
 def test_canonical_frames_include_r6_blade_and_pitch_channels() -> None:
-    tvs = np.full((3, 9), 0.5, dtype=np.float32)
-    frames = r4_trajectory_to_canonical_frames(
-        tvs,
-        np.array([0.1, 0.2, 1.5], dtype=np.float32),
+    arr = np.full((3, 13), 0.5, dtype=np.float32)
+    arr[:, 2] = [0.1, 0.2, 1.5]
+    arr[:, 5] = [0.2, 0.5, 0.9]
+    arr[:, 6] = [0.3, 0.4, 0.6]
+    arr[:, 7] = [0.1, 0.7, 1.2]
+    frames = r6_trajectory_to_canonical_frames(
+        arr,
         sibilance=np.array([0.0, 0.5, 0.8], dtype=np.float32),
-        tongue_tip_pitch=np.array([0.2, 0.5, 0.9], dtype=np.float32),
-        tongue_blade_constriction_location=np.array([0.3, 0.4, 0.6], dtype=np.float32),
-        tongue_blade_constriction_degree=np.array([0.1, 0.7, 1.2], dtype=np.float32),
     )
     assert len(frames) == 3
     assert frames[2]["labiodental_retraction"] == pytest.approx(1.0)
@@ -463,7 +439,6 @@ def test_r6_onnx_detection_and_ssl_inference_cache_identity(
     (onnx_bundle / "onnx" / "r6_end_to_end.onnx").write_bytes(b"placeholder")
     monkeypatch.setenv("SPEECH_GUIDER_ASSET_DIR", str(tmp_path))
     monkeypatch.delenv("R6_BUNDLE_PATH", raising=False)
-    monkeypatch.delenv("R5_BUNDLE_PATH", raising=False)
     assert desktop_assets._has_r6_assets(tmp_path) is True
     assert model_cache._has_r6_bundle(onnx_bundle) is True
 
@@ -488,3 +463,23 @@ def test_r6_onnx_detection_and_ssl_inference_cache_identity(
         assert "tongue_blade_constriction_location" in res["frames"][0]
     finally:
         model_cache.reset_model_cache()
+
+
+def test_realization_badges_accepts_r5_and_r6_formats_and_rejects_unknown() -> None:
+    from src.models.realization_badges import RealizationBadges
+
+    for fmt in ("r5_stage5_realization_badges_v1", "r6_stage5_realization_badges_v1"):
+        badges = RealizationBadges({"format_version": fmt, "badges": {}})
+        assert badges.badges == {}
+
+    with pytest.raises(ValueError, match="Unsupported realization badge format"):
+        RealizationBadges({"format_version": "unknown_v9"})
+
+
+def test_model_cache_rejects_legacy_r4_or_r5_version_override(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    for removed in ("r4", "r5"):
+        monkeypatch.setenv("SSL_AAI_MODEL_VERSION", removed)
+        with pytest.raises(ValueError, match="must be 'auto' or 'r6'"):
+            model_cache.resolve_ssl_model_version()
