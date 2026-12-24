@@ -426,4 +426,109 @@ describe('Speech Teacher review, library, and controller fixes', () => {
             window.AudioContext = origAudioCtx;
         }
     });
+
+    test('deleting the currently open take clears its id and marks it dirty', async () => {
+        const host = makeFakeHost({
+            take: { id: 'open-id', title: 'Open take', phrases: ['A'], cues: [{ start: 0, end: 1 }], marks: [], windows: {}, assisted: [], measurements: {} },
+            takeDirty: false,
+        });
+        host.report = fn => fn();
+        host.status = vi.fn();
+        const confirmSpy = vi.spyOn(window, 'confirm').mockReturnValue(true);
+        const helpers = {
+            request: vi.fn().mockResolvedValue({}),
+            makeButton: (label, handler) => {
+                const b = document.createElement('button');
+                b.textContent = label;
+                b.addEventListener('click', handler);
+                return b;
+            },
+        };
+        const lib = new SpeechLibraryController(host, helpers);
+        lib.library = [{ id: 'open-id', title: 'Open take', source: 'Teacher', learner: 'S1', finish: 'complete' }];
+        lib.renderLibrary();
+
+        const buttons = host.fields.library.children[0].querySelectorAll('button');
+        const deleteBtn = Array.from(buttons).find(b => b.textContent === 'Delete');
+        deleteBtn.click();
+        await Promise.resolve();
+        await Promise.resolve();
+
+        expect(helpers.request).toHaveBeenCalledWith('/library/open-id', { method: 'DELETE' });
+        expect(host.take.id).toBeNull();
+        expect(host.takeDirty).toBe(true);
+        confirmSpy.mockRestore();
+    });
+
+    test('buildReplacedGeneratedPhrase clamps cue end tolerance to sample length', () => {
+        const teacher = Object.create(SpeechTeacher.prototype);
+        const guideAudio = pcmAudio(new Float32Array(16000 * 2), 16000);
+        const replAudio = pcmAudio(new Float32Array(16000), 16000);
+        const res = teacher.buildReplacedGeneratedPhrase(
+            { audio: guideAudio, cues: [{ start: 0, end: 1 }, { start: 1, end: 2.001 }] },
+            1,
+            replAudio,
+            { start: 0, end: 1 },
+        );
+        expect(res.audio.samples.length).toBe(16000 * 2);
+        expect(res.cues[1].end).toBeCloseTo(2, 3);
+    });
+
+    test('finish releases capture state when capture.stop rejects', async () => {
+        const teacher = Object.create(SpeechTeacher.prototype);
+        teacher.capture = { time: 1.0, stop: vi.fn().mockRejectedValue(new Error('stop boom')) };
+        teacher.capturePurpose = 'run';
+        teacher.finishing = false;
+        teacher.run = { mode: 'speaking' };
+        teacher.fields = makeFakeHost().fields;
+        teacher.fields['teacher-record'] = { textContent: 'Stop teacher recording' };
+        teacher.fields.retry = { textContent: 'Finish practice clip' };
+        teacher.clearAssist = vi.fn();
+        teacher.updateControls = vi.fn();
+
+        await expect(teacher.finish()).rejects.toThrow('stop boom');
+        expect(teacher.capture).toBeNull();
+        expect(teacher.capturePurpose).toBeNull();
+        expect(teacher.finishing).toBe(false);
+        expect(teacher.fields['teacher-record'].textContent).toBe('Record teacher');
+        expect(teacher.fields.retry.textContent).toBe('Try this phrase');
+        expect(teacher.updateControls).toHaveBeenCalledTimes(1);
+    });
+
+    test('selectReview computes review-note from saved confirmed clip', () => {
+        const audio = pcmAudio(new Float32Array(16000 * 5));
+        const host = makeFakeHost({
+            take: {
+                phrases: ['Line 1'],
+                cues: [{ start: 0, end: 1 }],
+                windows: { 0: { start: 0.5, end: 2.5 } },
+                assisted: [{ start: 0.4, end: 0.8 }],
+                marks: [],
+                audio,
+                model: audio,
+                measurements: {
+                    0: {
+                        clip: { start: 1.0, end: 2.0 },
+                        evidence: {
+                            learner_seconds: 1,
+                            model_seconds: 1,
+                            learner_pitch_change_st: null,
+                            model_pitch_change_st: null,
+                            alignment: 'No pronunciation candidates',
+                            candidates: [],
+                        },
+                    },
+                },
+            },
+        });
+        const review = new SpeechReviewController(host, {
+            rounded: t => Math.round(t * 1000) / 1000,
+            clipRange: (s, e, d) => ({ start: Math.max(0, s), end: Math.min(e, d) }),
+        });
+
+        review.selectReview(0);
+        expect(host.fields['clip-start'].value).toBe(1);
+        expect(host.fields['clip-end'].value).toBe(2);
+        expect(host.fields['review-note'].textContent).toBe('Confirmed clip.');
+    });
 });

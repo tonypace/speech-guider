@@ -11,6 +11,8 @@ from src.models.aai_adapter import (
     aai_to_canonical_state,
     decode_aai_row,
     r4_trajectory_to_canonical_frames,
+    r6_representative_canonical_state,
+    r6_trajectory_to_canonical_frames,
     representative_aai_pose,
 )
 from src.services.model_cache import get_ssl_predictor
@@ -88,36 +90,51 @@ def run_ssl_prediction(
         if extras_out is not None:
             _populate_extras(predictor, prediction, extras_out)
 
-        pose = (
-            decode_aai_row(tvs_array[0])
-            if len(tvs_array) == 1
-            else representative_aai_pose(tvs_array, normalization=SPEAKER_Z_METADATA.normalization)
-        )
-        animation_state = aai_to_canonical_state(pose, metadata=SPEAKER_Z_METADATA)
-
         frames: list[dict[str, float]] | None = None
-        if return_trajectory:
-            labiodental_tensor = prediction.get("labiodental_retraction")
-            labiodental_array = (
-                labiodental_tensor.numpy() if labiodental_tensor is not None else None
+        tvs_13ch_tensor = prediction.get("tvs_13ch")
+        if tvs_13ch_tensor is not None:
+            tvs_13ch_array = tvs_13ch_tensor.numpy()
+            animation_state = r6_representative_canonical_state(tvs_13ch_array)
+            if return_trajectory:
+                sibilance_tensor = prediction.get("sibilance")
+                sibilance_array = sibilance_tensor.numpy() if sibilance_tensor is not None else None
+                frames = r6_trajectory_to_canonical_frames(
+                    tvs_13ch_array, sibilance=sibilance_array
+                )
+        else:
+            pose = (
+                decode_aai_row(tvs_array[0])
+                if len(tvs_array) == 1
+                else representative_aai_pose(
+                    tvs_array, normalization=SPEAKER_Z_METADATA.normalization
+                )
             )
-            sibilance_tensor = prediction.get("sibilance")
-            sibilance_array = sibilance_tensor.numpy() if sibilance_tensor is not None else None
-            tip_pitch_tensor = prediction.get("tongue_tip_pitch")
-            blcl_tensor = prediction.get("tongue_blade_constriction_location")
-            blcd_tensor = prediction.get("tongue_blade_constriction_degree")
-            frames = r4_trajectory_to_canonical_frames(
-                tvs_array,
-                labiodental_array,
-                sibilance=sibilance_array,
-                tongue_tip_pitch=tip_pitch_tensor.numpy() if tip_pitch_tensor is not None else None,
-                tongue_blade_constriction_location=(
-                    blcl_tensor.numpy() if blcl_tensor is not None else None
-                ),
-                tongue_blade_constriction_degree=(
-                    blcd_tensor.numpy() if blcd_tensor is not None else None
-                ),
-            )
+            animation_state = aai_to_canonical_state(pose, metadata=SPEAKER_Z_METADATA)
+
+            if return_trajectory:
+                labiodental_tensor = prediction.get("labiodental_retraction")
+                labiodental_array = (
+                    labiodental_tensor.numpy() if labiodental_tensor is not None else None
+                )
+                sibilance_tensor = prediction.get("sibilance")
+                sibilance_array = sibilance_tensor.numpy() if sibilance_tensor is not None else None
+                tip_pitch_tensor = prediction.get("tongue_tip_pitch")
+                blcl_tensor = prediction.get("tongue_blade_constriction_location")
+                blcd_tensor = prediction.get("tongue_blade_constriction_degree")
+                frames = r4_trajectory_to_canonical_frames(
+                    tvs_array,
+                    labiodental_array,
+                    sibilance=sibilance_array,
+                    tongue_tip_pitch=tip_pitch_tensor.numpy()
+                    if tip_pitch_tensor is not None
+                    else None,
+                    tongue_blade_constriction_location=(
+                        blcl_tensor.numpy() if blcl_tensor is not None else None
+                    ),
+                    tongue_blade_constriction_degree=(
+                        blcd_tensor.numpy() if blcd_tensor is not None else None
+                    ),
+                )
 
         return {
             "animation_state": animation_state,

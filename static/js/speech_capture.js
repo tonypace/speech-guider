@@ -56,6 +56,8 @@ export class SpeechCapture {
             else this.stream = stream;
             return stream;
         });
+        // Prevent unhandled rejection if addModule rejects before mic settles.
+        mic.catch(() => {});
         const [, stream] = await Promise.all([resume, mic, audio.audioWorklet.addModule('/static/js/speech_capture_worklet.js')]);
         if (this.closed) return;
         this.rate = audio.sampleRate;

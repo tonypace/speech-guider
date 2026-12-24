@@ -263,3 +263,108 @@ def test_library_put_updates_in_place_and_returns_404_when_missing(
             data={"metadata": json.dumps(updated_meta)},
         )
         assert missing.status_code == 404
+
+
+def test_measurement_degrades_gracefully_when_aligner_g2p_missing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from types import SimpleNamespace
+
+    from src.services import model_cache
+
+    monkeypatch.setattr(model_cache, "get_forced_aligner", lambda: SimpleNamespace(g2p=None))
+    with TestClient(app) as client:
+        response = client.post(
+            "/api/speech-teacher/measure",
+            data={"phrase": "Please take a seat."},
+            files={"model": ("model.wav", _wav(2)), "learner": ("take.wav", _wav(3))},
+        )
+    assert response.status_code == 200, response.text
+    report = response.json()
+    assert report["learner_seconds"] == 3
+    assert report["model_seconds"] == 2
+    assert "alignment unavailable" in report["alignment"]
+
+
+def test_measurement_ignores_degenerate_zero_length_learner_speech(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from types import SimpleNamespace
+
+    import numpy as np
+
+    from src.services import model_cache
+
+    phone = SimpleNamespace(phoneme="a", start_time=0.5, end_time=0.5)
+    word = SimpleNamespace(word="a", phonemes=[phone], not_reached=False)
+    alignment = SimpleNamespace(
+        alignment=SimpleNamespace(words=[word]),
+        ipa_to_id={"a": 0},
+        frame_step_s=0.02,
+    )
+
+    class FakeAligner:
+        g2p = SimpleNamespace(text_to_words=lambda _text: [SimpleNamespace(phonemes=["a"])])
+
+        def extract_log_probs(self, _audio: object, _rate: int) -> np.ndarray:
+            return np.zeros((100, 2), dtype=np.float32)
+
+        def align_from_log_probs(
+            self, _log_probs: np.ndarray, _text: str, _dur: float
+        ) -> SimpleNamespace:
+            return alignment
+
+    monkeypatch.setattr(model_cache, "get_forced_aligner", lambda: FakeAligner())
+    monkeypatch.setattr(
+        "src.models.pronunciation_diagnostics.evaluate_pronunciation_diagnostics",
+        lambda _result: ({}, []),
+    )
+    with TestClient(app) as client:
+        response = client.post(
+            "/api/speech-teacher/measure",
+            data={"phrase": "a"},
+            files={"model": ("model.wav", _wav(2)), "learner": ("take.wav", _wav(2))},
+        )
+    assert response.status_code == 200, response.text
+    report = response.json()
+    assert report["learner_speech"] is None
+
+
+def test_library_put_guide_removes_stale_take_wav(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(state, "DATA_DIR", tmp_path)
+    base_meta = {
+        "title": "Take to guide",
+        "source": "Teacher",
+        "phrases": ["Hello world"],
+        "cues": [{"start": 0, "end": 2}],
+        "finish": "complete",
+        "learner": "A",
+        "windows": {"0": {"start": 0, "end": 2}},
+        "marks": [],
+    }
+    with TestClient(app) as client:
+        created = client.post(
+            "/api/speech-teacher/library",
+            data={"metadata": json.dumps(base_meta)},
+            files={"model": ("model.wav", _wav(2)), "take": ("take.wav", _wav(3))},
+        )
+        assert created.status_code == 201, created.text
+        item = created.json()
+        take_file = tmp_path / "speech-teacher" / item["id"] / "take.wav"
+        assert take_file.is_file()
+
+        guide_meta = {
+            "title": "Converted guide",
+            "source": "Teacher",
+            "phrases": ["Hello world"],
+            "cues": [{"start": 0, "end": 2}],
+            "finish": "guide",
+        }
+        updated = client.put(
+            f"/api/speech-teacher/library/{item['id']}",
+            data={"metadata": json.dumps(guide_meta)},
+        )
+        assert updated.status_code == 200, updated.text
+        assert not take_file.exists()

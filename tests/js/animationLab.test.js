@@ -445,5 +445,40 @@ describe('clamp (via renderer behavior)', () => {
         expect((r6D.match(/ C /g) || []).length).toBe(4);
         expect(r.state.tongue_tip_pitch).toBeCloseTo(0.8, 3);
         expect(r.state.labiodental_retraction).toBeCloseTo(0.4, 3);
+
+        // Switching back to a full 9-ch frame without blade keys clears blade & resets tip pitch
+        r.setState({
+            lip_aperture: 0.3,
+            tongue_tip_constriction_location: 0.2,
+            tongue_tip_constriction_degree: 0.3,
+            tongue_body_constriction_location: 0.75,
+            tongue_body_constriction_degree: 0.4,
+        });
+        expect(r.geometrySnapshot().blade).toBeUndefined();
+        expect(r.state.tongue_tip_pitch).toBeCloseTo(0.5, 4);
+        expect((r.$('tongue').getAttribute('d').match(/ C /g) || []).length).toBe(3);
+
+        // Null blade keys from Pydantic AnimationFrame also clear blade
+        r.setState({ BLCL: 0.45, BLCD: 0.2, APX_PITCH: 0.9 });
+        expect(r.geometrySnapshot().blade).toBeDefined();
+        r.setState({
+            lip_aperture: 0.3,
+            tongue_tip_constriction_location: 0.2,
+            tongue_body_constriction_location: 0.75,
+            tongue_blade_constriction_location: null,
+            tongue_blade_constriction_degree: null,
+            tongue_tip_pitch: null,
+        });
+        expect(r.geometrySnapshot().blade).toBeUndefined();
+        expect(r.state.tongue_tip_pitch).toBeCloseTo(0.5, 4);
+
+        // Close tip and body (< 0.06 apart) omits blade snapshot matching _render()
+        r.setState({
+            APX_S: 1.0,
+            BLCL: 0.5,
+            BLCD: 0.3,
+            TBCL: 0.0,
+        });
+        expect(r.geometrySnapshot().blade).toBeUndefined();
     });
 });

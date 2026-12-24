@@ -270,6 +270,8 @@ def _update(
         if take is not None:
             _write_bytes_atomic(take_path, take)
         write_json_atomic(target / "record.json", saved.model_dump(mode="json"))
+        if item.finish == "guide":
+            take_path.unlink(missing_ok=True)
         return saved
 
 
@@ -392,7 +394,8 @@ def _measure(phrase: str, learner: bytes, model: bytes) -> PhraseEvidence:
     audio, rate = load_audio_tensor(io.BytesIO(learner), SAMPLE_RATE)
     try:
         aligner = get_forced_aligner()
-        assert aligner.g2p is not None
+        if aligner.g2p is None:
+            raise RuntimeError("Forced aligner G2P unavailable")
         words = aligner.g2p.text_to_words(phrase.replace("’", "'"))
         log_probs = aligner.extract_log_probs(audio, rate)
         # Reject impossible paths before the aligner's proportional fallback.
@@ -423,7 +426,8 @@ def _measure(phrase: str, learner: bytes, model: bytes) -> PhraseEvidence:
         or supported < 0.6 * len(phones)
     ):
         return report
-    report.learner_speech = Span(start=phones[0].start_time, end=phones[-1].end_time)
+    if 0 <= phones[0].start_time < phones[-1].end_time <= MAX_SECONDS:
+        report.learner_speech = Span(start=phones[0].start_time, end=phones[-1].end_time)
     report.alignment = "Check these listening candidates against the recording. Natural reductions may sound different."
     _, flagged = evaluate_pronunciation_diagnostics(result)
     weak = {

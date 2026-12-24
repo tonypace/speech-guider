@@ -300,33 +300,63 @@ export class SvgArticulatoryRenderer {
     }
 
     setNormalizedState(nextState, options = {}) {
+        const hasValue = (v) => v !== undefined && v !== null;
         const nextProvidesBlade = Boolean(
             nextState && (
-                nextState.tongue_blade_constriction_location !== undefined ||
-                nextState.tongue_blade_constriction_degree !== undefined ||
-                nextState.BLCL !== undefined ||
-                nextState.BLCD !== undefined
+                hasValue(nextState.tongue_blade_constriction_location) ||
+                hasValue(nextState.tongue_blade_constriction_degree) ||
+                hasValue(nextState.BLCL) ||
+                hasValue(nextState.BLCD)
+            ),
+        );
+        const nextClearsBlade = Boolean(
+            nextState && (
+                nextState.tongue_blade_constriction_location === null ||
+                nextState.tongue_blade_constriction_degree === null ||
+                (
+                    !nextProvidesBlade &&
+                    hasValue(nextState.tongue_tip_constriction_location) &&
+                    hasValue(nextState.tongue_body_constriction_location) &&
+                    hasValue(nextState.lip_aperture)
+                )
             ),
         );
         const mapped = { ...nextState };
-        if (mapped.LA !== undefined && mapped.lip_aperture === undefined) mapped.lip_aperture = mapped.LA;
-        if (mapped.LP !== undefined && mapped.lip_protrusion === undefined) mapped.lip_protrusion = mapped.LP;
-        if (mapped.LAB_RET !== undefined && mapped.labiodental_retraction === undefined) mapped.labiodental_retraction = mapped.LAB_RET;
-        if (mapped.APX_S !== undefined && mapped.tongue_tip_constriction_location === undefined) mapped.tongue_tip_constriction_location = mapped.APX_S;
-        if (mapped.TTCL !== undefined && mapped.tongue_tip_constriction_location === undefined) mapped.tongue_tip_constriction_location = mapped.TTCL;
-        if (mapped.APX_CD !== undefined && mapped.tongue_tip_constriction_degree === undefined) mapped.tongue_tip_constriction_degree = mapped.APX_CD;
-        if (mapped.TTCD !== undefined && mapped.tongue_tip_constriction_degree === undefined) mapped.tongue_tip_constriction_degree = mapped.TTCD;
-        if (mapped.APX_PITCH !== undefined && mapped.tongue_tip_pitch === undefined) mapped.tongue_tip_pitch = mapped.APX_PITCH;
-        if (mapped.BLCL !== undefined && mapped.tongue_blade_constriction_location === undefined) mapped.tongue_blade_constriction_location = mapped.BLCL;
-        if (mapped.BLCD !== undefined && mapped.tongue_blade_constriction_degree === undefined) mapped.tongue_blade_constriction_degree = mapped.BLCD;
-        if (mapped.TBCL !== undefined && mapped.tongue_body_constriction_location === undefined) mapped.tongue_body_constriction_location = mapped.TBCL;
-        if (mapped.TBCD !== undefined && mapped.tongue_body_constriction_degree === undefined) mapped.tongue_body_constriction_degree = mapped.TBCD;
-        if (mapped.VEL !== undefined && mapped.velic_aperture === undefined) mapped.velic_aperture = mapped.VEL;
-        if (mapped.GLO !== undefined && mapped.glottal_aperture === undefined) mapped.glottal_aperture = mapped.GLO;
-        if (mapped.LAT !== undefined && mapped.lateral_tongue_drop === undefined) mapped.lateral_tongue_drop = mapped.LAT;
-        mapped._hasBlade = nextState?._hasBlade !== undefined
-            ? Boolean(nextState._hasBlade)
-            : Boolean((this.state && this.state._hasBlade) || nextProvidesBlade);
+        const aliases = [
+            ['LA', 'lip_aperture'],
+            ['LP', 'lip_protrusion'],
+            ['LAB_RET', 'labiodental_retraction'],
+            ['APX_S', 'tongue_tip_constriction_location'],
+            ['TTCL', 'tongue_tip_constriction_location'],
+            ['APX_CD', 'tongue_tip_constriction_degree'],
+            ['TTCD', 'tongue_tip_constriction_degree'],
+            ['APX_PITCH', 'tongue_tip_pitch'],
+            ['BLCL', 'tongue_blade_constriction_location'],
+            ['BLCD', 'tongue_blade_constriction_degree'],
+            ['TBCL', 'tongue_body_constriction_location'],
+            ['TBCD', 'tongue_body_constriction_degree'],
+            ['VEL', 'velic_aperture'],
+            ['GLO', 'glottal_aperture'],
+            ['LAT', 'lateral_tongue_drop'],
+        ];
+        for (const [shortKey, canonicalKey] of aliases) {
+            if (hasValue(mapped[shortKey]) && !hasValue(mapped[canonicalKey])) {
+                mapped[canonicalKey] = mapped[shortKey];
+            }
+            delete mapped[shortKey];
+        }
+        if (nextState?._hasBlade !== undefined) {
+            mapped._hasBlade = Boolean(nextState._hasBlade);
+        } else if (nextProvidesBlade) {
+            mapped._hasBlade = true;
+        } else if (nextClearsBlade) {
+            mapped._hasBlade = false;
+        } else {
+            mapped._hasBlade = Boolean(this.state && this.state._hasBlade);
+        }
+        if (!mapped._hasBlade && !hasValue(mapped.tongue_tip_pitch)) {
+            mapped.tongue_tip_pitch = 0.5;
+        }
         this.state = this._normalizeState({ ...this.state, ...mapped });
         this._frameDirty = true;
         if (!this._mounted) {
@@ -808,12 +838,12 @@ export class SvgArticulatoryRenderer {
                 airwayClosure: this._isEffectiveTongueClosure(eff.tbcd, lateral),
             },
         };
-        if (this.state._hasBlade) {
+        if (this.state._hasBlade && (body.roofPosition - tip.roofPosition >= 0.06)) {
             const blcd = normalizedScalar(this.state.tongue_blade_constriction_degree, 0.5);
             const bladeRoof = clamp(
                 this._mapLocation(this.state.tongue_blade_constriction_location ?? 0.5, 'blade'),
                 tip.roofPosition + 0.025,
-                body.roofPosition - 0.025,
+                Math.max(tip.roofPosition + 0.025, body.roofPosition - 0.025),
             );
             const bladeAnchor = this._sampleRoofTrack(roofTrack, bladeRoof);
             const bladeDist = blcd * TONGUE_BLADE_REST_DISTANCE;

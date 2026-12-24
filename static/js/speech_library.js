@@ -107,6 +107,10 @@ export class SpeechLibraryController {
                 if (!window.confirm(`Delete “${item.title}” and its saved audio?`)) return;
                 await this.helpers.request(`/library/${item.id}`, { method: 'DELETE' });
                 this.library = this.library.filter(record => record.id !== item.id);
+                if (this.host.take?.id === item.id) {
+                    this.host.take.id = null;
+                    this.host.takeDirty = true;
+                }
                 this.renderLibrary();
                 this.host.status('Saved recording deleted.');
             }));

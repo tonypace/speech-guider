@@ -41,7 +41,25 @@ AAI_MASKED_FIELDS_BY_SOURCE: dict[str, set[str]] = {
 # Haskins BiGRU speaker-Z contract: output = (raw_mm - mean) * (0.2 / std) + 0.5
 # is consumed directly as a normalized rig signal — never inverted with
 # training speaker statistics.
-UNIT_INTERVAL_NORMALIZATIONS: frozenset[str] = frozenset({"robust_01", "speaker_z_normalized"})
+UNIT_INTERVAL_NORMALIZATIONS: frozenset[str] = frozenset(
+    {"robust_01", "speaker_z_normalized", "physical_arc_v2", "physical_arc_v3"}
+)
+
+R6_TV_ORDER_13: tuple[str, ...] = (
+    "LP",
+    "LA",
+    "LAB_RET",
+    "APX_S",
+    "APX_CD",
+    "APX_PITCH",
+    "BLCL",
+    "BLCD",
+    "TBCL",
+    "TBCD",
+    "VEL",
+    "GLO",
+    "LAT",
+)
 
 
 @dataclass(frozen=True)
@@ -434,6 +452,73 @@ def aai_to_canonical_states_batch(
 
 
 SPEAKER_Z_METADATA = AAIConversionMetadata(normalization="speaker_z_normalized")
+R6_PHYSICAL_ARC_METADATA = AAIConversionMetadata(normalization="physical_arc_v3")
+
+
+def r6_row_to_canonical_state(
+    row_13: np.ndarray | Sequence[float],
+    *,
+    sibilance: float | None = None,
+) -> dict[str, float]:
+    """Convert one 13-channel physical_arc_v3 row to canonical 13-key renderer state."""
+    if len(row_13) != len(R6_TV_ORDER_13):
+        raise ValueError(f"Expected 13 R6 channels, got {len(row_13)}")
+    vals = [clamp_unit(float(v)) for v in row_13]
+    base_9 = apply_global_articulatory_calibration(
+        normalize_svg_state(
+            {
+                "lip_protrusion": vals[0],
+                "lip_aperture": vals[1],
+                "tongue_tip_constriction_location": vals[3],
+                "tongue_tip_constriction_degree": vals[4],
+                "tongue_body_constriction_location": vals[8],
+                "tongue_body_constriction_degree": vals[9],
+                "velic_aperture": vals[10],
+                "glottal_aperture": vals[11],
+                "lateral_tongue_drop": vals[12],
+            }
+        )
+    )
+    base_9["labiodental_retraction"] = vals[2]
+    base_9["tongue_tip_pitch"] = vals[5]
+    base_9["tongue_blade_constriction_location"] = vals[6]
+    base_9["tongue_blade_constriction_degree"] = vals[7]
+    if sibilance is not None:
+        base_9["sibilance"] = clamp_unit(float(sibilance))
+    return base_9
+
+
+def r6_representative_canonical_state(tvs_13ch: np.ndarray) -> dict[str, float]:
+    """Reduce a 13-channel R6 trajectory (T, 13) to its median canonical state."""
+    arr = np.asarray(tvs_13ch, dtype=np.float32)
+    if arr.ndim != 2 or arr.shape[1] != len(R6_TV_ORDER_13) or len(arr) == 0:
+        raise ValueError(f"Expected nonempty (T, 13) R6 array, got {arr.shape}")
+    center = arr[0] if len(arr) == 1 else np.median(arr, axis=0)
+    return r6_row_to_canonical_state(center)
+
+
+def r6_trajectory_to_canonical_frames(
+    tvs_13ch: np.ndarray,
+    sibilance: np.ndarray | Sequence[float] | None = None,
+) -> list[dict[str, float]]:
+    """Convert an R6 13-channel trajectory (T, 13) into canonical renderer frames."""
+    arr = np.asarray(tvs_13ch, dtype=np.float32)
+    if arr.ndim != 2 or arr.shape[1] != len(R6_TV_ORDER_13):
+        raise ValueError(f"Expected shape (T, 13), got {arr.shape}")
+    sib_values: np.ndarray | None = None
+    if sibilance is not None:
+        sib_values = np.asarray(sibilance, dtype=np.float32)
+        if len(sib_values) != len(arr):
+            raise ValueError(
+                f"sibilance length ({len(sib_values)}) does not match frames ({len(arr)})"
+            )
+    return [
+        r6_row_to_canonical_state(
+            arr[i],
+            sibilance=float(sib_values[i]) if sib_values is not None else None,
+        )
+        for i in range(len(arr))
+    ]
 
 
 def r4_trajectory_to_canonical_frames(

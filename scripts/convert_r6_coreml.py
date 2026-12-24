@@ -82,7 +82,7 @@ def _build_compute_precision(precision: str) -> Any:
 def convert_and_benchmark(
     bundle_dir: Path,
     *,
-    precision: str = "fp16",
+    precision: str = "fp32",
     warmup_hops: int = 10,
     bench_hops: int = 40,
 ) -> dict[str, Any]:

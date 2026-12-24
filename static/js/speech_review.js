@@ -71,11 +71,13 @@ export class SpeechReviewController {
         const span = mark
             ? this.helpers.clipRange(mark.time - 1.4, mark.time + 1.8, take.audio.duration)
             : windowSpan ? this.helpers.clipRange(windowSpan.start - 0.3, windowSpan.end + 0.3, take.audio.duration) : null;
-        this.host.fields['clip-start'].value = span ? this.helpers.rounded(span.start) : '';
-        this.host.fields['clip-end'].value = span ? this.helpers.rounded(span.end) : '';
-        const assisted = span && take.assisted.some(gap => span.start < gap.end && span.end > gap.start);
+        const saved = !mark ? take.measurements?.[index] : null;
+        const activeSpan = saved ? saved.clip : span;
+        this.host.fields['clip-start'].value = activeSpan ? this.helpers.rounded(activeSpan.start) : '';
+        this.host.fields['clip-end'].value = activeSpan ? this.helpers.rounded(activeSpan.end) : '';
+        const assisted = activeSpan && take.assisted.some(gap => activeSpan.start < gap.end && activeSpan.end > gap.start);
         this.host.fields['review-note'].textContent = [
-            mark?.note || (span ? 'Approximate clip. Adjust the ends to match what you hear.' : 'No scheduled learner audio for this phrase.'),
+            mark?.note || (saved ? 'Confirmed clip.' : (activeSpan ? 'Approximate clip. Adjust the ends to match what you hear.' : 'No scheduled learner audio for this phrase.')),
             assisted ? 'This clip includes Help playback.' : '',
         ].filter(Boolean).join(' ');
         const old = this.host.fields['play-retry'];
@@ -87,10 +89,7 @@ export class SpeechReviewController {
             this.host.fields.retry.after(button);
             this.host.fields['play-retry'] = button;
         }
-        if (!mark && take.measurements?.[index]) {
-            const saved = take.measurements[index];
-            this.host.fields['clip-start'].value = this.helpers.rounded(saved.clip.start);
-            this.host.fields['clip-end'].value = this.helpers.rounded(saved.clip.end);
+        if (saved) {
             this.renderEvidence(saved.evidence, saved.clip);
         }
     }

@@ -382,18 +382,23 @@ export class SpeechTeacher {
         const rate = guide.audio.rate;
         if (rate !== audio.rate) throw new Error('Replacement audio uses a different sample rate.');
         const cue = guide.cues[index];
-        const start = Math.round(cue.start * rate);
-        const end = Math.round(cue.end * rate);
+        const maxSamples = guide.audio.samples.length;
+        const end = Math.min(maxSamples, Math.max(0, Math.round(cue.end * rate)));
+        const start = Math.min(end, Math.max(0, Math.round(cue.start * rate)));
         const edited = audio.samples.subarray(Math.round(replacement.start * rate), Math.round(replacement.end * rate));
         const delta = edited.length - (end - start);
         const samples = new Float32Array(guide.audio.samples.length + delta);
         samples.set(guide.audio.samples.subarray(0, start));
         samples.set(edited, start);
         samples.set(guide.audio.samples.subarray(end), start + edited.length);
-        const cues = guide.cues.map((item, i) => ({
-            start: (Math.round(item.start * rate) + (i > index ? delta : 0)) / rate,
-            end: (Math.round(item.end * rate) + (i >= index ? delta : 0)) / rate,
-        }));
+        const cues = guide.cues.map((item, i) => {
+            const itemStart = i === index ? start : Math.min(maxSamples, Math.max(0, Math.round(item.start * rate)));
+            const itemEnd = i === index ? end : Math.min(maxSamples, Math.max(0, Math.round(item.end * rate)));
+            return {
+                start: (itemStart + (i > index ? delta : 0)) / rate,
+                end: (itemEnd + (i >= index ? delta : 0)) / rate,
+            };
+        });
         if (samples.length > MAX_TAKE_SECONDS * rate || !validCues(cues, samples.length / rate)) {
             throw new Error('Replacement does not fit the guide timeline.');
         }
@@ -483,6 +488,7 @@ export class SpeechTeacher {
         const guide = this.snapshot();
         if (this.take && !this.take.id && !window.confirm('Start a new rehearsal and replace the unsaved take?')) return;
         this.abortGeneration();
+        this.fields['take-title'].value = '';
         this.show('run');
         this.setupPrompter(guide.phrases);
         this.run = {
@@ -712,13 +718,17 @@ export class SpeechTeacher {
         this.clearAssist();
         cancelAnimationFrame(this.raf);
         const durationAtStop = capture.time;
-        const audio = await capture.stop();
-        this.capture = null;
-        this.capturePurpose = null;
-        this.finishing = false;
-        this.fields['teacher-record'].textContent = 'Record teacher';
-        this.fields.retry.textContent = 'Try this phrase';
-        this.updateControls();
+        let audio;
+        try {
+            audio = await capture.stop();
+        } finally {
+            this.capture = null;
+            this.capturePurpose = null;
+            this.finishing = false;
+            this.fields['teacher-record'].textContent = 'Record teacher';
+            this.fields.retry.textContent = 'Try this phrase';
+            this.updateControls();
+        }
         if (audio.duration <= 0.05) {
             if (purpose === 'run') this.show('prepare');
             this.run = null;
@@ -748,6 +758,7 @@ export class SpeechTeacher {
         const reachedEnd = last && guideTime(last, durationAtStop) >= run.cues.at(-1).end;
         this.take = {
             ...run,
+            learner: this.fields.alias.value.trim(),
             audio,
             assisted,
             windows,

@@ -348,7 +348,11 @@ class R6AAIPredictor:
 
     def _build_windows(self, samples: np.ndarray) -> tuple[np.ndarray, int]:
         """Slice raw unnormalized audio into R6's 1.2s/100ms rolling windows."""
-        frame_count = (len(samples) + self.STRIDE_SAMPLES // 2 - 1) // self.STRIDE_SAMPLES
+        frame_count = (
+            max(1, (len(samples) + self.STRIDE_SAMPLES // 2 - 1) // self.STRIDE_SAMPLES)
+            if len(samples) > 0
+            else 0
+        )
         hops = (len(samples) + self.HOP_SAMPLES - 1) // self.HOP_SAMPLES
         padded = np.pad(samples, (0, (hops + 1) * self.HOP_SAMPLES - len(samples)))
         window = np.zeros(self.WINDOW_SAMPLES, dtype=np.float32)
@@ -428,7 +432,7 @@ class R6AAIPredictor:
             hops_13, hops_byp, hops_p2 = self._run_windows(windows)
 
             stitched_13 = stitch_ov2(hops_13)[:frame_count]
-            stitched_byp = stitch_ov2(hops_byp)[:frame_count]
+            stitched_byp = hops_byp[:, :5, :].reshape(-1, self.BYPASS_DIM)[:frame_count]
             stitched_p2 = stitch_ov2(hops_p2)[:frame_count]
             gated_13_np = apply_place_heads(
                 stitched_13,
@@ -484,7 +488,7 @@ class R6AAIPredictor:
                     "device": self.device,
                     "layers": list(range(1, int(self._contract.get("max_layer", 8)) + 1)),
                     "channels": self.NUM_R6_CHANNELS,
-                    "normalization": "speaker_z_normalized",
+                    "normalization": "physical_arc_v3",
                     "frame_rate": self.FRAME_RATE,
                     "lookahead_ms": 100,
                     "seam_blend": "ov2",
